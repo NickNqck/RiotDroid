@@ -63,7 +63,7 @@ pub fn run_all_with(
     }
     // Déclarée avant le garde de l'émulateur : détruite après lui, donc la
     // caméra n'est libérée qu'une fois l'émulateur arrêté.
-    let camera = camera(r, cfg);
+    let mut camera = camera(r, cfg);
     let with_webcam;
     let start_cfg = match &camera {
         Some(cam) => {
@@ -78,6 +78,9 @@ pub fn run_all_with(
     let child = start(r, start_cfg)?;
     if let Some(text) = reuse_warning(camera.is_some(), child.is_some()) {
         eprintln!("⚠ {text}");
+        // L'émulateur réutilisé n'a pas la caméra : l'instance OBS ne servirait
+        // à rien pendant cette session, elle est fermée tout de suite.
+        drop(camera.take());
     }
     // Le garde arrête l'émulateur démarré par RiotDroid à la sortie de la
     // fonction, y compris si la fenêtre panique.

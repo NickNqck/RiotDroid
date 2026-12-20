@@ -93,3 +93,22 @@ fn missing_obs_gives_no_camera_without_any_call() {
     assert!(r.calls().is_empty(), "ni OBS ni PowerShell lancés");
     assert!(r.spawn_in_cwds().is_empty());
 }
+
+/// Seul test qui touche la caméra globale (partagée entre les tests).
+#[test]
+fn global_release_closes_only_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let closes = Arc::new(AtomicUsize::new(0));
+    let c = Arc::clone(&closes);
+    register_active_camera(Box::new(move || {
+        c.fetch_add(1, Ordering::SeqCst);
+    }));
+    // Garde normal puis Ctrl+C : un seul chemin, une seule fermeture.
+    let cam = ActiveCamera::new("webcam1".to_string(), Box::new(release_active_camera));
+    drop(cam);
+    assert_eq!(closes.load(Ordering::SeqCst), 1);
+    release_active_camera();
+    release_active_camera();
+    assert_eq!(closes.load(Ordering::SeqCst), 1);
+}

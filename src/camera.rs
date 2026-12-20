@@ -9,6 +9,7 @@ use crate::runner::{CommandRunner, SystemRunner};
 use crate::sdk::SdkPaths;
 use crate::setup::{env_refs, sdk_env};
 use std::ffi::OsStr;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 /// Attente de la fermeture propre de l'instance OBS avant de la forcer.
@@ -46,6 +47,26 @@ pub fn detect_obs_webcam(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<
     let env = env_refs(&env_owned);
     let out = r.run(&paths.emulator, &[OsStr::new("-webcam-list")], &env)?;
     Ok(find_obs_webcam(&parse_webcam_list(&out.stdout)))
+}
+
+/// Fermeture de l'instance OBS active (et remise du choix de l'utilisateur),
+/// accessible au gestionnaire Ctrl+C qui quitte sans détruire les variables.
+type GlobalRelease = Box<dyn FnOnce() + Send>;
+static ACTIVE_CAMERA: Mutex<Option<GlobalRelease>> = Mutex::new(None);
+
+/// Enregistre la fermeture de la caméra active (remplace la précédente).
+pub fn register_active_camera(release: GlobalRelease) {
+    *ACTIVE_CAMERA.lock().unwrap_or_else(PoisonError::into_inner) = Some(release);
+}
+
+/// Ferme la caméra active, une seule fois : les appels suivants ne font rien.
+/// Le verrou est gardé pendant la fermeture : un second appel (Ctrl+C pendant
+/// la fermeture normale) attend qu'elle soit finie. Jamais de panique.
+pub fn release_active_camera() {
+    let mut slot = ACTIVE_CAMERA.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(release) = slot.take() {
+        release();
+    }
 }
 
 /// Caméra active : webcam à passer à l'émulateur ; `release` (fermeture de
@@ -95,9 +116,10 @@ pub fn prepare_camera(r: &dyn CommandRunner, cfg: &Config) -> Option<ActiveCamer
     }
 }
 
-/// Étapes de la caméra ; l'erreur est l'avertissement à afficher. `release`
-/// ne peut garder d'emprunt (`Box<dyn FnOnce()>`) : il ferme l'instance par
-/// `SystemRunner`, le seul exécuteur de `prepare_camera` en vrai.
+/// Étapes de la caméra ; l'erreur est l'avertissement à afficher. La
+/// fermeture de l'instance est enregistrée dans la caméra globale (sans
+/// emprunt, d'où `SystemRunner`, le seul exécuteur de `prepare_camera` en
+/// vrai) : le garde et Ctrl+C passent tous deux par `release_active_camera`.
 fn try_prepare(r: &dyn CommandRunner, cfg: &Config) -> Result<ActiveCamera, String> {
     if !cfg.obs_path.is_file() {
         return Err(format!(
@@ -120,10 +142,12 @@ fn try_prepare(r: &dyn CommandRunner, cfg: &Config) -> Result<ActiveCamera, Stri
     let inst = obs::launch(r, cfg, &obs_dir, monitor_id.as_deref())
         .map_err(|e| format!("OBS n'a pas pu être lancé : {e:#}. Caméra désactivée."))?;
     match detect_obs_webcam(r, cfg) {
-        Ok(Some(webcam)) => Ok(ActiveCamera::new(
-            webcam,
-            Box::new(move || obs::close(&SystemRunner, inst, OBS_CLOSE_WAIT)),
-        )),
+        Ok(Some(webcam)) => {
+            register_active_camera(Box::new(move || {
+                obs::close(&SystemRunner, inst, OBS_CLOSE_WAIT)
+            }));
+            Ok(ActiveCamera::new(webcam, Box::new(release_active_camera)))
+        }
         Ok(None) => {
             obs::close(r, inst, OBS_CLOSE_WAIT);
             Err(NO_WEBCAM_WARNING.to_string())

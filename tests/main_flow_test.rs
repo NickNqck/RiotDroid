@@ -447,9 +447,23 @@ fn reused_emulator_with_camera_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = installed_cfg(dir.path());
     let r = Rc::new(running_fake(true));
-    run_all_with(&*r, &cfg, &|_| Ok(()), &no_setup, &reused, &|_, _| {
-        Some(fake_camera(&r).0)
-    })
+    let released: RefCell<Option<Rc<Cell<Option<usize>>>>> = RefCell::new(None);
+    run_all_with(
+        &*r,
+        &cfg,
+        &|_| {
+            // Instance OBS inutile : déjà libérée avant la fenêtre.
+            assert_eq!(released.borrow().as_ref().unwrap().get(), Some(0));
+            Ok(())
+        },
+        &no_setup,
+        &reused,
+        &|_, _| {
+            let (cam, seen) = fake_camera(&r);
+            *released.borrow_mut() = Some(seen);
+            Some(cam)
+        },
+    )
     .unwrap();
     assert_eq!(kill_calls(&r), 0);
     assert_eq!(
