@@ -262,3 +262,178 @@ fn powershell_args_are_passed_one_by_one() {
     assert_eq!(ps.1[1], "-Command");
     assert_eq!(ps.1.len(), 3);
 }
+
+#[test]
+fn accel_check_parsing() {
+    let whpx = "accel:\n0\nWHPX(10.0.22631) is installed and usable.\naccel\n";
+    assert!(parse_accel_check(0, whpx));
+    assert!(parse_accel_check(0, "HAXM is Installed and USABLE"));
+    assert!(!parse_accel_check(1, whpx));
+    assert!(!parse_accel_check(
+        0,
+        "accel:\n7\nWHPX is not installed or not enabled\naccel\n"
+    ));
+    assert!(!parse_accel_check(0, ""));
+}
+
+/// Configuration dont l'émulateur est installé (fichier vide) dans un dossier temporaire.
+fn cfg_with_emulator(dir: &std::path::Path) -> Config {
+    let c = Config {
+        sdk_dir: dir.to_path_buf(),
+        ..Config::default()
+    };
+    let emu = riotdroid::sdk::SdkPaths::new(&c.sdk_dir).emulator;
+    std::fs::create_dir_all(emu.parent().unwrap()).unwrap();
+    std::fs::write(&emu, "").unwrap();
+    c
+}
+
+/// Environnement sain pour un `sdk_dir` sans lettre de lecteur (disque C).
+fn healthy_c(r: &FakeRunner) {
+    r.expect("powershell", &[PS_FIRMWARE], ok("True"));
+    r.expect("powershell", &[PS_HYPERVISOR], ok("True"));
+    r.expect(
+        "powershell",
+        &["(Get-PSDrive C).Free"],
+        ok(&format!("{}\r\n", 50 * GIB)),
+    );
+    r.expect(
+        "java",
+        &["-version"],
+        Output {
+            status: 0,
+            stdout: String::new(),
+            stderr: "openjdk version \"21.0.5\"".into(),
+        },
+    );
+}
+
+#[test]
+fn installed_emulator_runs_accel_check_ok() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let c = cfg_with_emulator(tmp.path());
+    let r = FakeRunner::new();
+    r.expect(
+        "emulator.exe",
+        &["-accel-check"],
+        ok("accel:\n0\nWHPX(10.0.22631) is installed and usable.\naccel\n"),
+    );
+    healthy_c(&r);
+    let checks = run_doctor_with(&r, &c, None);
+    assert!(fails(&checks).is_empty(), "{checks:?}");
+    assert!(r
+        .calls()
+        .iter()
+        .any(|(p, a)| p.ends_with("emulator.exe") && a == &["-accel-check"]));
+    assert!(
+        !checks
+            .iter()
+            .any(|c| matches!(c, Check::Ok(t) if t.contains("provisoire"))),
+        "{checks:?}"
+    );
+}
+
+#[test]
+fn installed_emulator_without_usable_accel_fails_with_dism_fix() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let c = cfg_with_emulator(tmp.path());
+    let r = FakeRunner::new();
+    r.expect(
+        "emulator.exe",
+        &["-accel-check"],
+        Output {
+            status: 1,
+            stdout: "accel:\n7\nWHPX is not installed or not enabled\naccel\n".into(),
+            stderr: String::new(),
+        },
+    );
+    healthy_c(&r);
+    let checks = run_doctor_with(&r, &c, None);
+    let f = fails(&checks);
+    assert_eq!(f.len(), 1, "{checks:?}");
+    assert!(f[0].1.contains("HypervisorPlatform"));
+}
+
+#[test]
+fn without_emulator_hypervisor_check_is_provisional() {
+    let r = FakeRunner::new();
+    healthy(
+        &r,
+        "True",
+        "True",
+        Some("openjdk version \"21.0.5\""),
+        50 * GIB,
+    );
+    let checks = run_doctor_with(&r, &cfg(), None);
+    assert!(
+        checks.iter().any(|c| matches!(c, Check::Ok(t)
+            if t.contains(" (provisoire, vérifié après l'installation)"))),
+        "{checks:?}"
+    );
+    assert!(!r.calls().iter().any(|(p, _)| p.ends_with("emulator.exe")));
+}
+
+#[test]
+fn java_home_property_parsing() {
+    let text = "Property settings:\n    file.encoding = UTF-8\n    java.home = C:\\Program Files\\Java\\jdk-21\n    java.version = 21.0.5\n\nopenjdk version \"21.0.5\"";
+    assert_eq!(
+        parse_java_home_property(text),
+        Some(PathBuf::from("C:\\Program Files\\Java\\jdk-21"))
+    );
+    assert_eq!(parse_java_home_property("openjdk version \"21\""), None);
+}
+
+fn java_out(stderr: &str) -> Output {
+    Output {
+        status: 0,
+        stdout: String::new(),
+        stderr: stderr.to_string(),
+    }
+}
+
+#[test]
+fn find_java_home_returns_validated_java_home_env() {
+    let r = FakeRunner::new();
+    r.expect("java.exe", &["-version"], java_out("openjdk version \"21.0.5\""));
+    let home = find_java_home(&r, Some(PathBuf::from("/opt/jdk")));
+    assert_eq!(home, Some(PathBuf::from("/opt/jdk")));
+}
+
+#[test]
+fn find_java_home_skips_too_old_java_home_and_uses_path_jdk() {
+    let r = FakeRunner::new();
+    r.expect("java.exe", &["-version"], java_out("java version \"1.8.0_421\""));
+    r.expect(
+        "java",
+        &["-version"],
+        java_out("Property settings:\n    java.home = /usr/lib/jvm/jdk-21\n\nopenjdk version \"21.0.5\""),
+    );
+    assert_eq!(
+        find_java_home(&r, Some(PathBuf::from("/opt/jdk8"))),
+        Some(PathBuf::from("/usr/lib/jvm/jdk-21"))
+    );
+    // Le diagnostic valide aussi ce Java 21, sans échec.
+    healthy(&r, "True", "True", None, 50 * GIB);
+    let checks = run_doctor_with(&r, &cfg(), Some(PathBuf::from("/opt/jdk8")));
+    assert!(fails(&checks).is_empty(), "{checks:?}");
+}
+
+#[test]
+fn find_java_home_none_when_only_old_java() {
+    let r = FakeRunner::new();
+    r.expect(
+        "java",
+        &["-version"],
+        java_out("Property settings:\n    java.home = /usr/lib/jvm/jdk8\n\njava version \"1.8.0_421\""),
+    );
+    assert_eq!(find_java_home(&r, None), None);
+}
+
+#[test]
+fn java_is_asked_for_its_properties() {
+    let r = FakeRunner::new();
+    r.expect("java", &["-version"], java_out("openjdk version \"21.0.5\""));
+    find_java_home(&r, None);
+    let (_, args) = &r.calls()[0];
+    assert_eq!(args, &["-XshowSettings:properties", "-version"]);
+}

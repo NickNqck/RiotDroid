@@ -18,6 +18,8 @@ Pour vérifier tout cela, avec la marche à suivre en cas de problème :
 riotdroid doctor
 ```
 
+Tant que le SDK n'est pas installé, la vérification de l'hyperviseur est provisoire (indice fourni par Windows). Une fois l'émulateur installé, `riotdroid doctor` et `riotdroid setup` demandent à l'émulateur lui-même (`emulator -accel-check`) si l'accélération WHPX est utilisable, et s'arrêtent avec la marche à suivre sinon.
+
 ## Compiler
 
 ```

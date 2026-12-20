@@ -2,6 +2,8 @@
 
 use crate::config::Config;
 use crate::runner::{CommandRunner, Output};
+use crate::sdk::SdkPaths;
+use crate::setup::{env_refs, sdk_env};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -12,7 +14,7 @@ const MIN_JAVA: u32 = 17;
 const MIN_FREE_BYTES: u64 = 15 * 1024 * 1024 * 1024;
 
 const FIX_SVM: &str = "Active « SVM Mode » dans le BIOS de ta carte MSI (touche Suppr au démarrage → OC → Advanced CPU Configuration → SVM Mode : Enabled), puis redémarre.";
-const FIX_HYPERVISOR: &str = "Lance en administrateur : `dism /online /enable-feature /featurename:HypervisorPlatform /all` puis redémarre.";
+pub const FIX_HYPERVISOR: &str = "Lance en administrateur : `dism /online /enable-feature /featurename:HypervisorPlatform /all` puis redémarre.";
 const FIX_JAVA: &str =
     "Installe Java 17 ou plus récent et ajoute-le au PATH (ou définis JAVA_HOME).";
 const FIX_DISK: &str = "Libère au moins 15 Go sur le disque qui contient le SDK, ou change `sdk_dir` dans config.toml.";
@@ -63,6 +65,33 @@ pub fn parse_java_major(version_output: &str) -> Option<u32> {
     }
 }
 
+/// Valeur de `java.home` dans la sortie de `java -XshowSettings:properties -version`.
+pub fn parse_java_home_property(output: &str) -> Option<PathBuf> {
+    output.lines().find_map(|l| {
+        let (key, value) = l.split_once('=')?;
+        (key.trim() == "java.home" && !value.trim().is_empty())
+            .then(|| PathBuf::from(value.trim()))
+    })
+}
+
+/// Résultat de `emulator -accel-check` : vrai si le code est 0 et que la sortie
+/// contient « usable » (sans tenir compte de la casse).
+pub fn parse_accel_check(status: i32, out: &str) -> bool {
+    status == 0 && out.to_ascii_lowercase().contains("usable")
+}
+
+/// Lance `emulator -accel-check` (environnement du SDK) : vrai si l'accélération
+/// (WHPX) est utilisable.
+pub fn accel_usable(r: &dyn CommandRunner, cfg: &Config) -> bool {
+    let paths = SdkPaths::new(&cfg.sdk_dir);
+    let env_owned = sdk_env(cfg);
+    let env = env_refs(&env_owned);
+    match r.run(&paths.emulator, &[OsStr::new("-accel-check")], &env) {
+        Ok(o) => parse_accel_check(o.status, &format!("{}\n{}", o.stdout, o.stderr)),
+        Err(_) => false,
+    }
+}
+
 /// Octets libres lus dans la sortie de `(Get-PSDrive <lettre>).Free`.
 pub fn parse_free_bytes(stdout: &str) -> Option<u64> {
     stdout.trim().parse().ok()
@@ -84,27 +113,79 @@ fn ps_bool(r: &dyn CommandRunner, script: &str) -> Option<bool> {
 }
 
 fn java_output(r: &dyn CommandRunner, program: &Path) -> Option<String> {
-    let out = r.run(program, &[OsStr::new("-version")], &[]).ok()?;
+    let args = [OsStr::new("-XshowSettings:properties"), OsStr::new("-version")];
+    let out = r.run(program, &args, &[]).ok()?;
     Some(format!("{}\n{}", out.stderr, out.stdout))
 }
 
-fn check_java(r: &dyn CommandRunner, java_home: Option<&Path>) -> Check {
-    let mut candidates: Vec<PathBuf> = Vec::new();
+/// Java validé (version ≥ 17) : version, `java.exe` et dossier du JDK.
+struct ValidJava {
+    major: u32,
+    exe: PathBuf,
+    home: Option<PathBuf>,
+}
+
+/// Cherche un Java ≥ 17 : d'abord `JAVA_HOME\bin\java.exe`, puis `java` du PATH.
+/// En cas d'échec, rend la version du premier Java lisible (trop ancien) s'il y en a un.
+fn find_valid_java(
+    r: &dyn CommandRunner,
+    java_home: Option<&Path>,
+) -> Result<ValidJava, Option<u32>> {
+    let mut candidates: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     if let Some(home) = java_home {
-        candidates.push(home.join("bin").join("java.exe"));
+        candidates.push((home.join("bin").join("java.exe"), Some(home.to_path_buf())));
     }
-    candidates.push(PathBuf::from("java"));
-    let major = candidates
-        .iter()
-        .filter_map(|p| java_output(r, p))
-        .find_map(|text| parse_java_major(&text));
-    match major {
-        Some(v) if v >= MIN_JAVA => Check::Ok(format!("Java {v} détecté.")),
-        Some(v) => fail(
-            &format!("Java {v} est trop ancien (Java {MIN_JAVA} minimum requis)."),
-            FIX_JAVA,
+    candidates.push((PathBuf::from("java"), None));
+    let mut too_old = None;
+    for (exe, home) in candidates {
+        let Some(text) = java_output(r, &exe) else {
+            continue;
+        };
+        let Some(major) = parse_java_major(&text) else {
+            continue;
+        };
+        if major < MIN_JAVA {
+            too_old = too_old.or(Some(major));
+            continue;
+        }
+        // Java du PATH : son dossier vient de la propriété `java.home`.
+        let home = home.or_else(|| parse_java_home_property(&text));
+        let exe = match &home {
+            Some(h) if exe == Path::new("java") => h.join("bin").join("java.exe"),
+            _ => exe,
+        };
+        return Ok(ValidJava { major, exe, home });
+    }
+    Err(too_old)
+}
+
+/// Dossier du JDK (≥ 17) validé par le diagnostic : parent du dossier `bin` de
+/// son `java.exe`. Sert de `JAVA_HOME` aux outils du SDK.
+pub fn find_java_home(r: &dyn CommandRunner, java_home_env: Option<PathBuf>) -> Option<PathBuf> {
+    let java = find_valid_java(r, java_home_env.as_deref()).ok()?;
+    java.exe
+        .parent()
+        .filter(|bin| bin.file_name() == Some(OsStr::new("bin")))
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .or(java.home)
+}
+
+/// Vérifie Java et rend le `java.exe` validé (version ≥ 17).
+fn check_java(r: &dyn CommandRunner, java_home: Option<&Path>) -> (Check, Option<PathBuf>) {
+    match find_valid_java(r, java_home) {
+        Ok(java) => (
+            Check::Ok(format!("Java {} détecté.", java.major)),
+            Some(java.exe),
         ),
-        None => fail("Java est introuvable ou illisible.", FIX_JAVA),
+        Err(Some(v)) => (
+            fail(
+                &format!("Java {v} est trop ancien (Java {MIN_JAVA} minimum requis)."),
+                FIX_JAVA,
+            ),
+            None,
+        ),
+        Err(None) => (fail("Java est introuvable ou illisible.", FIX_JAVA), None),
     }
 }
 
@@ -160,12 +241,23 @@ pub fn run_doctor_with(
             FIX_SVM,
         )
     });
-    checks.push(if hypervisor == Some(true) {
-        Check::Ok("Hyperviseur Windows actif.".to_string())
+    // Émulateur installé : il dit lui-même si l'accélération (WHPX) est utilisable.
+    // Sinon, l'indice HypervisorPresent sert en attendant l'installation.
+    checks.push(if SdkPaths::new(&cfg.sdk_dir).emulator.is_file() {
+        if accel_usable(r, cfg) {
+            Check::Ok("Accélération de l'émulateur (WHPX) utilisable.".to_string())
+        } else {
+            fail(
+                "L'émulateur ne peut pas utiliser l'accélération (WHPX).",
+                FIX_HYPERVISOR,
+            )
+        }
+    } else if hypervisor == Some(true) {
+        Check::Ok("Hyperviseur Windows actif (provisoire, vérifié après l'installation).".to_string())
     } else {
         fail("L'hyperviseur Windows n'est pas actif.", FIX_HYPERVISOR)
     });
-    checks.push(check_java(r, java_home.as_deref()));
+    checks.push(check_java(r, java_home.as_deref()).0);
     checks.push(check_disk(r, cfg));
     checks
 }
