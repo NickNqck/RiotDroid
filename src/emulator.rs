@@ -30,7 +30,7 @@ pub fn log_path(cfg: &Config) -> PathBuf {
 
 /// Arguments de l'émulateur : sans fenêtre, avec l'API gRPC.
 pub fn emulator_args(cfg: &Config) -> Vec<OsString> {
-    [
+    let mut args = vec![
         "-avd".to_string(),
         cfg.avd_name.clone(),
         "-port".to_string(),
@@ -42,10 +42,16 @@ pub fn emulator_args(cfg: &Config) -> Vec<OsString> {
         "-gpu".to_string(),
         cfg.gpu.clone(),
         "-no-audio".to_string(),
-    ]
-    .into_iter()
-    .map(OsString::from)
-    .collect()
+    ];
+    if let Some(webcam) = &cfg.camera_webcam {
+        args.extend([
+            "-camera-back".to_string(),
+            webcam.clone(),
+            "-camera-front".to_string(),
+            webcam.clone(),
+        ]);
+    }
+    args.into_iter().map(OsString::from).collect()
 }
 
 /// Appareils listés par `adb devices` : (série, état).

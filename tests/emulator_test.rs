@@ -597,3 +597,20 @@ fn stop_runs_when_adb_exists() {
     stop_if_installed(&r, &c).unwrap();
     assert_eq!(r.calls().len(), 1);
 }
+
+#[test]
+fn args_include_camera_only_when_set() {
+    let none = texts(&emulator_args(&cfg()));
+    assert!(!none.contains(&"-camera-back".to_string()));
+    assert!(!none.contains(&"-camera-front".to_string()));
+    let c = Config {
+        camera_webcam: Some("webcam1".to_string()),
+        ..cfg()
+    };
+    let args = texts(&emulator_args(&c));
+    let i = args.iter().position(|a| a == "-camera-back").unwrap();
+    assert_eq!(args[i + 1], "webcam1");
+    assert_eq!(args[i + 2], "-camera-front");
+    assert_eq!(args[i + 3], "webcam1");
+    assert_eq!(&args[..none.len()], &none[..]);
+}
