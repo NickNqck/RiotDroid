@@ -121,7 +121,6 @@ fn no_basic_section_is_untouched() {
 #[test]
 fn snapshot_skips_missing_files() {
     let tmp = tempfile::tempdir().unwrap();
-    assert!(snapshot_user_choice(tmp.path()).is_empty());
     let user = tmp.path().join("user.ini");
     std::fs::write(&user, "[Basic]\r\nProfile=Stream\r\n").unwrap();
     let choices = snapshot_user_choice(tmp.path());
@@ -243,4 +242,46 @@ fn restore_user_choice_rewrites_file() {
     .unwrap();
     restore_user_choice(&choices);
     assert_eq!(std::fs::read_to_string(&user).unwrap(), before);
+}
+
+#[test]
+fn fresh_obs_without_config_gets_defaults_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let user = tmp.path().join("user.ini");
+    let choices = snapshot_user_choice(tmp.path());
+    assert_eq!(
+        choices,
+        vec![UserChoice {
+            file: user.clone(),
+            values: BASIC_KEYS.iter().map(|k| (k.to_string(), None)).collect(),
+        }]
+    );
+    write_riotdroid_files(tmp.path(), None).unwrap();
+    let scenes = tmp.path().join("basic/scenes/RiotDroid.json");
+    let profile = tmp.path().join("basic/profiles/RiotDroid/basic.ini");
+    let scenes_before = std::fs::read_to_string(&scenes).unwrap();
+    let profile_before = std::fs::read_to_string(&profile).unwrap();
+    // OBS ≥ 31 crée user.ini et y note les choix RiotDroid.
+    std::fs::write(
+        &user,
+        "[General]\r\nX=1\r\n[Basic]\r\nSceneCollection=RiotDroid\r\nSceneCollectionFile=RiotDroid\r\nProfile=RiotDroid\r\nProfileDir=RiotDroid\r\nAutre=1\r\n",
+    )
+    .unwrap();
+    restore_user_choice(&choices);
+    let after = std::fs::read_to_string(&user).unwrap();
+    assert_eq!(after, "[General]\r\nX=1\r\n[Basic]\r\nAutre=1\r\n");
+    for key in BASIC_KEYS {
+        assert!(!after.contains(&format!("{key}=")));
+    }
+    assert!(!tmp.path().join("global.ini").exists());
+    assert_eq!(std::fs::read_to_string(&scenes).unwrap(), scenes_before);
+    assert_eq!(std::fs::read_to_string(&profile).unwrap(), profile_before);
+}
+
+#[test]
+fn fresh_obs_restore_without_user_ini_is_silent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let choices = snapshot_user_choice(tmp.path());
+    restore_user_choice(&choices);
+    assert!(!tmp.path().join("user.ini").exists());
 }

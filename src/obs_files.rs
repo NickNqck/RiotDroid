@@ -285,7 +285,9 @@ pub fn restore_basic_keys(ini: &str, values: &[(String, Option<String>)]) -> Str
 /// Note la collection et le profil de l'utilisateur dans `user.ini` et
 /// `global.ini`, pour ceux qui existent. Si seul `global.ini` existe, ses
 /// valeurs sont aussi notées pour `user.ini` : OBS ≥ 31 le crée au premier
-/// lancement en copiant `global.ini`.
+/// lancement en copiant `global.ini`. Si aucun des deux n'existe (OBS jamais
+/// lancé), les quatre clés sont notées absentes pour `user.ini` : elles en
+/// seront retirées après la fermeture et OBS reprendra ses choix par défaut.
 pub fn snapshot_user_choice(obs_dir: &Path) -> Vec<UserChoice> {
     let mut choices = Vec::new();
     for name in CHOICE_FILES {
@@ -307,6 +309,9 @@ pub fn snapshot_user_choice(obs_dir: &Path) -> Vec<UserChoice> {
     if !user.exists() {
         if let Some(from_global) = choices.iter().find(|c| c.file == global) {
             let values = from_global.values.clone();
+            choices.push(UserChoice { file: user, values });
+        } else if !global.exists() {
+            let values = BASIC_KEYS.iter().map(|k| (k.to_string(), None)).collect();
             choices.push(UserChoice { file: user, values });
         }
     }

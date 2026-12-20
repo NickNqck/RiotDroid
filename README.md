@@ -85,7 +85,7 @@ Crée le raccourci « RiotDroid » (avec son icône) sur ton bureau. `riotdroid 
 
 Pour scanner un QR code (connexion au client Riot sur PC, par exemple), Riot Mobile utilise comme caméra l'image de ton écran principal.
 
-1. Installe [OBS Studio](https://obsproject.com) à son emplacement par défaut.
+1. Installe [OBS Studio](https://obsproject.com) à son emplacement par défaut. Ouvre OBS une fois après l'installation, puis ferme-le.
 2. C'est tout : il n'y a rien à régler dans OBS. Au lancement, RiotDroid démarre OBS sur l'écran principal avec sa caméra virtuelle, la donne à l'émulateur, et ferme OBS quand tu fermes RiotDroid.
 
 Ton OBS peut rester ouvert (pendant un stream, par exemple) : RiotDroid lance une instance à part, avec sa propre collection de scènes « RiotDroid » et son propre profil « RiotDroid ». Il ne touche ni à tes scènes ni à ton profil, et ton OBS se rouvrira ensuite sur ta collection et ton profil habituels.
@@ -108,7 +108,8 @@ Sans OBS, ou si la caméra ne démarre pas, RiotDroid s'ouvre quand même, sans 
 
 - Une seule caméra virtuelle OBS peut tourner à la fois : si ton OBS a déjà démarré sa propre caméra virtuelle, Riot Mobile verra son image. Arrête-la pendant le scan.
 - Quand RiotDroid ferme son instance OBS, OBS peut afficher « confirmer la fermeture » ; elle est alors arrêtée de force après 15 s.
-- Fermer la fenêtre de la console (et non Ctrl+C) ne referme pas l'instance OBS de RiotDroid ni ne remet ta collection OBS : fermer avec Ctrl+C ou par le lanceur.
+- Ne lance pas ton OBS pendant que RiotDroid tourne : les deux partagent le fichier de configuration d'OBS, et la collection de RiotDroid peut s'ouvrir dans ton OBS. Ouvre ton OBS avant RiotDroid, ou après l'avoir fermé.
+- Fermer la fenêtre de la console (et non Ctrl+C) ne referme pas l'instance OBS de RiotDroid ni ne remet ta collection OBS : fermer avec Ctrl+C ou en fermant la fenêtre RiotDroid.
 
 ## Configuration
 
