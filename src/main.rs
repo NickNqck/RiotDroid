@@ -2,6 +2,7 @@ use clap::{Parser, Subcommand};
 use riotdroid::config::{default_config_path, Config};
 use riotdroid::doctor::{run_doctor, Check};
 use riotdroid::runner::SystemRunner;
+use riotdroid::setup::run_setup;
 
 #[derive(Parser)]
 #[command(
@@ -53,11 +54,23 @@ fn doctor() -> i32 {
     }
 }
 
+fn setup() -> i32 {
+    let result = Config::load_or_default(&default_config_path())
+        .and_then(|cfg| run_setup(&SystemRunner, &cfg));
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("✘ {e:#}");
+            1
+        }
+    }
+}
+
 fn main() {
     let cli = Cli::parse();
     let name = match cli.command.unwrap_or(Command::Run) {
         Command::Doctor => std::process::exit(doctor()),
-        Command::Setup => "setup",
+        Command::Setup => std::process::exit(setup()),
         Command::Start => "start",
         Command::Stop => "stop",
         Command::Run => "run",
