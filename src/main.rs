@@ -5,6 +5,7 @@ use riotdroid::emulator;
 use riotdroid::run_all;
 use riotdroid::runner::SystemRunner;
 use riotdroid::setup::run_setup;
+use riotdroid::shortcut::create_shortcut;
 use riotdroid::window::run_window;
 
 #[derive(Parser)]
@@ -24,6 +25,8 @@ enum Command {
     Doctor,
     /// Installe le SDK Android et crée l'appareil virtuel
     Setup,
+    /// Crée le raccourci RiotDroid sur le bureau
+    Shortcut,
     /// Démarre l'émulateur
     Start,
     /// Arrête l'émulateur
@@ -62,6 +65,22 @@ fn setup() -> i32 {
         .and_then(|cfg| run_setup(&SystemRunner, &cfg));
     match result {
         Ok(()) => 0,
+        Err(e) => {
+            eprintln!("✘ {e:#}");
+            1
+        }
+    }
+}
+
+fn shortcut() -> i32 {
+    let result = std::env::current_exe()
+        .map_err(anyhow::Error::from)
+        .and_then(|exe| create_shortcut(&SystemRunner, &exe));
+    match result {
+        Ok(lnk) => {
+            println!("Raccourci créé : {}", lnk.display());
+            0
+        }
         Err(e) => {
             eprintln!("✘ {e:#}");
             1
@@ -141,6 +160,7 @@ fn main() {
     let code = match cli.command.unwrap_or(Command::Run) {
         Command::Doctor => doctor(),
         Command::Setup => setup(),
+        Command::Shortcut => shortcut(),
         Command::Start => start(),
         Command::Stop => stop(),
         Command::Run => run(),

@@ -50,6 +50,10 @@ fn healthy() -> Vec<Check> {
     vec![Check::Ok("ok".into())]
 }
 
+fn ok_shortcut(_: &dyn CommandRunner) -> anyhow::Result<std::path::PathBuf> {
+    Ok(std::path::PathBuf::from("C:\\Bureau\\RiotDroid.lnk"))
+}
+
 fn no_fetch(_: &Config) -> anyhow::Result<()> {
     panic!("fetch_tools ne doit pas être appelé");
 }
@@ -157,7 +161,7 @@ fn doctor_failure_stops_setup() {
             },
         ]
     };
-    let err = run_setup_with(&r, &cfg, &doctor, &no_fetch, None).unwrap_err();
+    let err = run_setup_with(&r, &cfg, &doctor, &no_fetch, None, &ok_shortcut).unwrap_err();
     let msg = format!("{err:#}");
     assert!(msg.contains("Java manquant") && msg.contains("Disque plein"));
     assert!(r.calls().is_empty());
@@ -182,7 +186,7 @@ fn absent_tools_trigger_fetch() {
         install_fake_tools(c);
         Ok(())
     };
-    run_setup_with(&r, &cfg, &healthy, &fetch, None).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &fetch, None, &ok_shortcut).unwrap();
     assert_eq!(fetched.get(), 1);
 }
 
@@ -200,7 +204,7 @@ fn present_tools_skip_fetch() {
         out(0, LIST_ALL, ""),
     );
     accel_ok(&r);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
 }
 
 #[test]
@@ -217,7 +221,7 @@ fn setup_never_auto_accepts_licenses() {
         out(0, LIST_ALL, ""),
     );
     accel_ok(&r);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
     // run_interactive est enregistré comme run(), donc on vérifie par la liste
     // d'appels : l'appel --licenses existe, et aucun stdin n'a été fourni.
     let calls = r.calls();
@@ -296,7 +300,7 @@ fn licenses_use_inherited_stdio_runner() {
         out(0, LIST_ALL, ""),
     );
     accel_ok(&s.inner);
-    run_setup_with(&s, &cfg, &healthy, &no_fetch, None).unwrap();
+    run_setup_with(&s, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
     assert_eq!(s.interactive.get(), 1);
 }
 
@@ -307,7 +311,7 @@ fn refused_licenses_stop_setup() {
     install_fake_tools(&cfg);
     let r = FakeRunner::new();
     r.expect("sdkmanager.bat", &["--licenses"], out(1, "", ""));
-    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None).unwrap_err();
+    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap_err();
     assert_eq!(
         format!("{err:#}"),
         "sdkmanager a échoué ou les licences n'ont pas été acceptées (code 1). Installation arrêtée."
@@ -335,7 +339,7 @@ fn installs_only_missing_packages_with_separate_args() {
     );
     accel_ok(&r);
     r.expect("sdkmanager.bat", &["platform-tools"], out(0, "", ""));
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
     let calls = r.calls();
     let install = calls
         .iter()
@@ -369,7 +373,7 @@ fn failed_install_reports_exit_code() {
         &["platform-tools"],
         out(1, "", "réseau coupé"),
     );
-    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None).unwrap_err();
+    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap_err();
     let msg = format!("{err:#}");
     assert_eq!(msg, "L'installation des paquets a échoué (code 1).");
 }
@@ -394,7 +398,7 @@ fn missing_config_ini_after_create_is_an_error() {
         .join("avd")
         .join("riotdroid.avd")
         .join("config.ini");
-    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None).unwrap_err();
+    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap_err();
     assert!(format!("{err:#}").contains("config.ini"));
     assert_eq!(r.stdin_calls(), vec!["no\n".to_string()]);
     let calls = r.calls();
@@ -438,7 +442,7 @@ fn failed_avdmanager_reports_stderr() {
         &["create", "avd"],
         out(1, "", "paquet absent"),
     );
-    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None).unwrap_err();
+    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap_err();
     assert!(format!("{err:#}").contains("paquet absent"));
 }
 
@@ -456,7 +460,7 @@ fn existing_avd_gets_patched_and_not_recreated() {
         out(0, LIST_ALL, ""),
     );
     accel_ok(&r);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
     let text = std::fs::read_to_string(
         cfg.sdk_dir
             .join("avd")
@@ -489,11 +493,11 @@ fn second_setup_is_noop() {
         out(0, LIST_ALL, ""),
     );
     accel_ok(&r);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
     let ini = cfg.sdk_dir.join("avd/riotdroid.avd/config.ini");
     let first = std::fs::read_to_string(&ini).unwrap();
     let before = r.calls().len();
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
     assert_eq!(std::fs::read_to_string(&ini).unwrap(), first);
     // Aucun appel d'installation ni avdmanager : seulement --licenses,
     // --list_installed et la vérification de l'accélération.
@@ -617,7 +621,7 @@ fn creates_avd_with_no_on_stdin_and_patches_config() {
     install_fake_tools(&cfg);
     let r = Recorder::new(&cfg, true);
     program_full_install(&r.inner);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
     assert_eq!(r.inner.stdin_calls(), vec!["no\n".to_string()]);
     let text = std::fs::read_to_string(avd_dir(&cfg).join("config.ini")).unwrap();
     assert_eq!(
@@ -634,7 +638,7 @@ fn packages_are_installed_with_visible_progress() {
     install_fake_tools(&cfg);
     let r = Recorder::new(&cfg, true);
     program_full_install(&r.inner);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
     let interactive = r.interactive.borrow();
     assert!(
         interactive
@@ -657,7 +661,7 @@ fn incomplete_avd_is_recreated_with_force() {
     assert!(!avd_complete(&cfg));
     let r = Recorder::new(&cfg, true);
     program_full_install(&r.inner);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
     let calls = r.inner.calls();
     let args = calls
         .iter()
@@ -700,7 +704,7 @@ fn unusable_acceleration_after_install_stops_setup() {
         &["-accel-check"],
         out(1, "accel:\n7\nWHPX is not installed\naccel\n", ""),
     );
-    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None).unwrap_err();
+    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap_err();
     let msg = format!("{err:#}");
     assert!(msg.contains(riotdroid::doctor::FIX_HYPERVISOR), "{msg}");
     assert!(!r
@@ -717,7 +721,7 @@ fn validated_java_home_is_given_to_sdk_tools() {
     let r = Recorder::new(&cfg, true);
     program_full_install(&r.inner);
     let jdk = Path::new("/jdk 21/é");
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, Some(jdk)).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, Some(jdk), &ok_shortcut).unwrap();
     for arg in ["--licenses", "--list_installed", "platform-tools", "create"] {
         let env = r.env_of(arg);
         let java_home = env.iter().find(|(k, _)| k == "JAVA_HOME");
@@ -739,4 +743,34 @@ fn without_java_home_tools_env_has_no_java_home() {
         .iter()
         .any(|(k, v)| *k == "JAVA_HOME" && v == &OsString::from("/jdk")));
     assert_eq!(env.len(), sdk_env(&cfg).len() + 1);
+}
+
+#[test]
+fn setup_creates_shortcut_and_survives_its_failure() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = cfg_in(tmp.path());
+    install_fake_tools(&cfg);
+    make_avd(&cfg, "");
+    let r = FakeRunner::new();
+    r.expect("sdkmanager.bat", &["--licenses"], out(0, "", ""));
+    r.expect(
+        "sdkmanager.bat",
+        &["--list_installed"],
+        out(0, LIST_ALL, ""),
+    );
+    accel_ok(&r);
+    let calls = Cell::new(0);
+    let shortcut = |_: &dyn CommandRunner| {
+        calls.set(calls.get() + 1);
+        Ok(std::path::PathBuf::from("C:\\Bureau\\RiotDroid.lnk"))
+    };
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &shortcut).unwrap();
+    assert_eq!(calls.get(), 1);
+
+    let failing = |_: &dyn CommandRunner| {
+        calls.set(calls.get() + 1);
+        Err(anyhow::anyhow!("Accès refusé"))
+    };
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &failing).unwrap();
+    assert_eq!(calls.get(), 2);
 }

@@ -6,10 +6,11 @@ use crate::doctor::{accel_usable, find_java_home, run_doctor, Check, FIX_HYPERVI
 use crate::download::download_verified;
 use crate::runner::{CommandRunner, Output};
 use crate::sdk::{extract_cmdline_tools, SdkPaths, CMDLINE_TOOLS_SHA256, CMDLINE_TOOLS_URL};
+use crate::shortcut::create_shortcut;
 use anyhow::{anyhow, bail, Context};
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const SYSTEM_IMAGE: &str = "system-images;android-34;google_apis_playstore;x86_64";
 const BASE_PACKAGES: [&str; 2] = ["platform-tools", "emulator"];
@@ -113,17 +114,20 @@ pub fn run_setup(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
         &|| run_doctor(r, cfg),
         &fetch_tools_real,
         java_home.as_deref(),
+        &|r| create_shortcut(r, &std::env::current_exe()?),
     )
 }
 
 /// `java_home` : JDK validé par le diagnostic, transmis comme `JAVA_HOME` à
-/// sdkmanager et avdmanager.
+/// sdkmanager et avdmanager. `shortcut` crée le raccourci du bureau (son échec
+/// n'arrête pas l'installation).
 pub fn run_setup_with(
     r: &dyn CommandRunner,
     cfg: &Config,
     doctor: &dyn Fn() -> Vec<Check>,
     fetch_tools: &dyn Fn(&Config) -> anyhow::Result<()>,
     java_home: Option<&Path>,
+    shortcut: &dyn Fn(&dyn CommandRunner) -> anyhow::Result<PathBuf>,
 ) -> anyhow::Result<()> {
     let failures: Vec<String> = doctor()
         .into_iter()
@@ -224,6 +228,10 @@ pub fn run_setup_with(
         }
     }
     patch_config(&dir.join("config.ini"))?;
+    match shortcut(r) {
+        Ok(lnk) => println!("Raccourci créé : {}", lnk.display()),
+        Err(e) => eprintln!("Raccourci non créé : {e:#}"),
+    }
     println!("Installation terminée.");
     Ok(())
 }
