@@ -1,4 +1,7 @@
 use clap::{Parser, Subcommand};
+use riotdroid::config::{default_config_path, Config};
+use riotdroid::doctor::{run_doctor, Check};
+use riotdroid::runner::SystemRunner;
 
 #[derive(Parser)]
 #[command(
@@ -25,10 +28,35 @@ enum Command {
     Run,
 }
 
+fn doctor() -> i32 {
+    let cfg = match Config::load_or_default(&default_config_path()) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("✘ {e:#}");
+            return 1;
+        }
+    };
+    let mut failed = false;
+    for check in run_doctor(&SystemRunner, &cfg) {
+        match check {
+            Check::Ok(text) => println!("✔ {text}"),
+            Check::Fail { what, fix } => {
+                failed = true;
+                println!("✘ {what}\n    → {fix}");
+            }
+        }
+    }
+    if failed {
+        2
+    } else {
+        0
+    }
+}
+
 fn main() {
     let cli = Cli::parse();
     let name = match cli.command.unwrap_or(Command::Run) {
-        Command::Doctor => "doctor",
+        Command::Doctor => std::process::exit(doctor()),
         Command::Setup => "setup",
         Command::Start => "start",
         Command::Stop => "stop",
