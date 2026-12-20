@@ -1,7 +1,7 @@
 //! Configuration de RiotDroid (valeurs par défaut + fichier `config.toml` optionnel).
 
 use anyhow::Context;
-use directories::ProjectDirs;
+use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -16,14 +16,11 @@ pub struct Config {
     pub boot_timeout_secs: u64,
 }
 
-fn project_dirs() -> Option<ProjectDirs> {
-    ProjectDirs::from("fr", "nicknqck", "RiotDroid")
-}
-
 impl Default for Config {
     fn default() -> Self {
-        let sdk_dir = project_dirs()
-            .map(|d| d.data_local_dir().join("sdk"))
+        // Windows : %LOCALAPPDATA%\RiotDroid\sdk
+        let sdk_dir = BaseDirs::new()
+            .map(|d| d.data_local_dir().join("RiotDroid").join("sdk"))
             .unwrap_or_else(|| PathBuf::from("sdk"));
         Config {
             sdk_dir,
@@ -51,9 +48,9 @@ impl Config {
     }
 }
 
-/// Chemin du fichier de configuration : `config_dir()\config.toml`.
+/// Chemin du fichier de configuration : `config_dir()\RiotDroid\config.toml`.
 pub fn default_config_path() -> PathBuf {
-    project_dirs()
-        .map(|d| d.config_dir().join("config.toml"))
+    BaseDirs::new()
+        .map(|d| d.config_dir().join("RiotDroid").join("config.toml"))
         .unwrap_or_else(|| PathBuf::from("config.toml"))
 }

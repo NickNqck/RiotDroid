@@ -42,3 +42,17 @@ fn invalid_file_is_an_error() {
 fn default_config_path_ends_with_config_toml() {
     assert!(riotdroid::config::default_config_path().ends_with("config.toml"));
 }
+
+#[test]
+fn sdk_dir_ends_with_riotdroid_sdk_components() {
+    let c = Config::default();
+    assert!(c
+        .sdk_dir
+        .ends_with(std::path::Path::new("RiotDroid").join("sdk")));
+}
+
+#[test]
+fn config_path_is_under_riotdroid_dir() {
+    let p = riotdroid::config::default_config_path();
+    assert!(p.ends_with(std::path::Path::new("RiotDroid").join("config.toml")));
+}

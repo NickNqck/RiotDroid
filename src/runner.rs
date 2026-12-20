@@ -176,6 +176,7 @@ type Call = (PathBuf, Vec<OsString>);
 pub struct FakeRunner {
     expectations: Mutex<Vec<Expectation>>,
     calls: Mutex<Vec<Call>>,
+    stdins: Mutex<Vec<String>>,
 }
 
 impl FakeRunner {
@@ -197,6 +198,11 @@ impl FakeRunner {
     /// Appels reçus, dans l'ordre (programme, arguments).
     pub fn calls(&self) -> Vec<(PathBuf, Vec<OsString>)> {
         self.calls.lock().unwrap().clone()
+    }
+
+    /// Entrées standard transmises via `run_with_stdin`, dans l'ordre.
+    pub fn stdin_calls(&self) -> Vec<String> {
+        self.stdins.lock().unwrap().clone()
     }
 
     fn record_and_match(&self, program: &Path, args: &[&OsStr]) -> anyhow::Result<Output> {
@@ -235,8 +241,9 @@ impl CommandRunner for FakeRunner {
         program: &Path,
         args: &[&OsStr],
         _env: &[(&str, &OsStr)],
-        _stdin: &str,
+        stdin: &str,
     ) -> anyhow::Result<Output> {
+        self.stdins.lock().unwrap().push(stdin.to_string());
         self.record_and_match(program, args)
     }
 

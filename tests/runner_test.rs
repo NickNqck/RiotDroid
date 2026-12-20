@@ -67,6 +67,7 @@ fn fake_run_with_stdin_and_interactive_are_recorded() {
         0
     );
     assert_eq!(fake.calls().len(), 2);
+    assert_eq!(fake.stdin_calls(), vec!["entrée".to_string()]);
 }
 
 #[cfg(windows)]
