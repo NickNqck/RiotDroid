@@ -6,6 +6,7 @@ pub mod config;
 pub mod doctor;
 pub mod download;
 pub mod emulator;
+pub mod grpc;
 pub mod runner;
 pub mod sdk;
 pub mod setup;
