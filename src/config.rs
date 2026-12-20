@@ -14,6 +14,8 @@ pub struct Config {
     pub console_port: u16,
     pub grpc_port: u16,
     pub boot_timeout_secs: u64,
+    /// Retourne les lignes de l'image de l'écran (si l'émulateur la livre à l'envers).
+    pub flip_frames: bool,
 }
 
 impl Default for Config {
@@ -29,6 +31,7 @@ impl Default for Config {
             console_port: 5554,
             grpc_port: 8554,
             boot_timeout_secs: 180,
+            flip_frames: false,
         }
     }
 }

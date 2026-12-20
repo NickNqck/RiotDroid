@@ -39,6 +39,8 @@ pub fn frame_from_parts(width: u32, height: u32, bytes: Vec<u8>) -> anyhow::Resu
     })
 }
 
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Connexion à l'API gRPC de l'émulateur.
 pub struct Emu {
     client: EmulatorControllerClient<Channel>,
@@ -47,9 +49,13 @@ pub struct Emu {
 impl Emu {
     /// Se connecte (sans TLS) à `http://127.0.0.1:<port>`.
     pub async fn connect(port: u16) -> anyhow::Result<Emu> {
-        let client = EmulatorControllerClient::connect(format!("http://127.0.0.1:{port}"))
+        let connecting = EmulatorControllerClient::connect(format!("http://127.0.0.1:{port}"));
+        let client = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
             .await
-            .with_context(|| format!("connexion gRPC à l'émulateur impossible sur le port {port}"))?;
+            .map_err(|_| anyhow!("Pas de réponse de l'émulateur sur le port {port}"))?
+            .with_context(|| {
+                format!("connexion gRPC à l'émulateur impossible sur le port {port}")
+            })?;
         Ok(Emu { client })
     }
 
@@ -133,5 +139,18 @@ impl Emu {
 pub fn rgba_to_softbuffer(rgba: &[u8], out: &mut [u32]) {
     for (px, o) in rgba.chunks_exact(4).zip(out.iter_mut()) {
         *o = (u32::from(px[0]) << 16) | (u32::from(px[1]) << 8) | u32::from(px[2]);
+    }
+}
+
+/// Retourne l'image verticalement (ordre des lignes inversé), en place.
+pub fn flip_rows(frame: &mut Frame) {
+    let stride = frame.width as usize * 4;
+    if stride == 0 {
+        return;
+    }
+    let rows = frame.rgba.len() / stride;
+    for i in 0..rows / 2 {
+        let (top, bottom) = frame.rgba.split_at_mut((rows - 1 - i) * stride);
+        top[i * stride..(i + 1) * stride].swap_with_slice(&mut bottom[..stride]);
     }
 }

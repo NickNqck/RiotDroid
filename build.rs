@@ -10,6 +10,9 @@ fn main() {
     println!("cargo:rerun-if-changed=proto/emulator_controller.proto");
     tonic_build::configure()
         .build_server(false)
-        .compile_protos(&["proto/emulator_controller.proto"], &["proto", include.to_str().expect("chemin UTF-8")])
+        .compile_protos(
+            &["proto/emulator_controller.proto"],
+            &["proto", include.to_str().expect("chemin UTF-8")],
+        )
         .expect("compilation du proto de l'émulateur");
 }

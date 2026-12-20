@@ -8,16 +8,16 @@ description = "Lanceur Windows qui pilote l'émulateur Android officiel pour aff
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 directories = "5"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
-serde = { version = "1", features = ["derive"] }
 prost = "0.13"
 prost-types = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 thiserror = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 tokio-stream = "0.1"
-tonic = "0.12"
 toml = "0.8"
+tonic = "0.12"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [build-dependencies]

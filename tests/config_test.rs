@@ -56,3 +56,16 @@ fn config_path_is_under_riotdroid_dir() {
     let p = riotdroid::config::default_config_path();
     assert!(p.ends_with(std::path::Path::new("RiotDroid").join("config.toml")));
 }
+
+#[test]
+fn flip_frames_defaults_to_false_and_loads_true() {
+    assert!(!riotdroid::config::Config::default().flip_frames);
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("config.toml");
+    std::fs::write(&p, "flip_frames = true\n").unwrap();
+    assert!(
+        riotdroid::config::Config::load_or_default(&p)
+            .unwrap()
+            .flip_frames
+    );
+}

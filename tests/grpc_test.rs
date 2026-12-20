@@ -40,6 +40,20 @@ fn frame_from_parts_does_not_overflow() {
 }
 
 #[test]
+fn flip_rows_reverses_row_order() {
+    let mut f = frame_from_parts(1, 2, vec![1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+    flip_rows(&mut f);
+    assert_eq!(f.rgba, vec![5, 6, 7, 8, 1, 2, 3, 4]);
+}
+
+#[test]
+fn flip_rows_odd_height_keeps_middle_row() {
+    let mut f = frame_from_parts(1, 3, vec![1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3]).unwrap();
+    flip_rows(&mut f);
+    assert_eq!(f.rgba, vec![3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1]);
+}
+
+#[test]
 #[ignore = "nécessite l'émulateur riotdroid démarré"]
 fn live_screenshot() {
     use tokio_stream::StreamExt;
