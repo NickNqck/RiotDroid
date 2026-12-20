@@ -1,5 +1,6 @@
 //! RiotDroid : lanceur qui pilote l'émulateur Android officiel pour afficher Riot Mobile.
 
+pub mod app;
 pub mod avd;
 pub mod config;
 pub mod doctor;

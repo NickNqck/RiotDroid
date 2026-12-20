@@ -83,7 +83,7 @@ pub enum PortState {
     Other,
 }
 
-fn adb(r: &dyn CommandRunner, cfg: &Config, args: &[&str]) -> anyhow::Result<Output> {
+pub(crate) fn adb(r: &dyn CommandRunner, cfg: &Config, args: &[&str]) -> anyhow::Result<Output> {
     let paths = SdkPaths::new(&cfg.sdk_dir);
     let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
     r.run(&paths.adb, &args, &[])
