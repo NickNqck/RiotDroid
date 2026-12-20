@@ -51,6 +51,7 @@ fn doctor() -> i32 {
                 failed = true;
                 println!("✘ {what}\n    → {fix}");
             }
+            Check::Warn { what, fix } => println!("⚠ {what}\n    → {fix}"),
         }
     }
     if failed {

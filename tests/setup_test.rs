@@ -168,6 +168,32 @@ fn doctor_failure_stops_setup() {
 }
 
 #[test]
+fn warning_does_not_stop_setup() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = cfg_in(tmp.path());
+    install_fake_tools(&cfg);
+    make_avd(&cfg, "");
+    let r = FakeRunner::new();
+    r.expect("sdkmanager.bat", &["--licenses"], out(0, "", ""));
+    r.expect(
+        "sdkmanager.bat",
+        &["--list_installed"],
+        out(0, LIST_ALL, ""),
+    );
+    accel_ok(&r);
+    let doctor = || {
+        vec![
+            Check::Ok("ok".into()),
+            Check::Warn {
+                what: "OBS Studio introuvable".into(),
+                fix: "x".into(),
+            },
+        ]
+    };
+    run_setup_with(&r, &cfg, &doctor, &no_fetch, None, &ok_shortcut).unwrap();
+}
+
+#[test]
 fn absent_tools_trigger_fetch() {
     let tmp = TempDir::new().unwrap();
     let cfg = cfg_in(tmp.path());

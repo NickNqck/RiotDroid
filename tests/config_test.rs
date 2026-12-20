@@ -83,3 +83,32 @@ fn gpu_defaults_to_host_and_can_be_overridden() {
         "swiftshader_indirect"
     );
 }
+
+#[test]
+fn camera_defaults() {
+    let c = Config::default();
+    assert!(c.camera);
+    assert_eq!(
+        c.obs_path,
+        std::path::PathBuf::from(r"C:\Program Files\obs-studio\bin\64bit\obs64.exe")
+    );
+    assert_eq!(c.camera_webcam, None);
+}
+
+#[test]
+fn camera_options_can_be_overridden() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "camera = false\nobs_path = \"D:\\\\obs64.exe\"\n").unwrap();
+    let c = Config::load_or_default(&path).unwrap();
+    assert!(!c.camera);
+    assert_eq!(c.obs_path, std::path::PathBuf::from("D:\\obs64.exe"));
+}
+
+#[test]
+fn camera_webcam_is_never_read_from_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "camera_webcam = \"webcam0\"\n").unwrap();
+    assert_eq!(Config::load_or_default(&path).unwrap().camera_webcam, None);
+}

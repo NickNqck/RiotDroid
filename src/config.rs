@@ -19,6 +19,13 @@ pub struct Config {
     /// Mode graphique de l'émulateur (`-gpu`) : `host` par défaut,
     /// `swiftshader_indirect` en secours (rendu logiciel).
     pub gpu: String,
+    /// Caméra de Riot Mobile = écran du PC, via OBS Virtual Camera.
+    pub camera: bool,
+    /// Chemin de `obs64.exe`.
+    pub obs_path: PathBuf,
+    /// Webcam de l'émulateur à utiliser (déterminée à l'exécution, jamais lue du fichier).
+    #[serde(skip)]
+    pub camera_webcam: Option<String>,
 }
 
 impl Default for Config {
@@ -36,6 +43,9 @@ impl Default for Config {
             boot_timeout_secs: 180,
             flip_frames: false,
             gpu: "host".to_string(),
+            camera: true,
+            obs_path: PathBuf::from(r"C:\Program Files\obs-studio\bin\64bit\obs64.exe"),
+            camera_webcam: None,
         }
     }
 }

@@ -133,7 +133,7 @@ pub fn run_setup_with(
         .into_iter()
         .filter_map(|c| match c {
             Check::Fail { what, .. } => Some(format!("  - {what}")),
-            Check::Ok(_) => None,
+            Check::Ok(_) | Check::Warn { .. } => None,
         })
         .collect();
     if !failures.is_empty() {
