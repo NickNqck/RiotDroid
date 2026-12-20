@@ -2,8 +2,10 @@
 //! l'utilisateur (collection et profil qu'ouvrira son OBS), noté avant le
 //! lancement de l'instance RiotDroid et remis après sa fermeture.
 
+use crate::runner::CommandRunner;
 use anyhow::Context;
 use directories::BaseDirs;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// Nom de la collection de scènes de RiotDroid.
@@ -26,6 +28,10 @@ pub const BASIC_KEYS: [&str; 4] = [
 /// `user.ini` (OBS ≥ 31) et `global.ini` (OBS plus ancien).
 const CHOICE_FILES: [&str; 2] = ["user.ini", "global.ini"];
 
+/// Script PowerShell (constant, rien n'y est collé) qui affiche le nom
+/// Windows de l'écran principal, par exemple `\\.\DISPLAY1`.
+pub const MONITOR_SCRIPT: &str = "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Screen]::PrimaryScreen.DeviceName";
+
 /// Choix de l'utilisateur noté dans un fichier : (clé, valeur ; `None` = clé absente).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserChoice {
@@ -38,10 +44,36 @@ pub fn obs_config_dir() -> Option<PathBuf> {
     BaseDirs::new().map(|d| d.config_dir().join("obs-studio"))
 }
 
+/// Nom Windows de l'écran principal (`\\.\DISPLAY1`), réglage `monitor_id` de
+/// `monitor_capture`. Erreur, code ≠ 0 ou sortie vide → `None`.
+pub fn primary_monitor_id(r: &dyn CommandRunner) -> Option<String> {
+    let args: [&OsStr; 5] = [
+        OsStr::new("-NoProfile"),
+        OsStr::new("-ExecutionPolicy"),
+        OsStr::new("Bypass"),
+        OsStr::new("-Command"),
+        OsStr::new(MONITOR_SCRIPT),
+    ];
+    let o = r.run(Path::new("powershell"), &args, &[]).ok()?;
+    if o.status != 0 {
+        return None;
+    }
+    o.stdout
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(str::to_string)
+}
+
 /// Collection de scènes « RiotDroid » : une scène qui montre l'écran principal,
 /// mis à l'échelle dans le canevas 1920×1080. Sans clé `version` ni
 /// `resolution`, OBS lit les positions en pixels (mode absolu).
-pub fn collection_json() -> String {
+/// `monitor_id` : écran capturé (`None` → réglages vides).
+pub fn collection_json(monitor_id: Option<&str>) -> String {
+    let screen_settings = match monitor_id {
+        Some(id) => serde_json::json!({ "monitor_id": id }),
+        None => serde_json::json!({}),
+    };
     serde_json::json!({
         "name": COLLECTION,
         "current_scene": SCENE,
@@ -52,7 +84,7 @@ pub fn collection_json() -> String {
                 "id": "monitor_capture",
                 "versioned_id": "monitor_capture",
                 "name": SCREEN_INPUT,
-                "settings": {}
+                "settings": screen_settings
             },
             {
                 "id": "scene",
@@ -104,7 +136,7 @@ pub fn profile_ini() -> String {
 
 /// Écrit (à chaque lancement) `basic/scenes/RiotDroid.json` et
 /// `basic/profiles/RiotDroid/basic.ini` dans le dossier de config d'OBS.
-pub fn write_riotdroid_files(obs_dir: &Path) -> anyhow::Result<()> {
+pub fn write_riotdroid_files(obs_dir: &Path, monitor_id: Option<&str>) -> anyhow::Result<()> {
     let scenes = obs_dir.join("basic").join("scenes");
     let profile = obs_dir.join("basic").join("profiles").join(PROFILE);
     for dir in [&scenes, &profile] {
@@ -112,7 +144,10 @@ pub fn write_riotdroid_files(obs_dir: &Path) -> anyhow::Result<()> {
             .with_context(|| format!("Impossible de créer le dossier {}", dir.display()))?;
     }
     let files = [
-        (scenes.join(format!("{COLLECTION}.json")), collection_json()),
+        (
+            scenes.join(format!("{COLLECTION}.json")),
+            collection_json(monitor_id),
+        ),
         (profile.join("basic.ini"), profile_ini()),
     ];
     for (path, text) in files {
@@ -248,7 +283,9 @@ pub fn restore_basic_keys(ini: &str, values: &[(String, Option<String>)]) -> Str
 }
 
 /// Note la collection et le profil de l'utilisateur dans `user.ini` et
-/// `global.ini`, pour ceux qui existent.
+/// `global.ini`, pour ceux qui existent. Si seul `global.ini` existe, ses
+/// valeurs sont aussi notées pour `user.ini` : OBS ≥ 31 le crée au premier
+/// lancement en copiant `global.ini`.
 pub fn snapshot_user_choice(obs_dir: &Path) -> Vec<UserChoice> {
     let mut choices = Vec::new();
     for name in CHOICE_FILES {
@@ -265,11 +302,20 @@ pub fn snapshot_user_choice(obs_dir: &Path) -> Vec<UserChoice> {
             ),
         }
     }
+    let user = obs_dir.join(CHOICE_FILES[0]);
+    let global = obs_dir.join(CHOICE_FILES[1]);
+    if !user.exists() {
+        if let Some(from_global) = choices.iter().find(|c| c.file == global) {
+            let values = from_global.values.clone();
+            choices.push(UserChoice { file: user, values });
+        }
+    }
     choices
 }
 
-/// Remet la collection et le profil notés. Une erreur donne un avertissement,
-/// jamais une erreur.
+/// Remet la collection et le profil notés. Fichier absent → ignoré (un OBS
+/// ancien ne crée pas `user.ini`) ; autre erreur → avertissement, jamais une
+/// erreur.
 pub fn restore_user_choice(choices: &[UserChoice]) {
     for choice in choices {
         let result = std::fs::read_to_string(&choice.file).and_then(|text| {
@@ -280,12 +326,14 @@ pub fn restore_user_choice(choices: &[UserChoice]) {
                 std::fs::write(&choice.file, restored)
             }
         });
-        if let Err(e) = result {
-            eprintln!(
+        match result {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => eprintln!(
                 "⚠ Impossible de remettre la collection et le profil d'OBS dans {} : {e}. \
                  Choisissez-les à nouveau dans OBS (menus Collection de scènes et Profil).",
                 choice.file.display()
-            );
+            ),
         }
     }
 }
