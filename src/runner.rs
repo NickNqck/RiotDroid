@@ -196,6 +196,7 @@ pub struct FakeRunner {
     calls: Mutex<Vec<Call>>,
     stdins: Mutex<Vec<String>>,
     spawns: Mutex<Vec<SpawnInfo>>,
+    run_envs: Mutex<Vec<Vec<(String, OsString)>>>,
 }
 
 impl FakeRunner {
@@ -222,6 +223,11 @@ impl FakeRunner {
     /// Entrées standard transmises via `run_with_stdin`, dans l'ordre.
     pub fn stdin_calls(&self) -> Vec<String> {
         self.stdins.lock().unwrap().clone()
+    }
+
+    /// Environnement reçu par chaque `run`, dans l'ordre.
+    pub fn run_envs(&self) -> Vec<Vec<(String, OsString)>> {
+        self.run_envs.lock().unwrap().clone()
     }
 
     /// Journal et environnement reçus par chaque `spawn`, dans l'ordre.
@@ -255,8 +261,13 @@ impl CommandRunner for FakeRunner {
         &self,
         program: &Path,
         args: &[&OsStr],
-        _env: &[(&str, &OsStr)],
+        env: &[(&str, &OsStr)],
     ) -> anyhow::Result<Output> {
+        self.run_envs.lock().unwrap().push(
+            env.iter()
+                .map(|(k, v)| (k.to_string(), v.to_os_string()))
+                .collect(),
+        );
         self.record_and_match(program, args)
     }
 
