@@ -234,3 +234,22 @@ fn setup_error_stops_everything() {
     .unwrap_err();
     assert!(err.to_string().contains("setup raté"));
 }
+
+#[cfg(unix)]
+#[test]
+fn window_panic_still_stops_emulator() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installed_cfg(dir.path());
+    let r = running_fake(true);
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_all_with(
+            &r,
+            &cfg,
+            &|_| panic!("fenêtre en panique"),
+            &no_setup,
+            &started,
+        )
+    }));
+    assert!(res.is_err());
+    assert_eq!(kill_calls(&r), 1);
+}

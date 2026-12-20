@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 /// Nombre de lignes du journal de l'émulateur affichées quand il s'arrête.
 const LOG_TAIL_LINES: usize = 20;
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// Délai laissé au processus de l'émulateur pour se terminer après `emu kill`.
+pub const EXIT_WAIT: Duration = Duration::from_secs(60);
 
 /// Numéro de série adb de l'émulateur : `emulator-<port console>`.
 pub fn serial(cfg: &Config) -> String {
@@ -38,7 +40,7 @@ pub fn emulator_args(cfg: &Config) -> Vec<OsString> {
         "-no-window".to_string(),
         "-no-boot-anim".to_string(),
         "-gpu".to_string(),
-        "host".to_string(),
+        cfg.gpu.clone(),
         "-no-audio".to_string(),
     ]
     .into_iter()
@@ -156,7 +158,7 @@ pub fn start_with(
     now: &dyn Fn() -> Instant,
 ) -> anyhow::Result<Option<Child>> {
     let devices = if tcp_in_use {
-        list_devices(r, cfg).unwrap_or_default()
+        list_devices(r, cfg).map_err(|e| anyhow!("adb ne répond pas : {e:#}"))?
     } else {
         Vec::new()
     };
@@ -180,8 +182,33 @@ pub fn start_with(
     let env_owned = sdk_env(cfg);
     let env = env_refs(&env_owned);
     let mut child = r.spawn(&paths.emulator, &arg_refs, &env, Some(&log_path(cfg)))?;
-    wait_boot(r, cfg, Some(&mut child), sleep, now)?;
+    if let Err(e) = wait_boot(r, cfg, Some(&mut child), sleep, now) {
+        // Pas d'émulateur orphelin : on l'arrête avant de rendre l'erreur.
+        if let Err(stop_err) = stop(r, cfg) {
+            eprintln!("✘ Arrêt de l'émulateur impossible : {stop_err:#}");
+        }
+        wait_or_kill(&mut child);
+        return Err(e);
+    }
     Ok(Some(child))
+}
+
+/// Attend la fin du processus jusqu'à `EXIT_WAIT`, puis le tue.
+pub fn wait_or_kill(child: &mut Child) {
+    wait_or_kill_within(child, EXIT_WAIT);
+}
+
+/// Attend la fin du processus jusqu'à `timeout`, puis le tue.
+pub fn wait_or_kill_within(child: &mut Child, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn dead_emulator_error(cfg: &Config, code: Option<i32>) -> anyhow::Error {
@@ -256,4 +283,13 @@ pub fn stop(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+/// Comme `stop`, mais sans rien faire si adb n'est pas encore installé
+/// (Ctrl+C ou fermeture de la console pendant l'installation).
+pub fn stop_if_installed(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
+    if !SdkPaths::new(&cfg.sdk_dir).adb.is_file() {
+        return Ok(());
+    }
+    stop(r, cfg)
 }

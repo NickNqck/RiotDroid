@@ -69,3 +69,17 @@ fn flip_frames_defaults_to_false_and_loads_true() {
             .flip_frames
     );
 }
+
+#[test]
+fn gpu_defaults_to_host_and_can_be_overridden() {
+    assert_eq!(Config::default().gpu, "host");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "grpc_port = 9000\n").unwrap();
+    assert_eq!(Config::load_or_default(&path).unwrap().gpu, "host");
+    std::fs::write(&path, "gpu = \"swiftshader_indirect\"\n").unwrap();
+    assert_eq!(
+        Config::load_or_default(&path).unwrap().gpu,
+        "swiftshader_indirect"
+    );
+}

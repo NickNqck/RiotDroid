@@ -105,11 +105,12 @@ fn stop() -> i32 {
 /// Démarre tout, affiche Riot Mobile, puis éteint l'émulateur qu'on a démarré.
 fn run() -> i32 {
     let result = Config::load_or_default(&default_config_path()).and_then(|cfg| {
-        // Ctrl+C : arrête notre appareil virtuel (sans effet s'il ne tourne pas),
-        // puis quitte avec le code habituel 130.
+        // Ctrl+C ou fermeture de la console : arrête notre appareil virtuel (sans
+        // effet s'il ne tourne pas, ni si adb n'est pas encore installé), puis
+        // quitte avec le code habituel 130.
         let handler_cfg = cfg.clone();
         if let Err(e) = ctrlc::set_handler(move || {
-            if let Err(e) = emulator::stop(&SystemRunner, &handler_cfg) {
+            if let Err(e) = emulator::stop_if_installed(&SystemRunner, &handler_cfg) {
                 eprintln!("✘ Arrêt de l'émulateur impossible : {e:#}");
             }
             std::process::exit(130);

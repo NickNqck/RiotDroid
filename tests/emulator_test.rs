@@ -426,3 +426,171 @@ fn stop_leaves_foreign_emulator_alone() {
         "emu kill ne doit pas être appelé"
     );
 }
+
+#[test]
+fn args_use_configured_gpu() {
+    let c = Config {
+        gpu: "swiftshader_indirect".into(),
+        ..cfg()
+    };
+    let a = texts(&emulator_args(&c));
+    let i = a.iter().position(|x| x == "-gpu").unwrap();
+    assert_eq!(a[i + 1], "swiftshader_indirect");
+}
+
+#[test]
+fn busy_ports_with_failing_adb_devices_report_adb_error() {
+    // `adb devices` non programmé : FakeRunner renvoie une erreur.
+    let r = FakeRunner::new();
+    let (clock, _) = clock_fns();
+    let err = start_with(&r, &cfg(), true, &no_sleep, &|| clock.get()).unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(msg.starts_with("adb ne répond pas : "), "{msg}");
+    assert!(!msg.contains("déjà utilisé"), "{msg}");
+    assert!(r.spawn_infos().is_empty());
+}
+
+#[test]
+fn busy_ports_with_nonzero_adb_devices_report_adb_error() {
+    let r = FakeRunner::new();
+    r.expect(
+        "adb.exe",
+        &["devices"],
+        Output {
+            status: 1,
+            stdout: String::new(),
+            stderr: "cannot connect to daemon".into(),
+        },
+    );
+    let (clock, _) = clock_fns();
+    let err = start_with(&r, &cfg(), true, &no_sleep, &|| clock.get()).unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(msg.starts_with("adb ne répond pas : "), "{msg}");
+    assert!(msg.contains("cannot connect to daemon"), "{msg}");
+}
+
+/// Comme BootRunner, mais `spawn` crée un vrai processus `sleep 1`.
+#[cfg(unix)]
+struct SpawningRunner {
+    boot: BootRunner,
+}
+
+#[cfg(unix)]
+impl CommandRunner for SpawningRunner {
+    fn run(&self, p: &Path, a: &[&OsStr], e: &[(&str, &OsStr)]) -> anyhow::Result<Output> {
+        self.boot.run(p, a, e)
+    }
+    fn run_with_stdin(
+        &self,
+        p: &Path,
+        a: &[&OsStr],
+        e: &[(&str, &OsStr)],
+        s: &str,
+    ) -> anyhow::Result<Output> {
+        self.boot.run_with_stdin(p, a, e, s)
+    }
+    fn run_interactive(&self, p: &Path, a: &[&OsStr], e: &[(&str, &OsStr)]) -> anyhow::Result<i32> {
+        self.boot.run_interactive(p, a, e)
+    }
+    fn spawn(
+        &self,
+        _p: &Path,
+        _a: &[&OsStr],
+        _e: &[(&str, &OsStr)],
+        _l: Option<&Path>,
+    ) -> anyhow::Result<Child> {
+        Ok(std::process::Command::new("sleep").arg("1").spawn()?)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn boot_failure_after_spawn_stops_the_emulator() {
+    let r = SpawningRunner {
+        boot: BootRunner::new(&[]),
+    };
+    r.boot.inner.expect(
+        "adb.exe",
+        &["devices"],
+        out(0, "List of devices attached\nemulator-5554\tdevice\n"),
+    );
+    r.boot.inner.expect(
+        "adb.exe",
+        &["emu", "avd", "name"],
+        out(0, "riotdroid\r\nOK\r\n"),
+    );
+    r.boot
+        .inner
+        .expect("adb.exe", &["emu", "kill"], out(0, "OK\n"));
+    let (clock, _) = clock_fns();
+    let err = start_with(&r, &cfg(), false, &|d| clock.set(clock.get() + d), &|| {
+        clock.get()
+    })
+    .unwrap_err();
+    assert!(format!("{err}").contains("180 s"), "{err}");
+    let kills = r
+        .boot
+        .inner
+        .calls()
+        .iter()
+        .filter(|(_, a)| texts(a).contains(&"kill".to_string()))
+        .count();
+    assert_eq!(kills, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn wait_or_kill_kills_a_process_that_does_not_exit() {
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let begin = Instant::now();
+    wait_or_kill_within(&mut child, Duration::from_millis(200));
+    assert!(begin.elapsed() < Duration::from_secs(5));
+    assert!(child.try_wait().unwrap().is_some(), "le processus doit être terminé");
+}
+
+#[cfg(unix)]
+#[test]
+fn wait_or_kill_waits_for_a_process_that_exits() {
+    let mut child = std::process::Command::new("sleep")
+        .arg("0.2")
+        .spawn()
+        .unwrap();
+    wait_or_kill(&mut child);
+    let status = child.try_wait().unwrap().expect("terminé");
+    assert!(status.success(), "sorti normalement, pas tué : {status:?}");
+}
+
+#[test]
+fn exit_wait_is_sixty_seconds() {
+    assert_eq!(EXIT_WAIT, Duration::from_secs(60));
+}
+
+#[test]
+fn stop_is_skipped_without_adb() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let c = Config {
+        sdk_dir: tmp.path().to_path_buf(),
+        ..Config::default()
+    };
+    let r = FakeRunner::new();
+    stop_if_installed(&r, &c).unwrap();
+    assert!(r.calls().is_empty());
+}
+
+#[test]
+fn stop_runs_when_adb_exists() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let c = Config {
+        sdk_dir: tmp.path().to_path_buf(),
+        ..Config::default()
+    };
+    let adb = SdkPaths::new(&c.sdk_dir).adb;
+    std::fs::create_dir_all(adb.parent().unwrap()).unwrap();
+    std::fs::write(&adb, "").unwrap();
+    let r = fake_with_devices("List of devices attached\n\n");
+    stop_if_installed(&r, &c).unwrap();
+    assert_eq!(r.calls().len(), 1);
+}

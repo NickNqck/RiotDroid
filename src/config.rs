@@ -16,6 +16,9 @@ pub struct Config {
     pub boot_timeout_secs: u64,
     /// Retourne les lignes de l'image de l'écran (si l'émulateur la livre à l'envers).
     pub flip_frames: bool,
+    /// Mode graphique de l'émulateur (`-gpu`) : `host` par défaut,
+    /// `swiftshader_indirect` en secours (rendu logiciel).
+    pub gpu: String,
 }
 
 impl Default for Config {
@@ -32,6 +35,7 @@ impl Default for Config {
             grpc_port: 8554,
             boot_timeout_secs: 180,
             flip_frames: false,
+            gpu: "host".to_string(),
         }
     }
 }

@@ -2,12 +2,13 @@
 name = "riotdroid"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.82"
 description = "Lanceur Windows qui pilote l'émulateur Android officiel pour afficher Riot Mobile"
 
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-ctrlc = "3"
+ctrlc = { version = "3", features = ["termination"] }
 directories = "5"
 prost = "0.13"
 prost-types = "0.13"

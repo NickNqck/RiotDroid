@@ -9,10 +9,6 @@ use crate::runner::CommandRunner;
 use crate::sdk::SdkPaths;
 use crate::setup;
 use std::process::Child;
-use std::time::{Duration, Instant};
-
-/// Délai laissé au processus de l'émulateur pour se terminer après `emu kill`.
-const EXIT_WAIT: Duration = Duration::from_secs(10);
 
 /// Signature de `emulator::start`.
 pub type StartFn<'a> = dyn Fn(&dyn CommandRunner, &Config) -> anyhow::Result<Option<Child>> + 'a;
@@ -43,31 +39,31 @@ pub fn run_all_with(
     if needs_setup(cfg) {
         setup(r, cfg)?;
     }
-    let child = start(r, cfg)?;
-    let result = app::launch(r, cfg).and_then(|launched| {
+    // Le garde arrête l'émulateur démarré par RiotDroid à la sortie de la
+    // fonction, y compris si la fenêtre panique.
+    let _guard = start(r, cfg)?.map(|child| EmulatorGuard { r, cfg, child });
+    // L'erreur de la fenêtre ou du lancement l'emporte sur celle de l'arrêt
+    // (affichée seulement).
+    app::launch(r, cfg).and_then(|launched| {
         if launched == Launched::PlayStore {
             println!("{PLAY_STORE_MESSAGE}");
         }
         window(cfg)
-    });
-    if let Some(mut child) = child {
-        // L'erreur de la fenêtre ou du lancement l'emporte sur celle de l'arrêt.
-        if let Err(e) = emulator::stop(r, cfg) {
-            eprintln!("✘ Arrêt de l'émulateur impossible : {e:#}");
-        }
-        wait_or_kill(&mut child);
-    }
-    result
+    })
 }
 
-fn wait_or_kill(child: &mut Child) {
-    let deadline = Instant::now() + EXIT_WAIT;
-    while Instant::now() < deadline {
-        if !matches!(child.try_wait(), Ok(None)) {
-            return;
+/// Arrête l'émulateur que RiotDroid a démarré quand il est détruit.
+struct EmulatorGuard<'a> {
+    r: &'a dyn CommandRunner,
+    cfg: &'a Config,
+    child: Child,
+}
+
+impl Drop for EmulatorGuard<'_> {
+    fn drop(&mut self) {
+        if let Err(e) = emulator::stop(self.r, self.cfg) {
+            eprintln!("✘ Arrêt de l'émulateur impossible : {e:#}");
         }
-        std::thread::sleep(Duration::from_millis(100));
+        emulator::wait_or_kill(&mut self.child);
     }
-    let _ = child.kill();
-    let _ = child.wait();
 }

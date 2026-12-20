@@ -68,7 +68,7 @@ Riot Mobile n'est pas encore installée : RiotDroid ouvre sa page du Play Store.
 
 Fermer la fenêtre éteint l'émulateur, mais seulement si RiotDroid l'a démarré lui-même. Un émulateur `riotdroid` déjà lancé (par `riotdroid start`) est réutilisé et laissé en marche.
 
-Ctrl+C dans la console arrête aussi l'appareil virtuel `riotdroid` (et lui seul, jamais l'émulateur d'un autre programme), même s'il avait été démarré avant RiotDroid.
+Ctrl+C dans la console, ou la fermeture de la console, arrête aussi l'appareil virtuel `riotdroid` (et lui seul, jamais l'émulateur d'un autre programme), même s'il avait été démarré avant RiotDroid.
 
 ## Configuration
 
@@ -76,6 +76,12 @@ Fichier facultatif : `%APPDATA%\RiotDroid\config.toml`. Toutes les valeurs ont u
 
 ```toml
 flip_frames = true
+```
+
+L'émulateur utilise la carte graphique (`gpu = "host"` par défaut). Si l'écran reste noir, clignote ou si l'émulateur plante au démarrage (pilote graphique incompatible), passe au rendu logiciel, plus lent mais plus sûr :
+
+```toml
+gpu = "swiftshader_indirect"
 ```
 
 ## Désinstallation
