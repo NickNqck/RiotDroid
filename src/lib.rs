@@ -10,6 +10,7 @@ pub mod emulator;
 pub mod flow;
 pub mod grpc;
 pub mod input;
+pub mod obs;
 pub mod obs_files;
 pub mod runner;
 pub mod sdk;

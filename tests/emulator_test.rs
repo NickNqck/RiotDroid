@@ -264,6 +264,15 @@ impl CommandRunner for BootRunner {
     ) -> anyhow::Result<Child> {
         self.inner.spawn(p, a, e, l)
     }
+    fn spawn_in(
+        &self,
+        p: &Path,
+        a: &[&OsStr],
+        e: &[(&str, &OsStr)],
+        c: &Path,
+    ) -> anyhow::Result<Child> {
+        self.inner.spawn_in(p, a, e, c)
+    }
 }
 
 #[test]
@@ -500,6 +509,15 @@ impl CommandRunner for SpawningRunner {
         _l: Option<&Path>,
     ) -> anyhow::Result<Child> {
         Ok(std::process::Command::new("sleep").arg("1").spawn()?)
+    }
+    fn spawn_in(
+        &self,
+        p: &Path,
+        a: &[&OsStr],
+        e: &[(&str, &OsStr)],
+        c: &Path,
+    ) -> anyhow::Result<Child> {
+        self.boot.spawn_in(p, a, e, c)
     }
 }
 

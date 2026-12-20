@@ -308,6 +308,15 @@ fn licenses_use_inherited_stdio_runner() {
         ) -> anyhow::Result<Child> {
             self.inner.spawn(p, a, e, l)
         }
+        fn spawn_in(
+            &self,
+            p: &Path,
+            a: &[&OsStr],
+            e: &[(&str, &OsStr)],
+            c: &Path,
+        ) -> anyhow::Result<Child> {
+            self.inner.spawn_in(p, a, e, c)
+        }
     }
     let _: Option<PathBuf> = None;
     let tmp = TempDir::new().unwrap();
@@ -624,6 +633,15 @@ impl CommandRunner for Recorder {
         l: Option<&Path>,
     ) -> anyhow::Result<Child> {
         self.inner.spawn(p, a, e, l)
+    }
+    fn spawn_in(
+        &self,
+        p: &Path,
+        a: &[&OsStr],
+        e: &[(&str, &OsStr)],
+        c: &Path,
+    ) -> anyhow::Result<Child> {
+        self.inner.spawn_in(p, a, e, c)
     }
 }
 

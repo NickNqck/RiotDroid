@@ -247,7 +247,7 @@ git add -A && git commit -m "Caméra : collection et profil OBS de RiotDroid, ch
   - `CommandRunner` gagne `fn spawn_in(&self, program: &Path, args: &[&OsStr], env: &[(&str, &OsStr)], cwd: &Path) -> anyhow::Result<Child>` : `SystemRunner` → `current_dir(cwd)`, sorties nulles, **sans** `CREATE_NO_WINDOW` (OBS a sa fenêtre) ; `FakeRunner` → enregistre l'appel et `cwd` (accesseur `spawn_in_cwds()`), renvoie Err comme `spawn`.
   - `pub fn obs_args() -> Vec<OsString>` : exactement la liste des Global Constraints, dans cet ordre.
   - `pub struct ObsInstance { child: Child, choices: Vec<UserChoice> }`
-  - `pub fn launch(r: &dyn CommandRunner, cfg: &Config, obs_dir: &Path) -> anyhow::Result<ObsInstance>` : `snapshot_user_choice` → `write_riotdroid_files` → `spawn_in(obs_path, obs_args(), [], obs_path.parent())`.
+  - `pub fn launch(r: &dyn CommandRunner, cfg: &Config, obs_dir: &Path, monitor_id: Option<&str>) -> anyhow::Result<ObsInstance>` : `snapshot_user_choice` → `write_riotdroid_files(obs_dir, monitor_id)` → `spawn_in(obs_path, obs_args(), [], obs_path.parent())`. `monitor_id` vient de `primary_monitor_id`, appelé par l'appelant (Task 6), pas par `launch`.
   - `pub fn close_args(pid: u32, force: bool) -> Vec<OsString>` : `["/PID", "<pid>"]`, ou `["/F", "/PID", "<pid>"]` si `force`.
   - `pub fn close(r: &dyn CommandRunner, mut inst: ObsInstance, wait: Duration)` : `taskkill` doux, attente de la fin du processus jusqu'à `wait` (`try_wait` toutes les 200 ms), sinon `taskkill` forcé puis `kill`/`wait` ; puis `restore_user_choice`. Jamais d'erreur remontée. L'appelant passe 15 s.
 
