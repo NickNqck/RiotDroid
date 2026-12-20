@@ -1,9 +1,11 @@
 use clap::{Parser, Subcommand};
+use riotdroid::app::{self, Launched, PLAY_STORE_MESSAGE};
 use riotdroid::config::{default_config_path, Config};
 use riotdroid::doctor::{run_doctor, Check};
 use riotdroid::emulator;
 use riotdroid::runner::SystemRunner;
 use riotdroid::setup::run_setup;
+use riotdroid::window::run_window;
 
 #[derive(Parser)]
 #[command(
@@ -100,14 +102,33 @@ fn stop() -> i32 {
     }
 }
 
+/// Branchement provisoire (Task 10 le remplacera) : démarrage, lancement de l'appli, fenêtre.
+fn run() -> i32 {
+    let result = Config::load_or_default(&default_config_path()).and_then(|cfg| {
+        // Le processus de l'émulateur continue de tourner : on lâche seulement le handle.
+        drop(emulator::start(&SystemRunner, &cfg)?);
+        if app::launch(&SystemRunner, &cfg)? == Launched::PlayStore {
+            println!("{PLAY_STORE_MESSAGE}");
+        }
+        run_window(&cfg)
+    });
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("✘ {e:#}");
+            1
+        }
+    }
+}
+
 fn main() {
     let cli = Cli::parse();
-    let name = match cli.command.unwrap_or(Command::Run) {
-        Command::Doctor => std::process::exit(doctor()),
-        Command::Setup => std::process::exit(setup()),
-        Command::Start => std::process::exit(start()),
-        Command::Stop => std::process::exit(stop()),
-        Command::Run => "run",
+    let code = match cli.command.unwrap_or(Command::Run) {
+        Command::Doctor => doctor(),
+        Command::Setup => setup(),
+        Command::Start => start(),
+        Command::Stop => stop(),
+        Command::Run => run(),
     };
-    println!("La commande « {name} » n'est pas encore implémentée.");
+    std::process::exit(code);
 }

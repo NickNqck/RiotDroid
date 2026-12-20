@@ -42,6 +42,7 @@ pub fn frame_from_parts(width: u32, height: u32, bytes: Vec<u8>) -> anyhow::Resu
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Connexion à l'API gRPC de l'émulateur.
+#[derive(Clone)]
 pub struct Emu {
     client: EmulatorControllerClient<Channel>,
 }
