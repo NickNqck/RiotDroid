@@ -205,15 +205,17 @@ pub fn wait_boot(
         Ok(())
     };
     check_child(&mut child)?;
-    adb(r, cfg, &["-s", &serial, "wait-for-device"])?;
     loop {
         check_child(&mut child)?;
-        let o = adb(
+        // Une erreur ou un code non nul signifie seulement « pas encore prêt ».
+        let ready = adb(
             r,
             cfg,
             &["-s", &serial, "shell", "getprop", "sys.boot_completed"],
-        )?;
-        if o.status == 0 && o.stdout.trim() == "1" {
+        )
+        .map(|o| o.status == 0 && o.stdout.trim() == "1")
+        .unwrap_or(false);
+        if ready {
             return Ok(());
         }
         if now() >= deadline {

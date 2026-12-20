@@ -201,16 +201,18 @@ struct BootRunner {
     inner: FakeRunner,
     props: RefCell<VecDeque<&'static str>>,
     getprops: Cell<u32>,
+    /// Nombre d'appels `getprop` qui échouent (Err) avant de lire la file.
+    errors: Cell<u32>,
 }
 
 impl BootRunner {
     fn new(props: &[&'static str]) -> Self {
         let inner = FakeRunner::new();
-        inner.expect("adb.exe", &["wait-for-device"], out(0, ""));
         BootRunner {
             inner,
             props: RefCell::new(props.iter().copied().collect()),
             getprops: Cell::new(0),
+            errors: Cell::new(0),
         }
     }
 }
@@ -219,6 +221,10 @@ impl CommandRunner for BootRunner {
     fn run(&self, p: &Path, a: &[&OsStr], e: &[(&str, &OsStr)]) -> anyhow::Result<Output> {
         if a.iter().any(|x| *x == "getprop") {
             self.getprops.set(self.getprops.get() + 1);
+            if self.errors.get() > 0 {
+                self.errors.set(self.errors.get() - 1);
+                return Err(anyhow::anyhow!("device offline"));
+            }
             let v = self.props.borrow_mut().pop_front().unwrap_or("");
             return Ok(out(0, &format!("{v}\r\n")));
         }
@@ -266,11 +272,7 @@ fn boot_wait_succeeds() {
     .unwrap();
     assert_eq!(r.getprops.get(), 3);
     assert_eq!(sleeps.get(), 2);
-    let calls = r.inner.calls();
-    assert_eq!(
-        texts(&calls[0].1),
-        ["-s", "emulator-5554", "wait-for-device"]
-    );
+    assert!(r.inner.calls().is_empty(), "pas de wait-for-device");
 }
 
 #[test]
