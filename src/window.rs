@@ -20,6 +20,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::Key;
+use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowId};
 
 const TITLE: &str = "RiotDroid — Riot Mobile";
@@ -28,6 +29,26 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 /// Délai laissé au thread gRPC pour envoyer les dernières actions avant l'arrêt forcé.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
+/// Taille de la fenêtre sans écran connu (pixels logiques).
+const FALLBACK_SIZE: (f64, f64) = (540.0, 1200.0);
+
+/// Taille initiale de la fenêtre (pixels logiques) : 85 % de la hauteur de
+/// l'écran, largeur = hauteur × 9/20 (format du Pixel 7) ; 540×1200 sans écran.
+pub fn initial_size(monitor_h_logical: Option<f64>) -> (f64, f64) {
+    match monitor_h_logical {
+        Some(mh) => {
+            let h = mh * 0.85;
+            (h * 9.0 / 20.0, h)
+        }
+        None => FALLBACK_SIZE,
+    }
+}
+
+/// `initial_size` pour cet écran (hauteur physique convertie en pixels logiques).
+fn size_for(monitor: Option<MonitorHandle>) -> (f64, f64) {
+    initial_size(monitor.map(|m| f64::from(m.size().height) / m.scale_factor()))
+}
+
 /// Pixels d'un défilement fin (pavé tactile) comptés comme une ligne de molette.
 const PIXELS_PER_LINE: f32 = 40.0;
 
@@ -295,15 +316,24 @@ struct WindowApp {
 
 impl WindowApp {
     fn create(&mut self, event_loop: &ActiveEventLoop) -> anyhow::Result<()> {
+        // Avant sa création, la fenêtre n'a pas d'écran : l'écran principal sert
+        // d'estimation, corrigée ensuite si elle s'ouvre sur un autre écran.
+        let (w, h) = size_for(event_loop.primary_monitor());
         let attrs = Window::default_attributes()
             .with_title(TITLE)
-            .with_inner_size(LogicalSize::new(540.0, 1200.0))
+            .with_inner_size(LogicalSize::new(w, h))
             .with_resizable(true);
         let window = Rc::new(
             event_loop
                 .create_window(attrs)
                 .context("impossible de créer la fenêtre")?,
         );
+        if let Some(current) = window.current_monitor() {
+            let (cw, ch) = size_for(Some(current));
+            if (cw, ch) != (w, h) {
+                let _ = window.request_inner_size(LogicalSize::new(cw, ch));
+            }
+        }
         let context = softbuffer::Context::new(Rc::clone(&window))
             .map_err(|e| anyhow!("impossible d'initialiser le dessin de la fenêtre : {e}"))?;
         let surface = softbuffer::Surface::new(&context, Rc::clone(&window))
@@ -465,6 +495,20 @@ impl ApplicationHandler<UserEvent> for WindowApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_size_is_85_percent_of_monitor_height_in_9_by_20() {
+        let (w, h) = initial_size(Some(1080.0));
+        assert!((h - 918.0).abs() < 1e-9, "{h}");
+        assert!((w - 918.0 * 9.0 / 20.0).abs() < 1e-9, "{w}");
+        let (w, h) = initial_size(Some(1440.0));
+        assert!((h - 1224.0).abs() < 1e-9 && (w - 550.8).abs() < 1e-9, "{w}x{h}");
+    }
+
+    #[test]
+    fn initial_size_without_monitor_falls_back() {
+        assert_eq!(initial_size(None), (540.0, 1200.0));
+    }
 
     const R: u32 = 0x00FF_0000;
     const G: u32 = 0x0000_FF00;
