@@ -4,9 +4,9 @@
 
 **Goal:** Ajouter à RiotDroid un raccourci « RiotDroid » sur le bureau Windows (avec icône) et faire de l'écran principal du PC la caméra de Riot Mobile, via OBS Virtual Camera piloté par RiotDroid.
 
-**Architecture:** Le raccourci est créé par PowerShell (`WScript.Shell`) à travers le `CommandRunner` existant. L'icône est embarquée dans l'exe par `embed-resource` (cible Windows seulement). La caméra : RiotDroid active le serveur WebSocket d'OBS (fichier de config JSON), lance OBS si besoin, et prépare par WebSocket (crate `obws`) une scène « capture d'écran » et la caméra virtuelle. L'émulateur démarre ensuite avec `-camera-back`/`-camera-front` sur la webcam « OBS Virtual Camera » trouvée par `emulator -webcam-list`. Tout ce qui touche OBS passe par un trait synchrone `ObsApi`, pour que l'orchestration se teste sans OBS.
+**Architecture:** Le raccourci est créé par PowerShell (`WScript.Shell`) à travers le `CommandRunner` existant. L'icône est embarquée dans l'exe par `embed-resource` (cible Windows seulement). La caméra : RiotDroid écrit sa propre collection de scènes et son propre profil OBS, puis lance **sa propre instance** d'OBS (`--multi`) sur cette collection avec la caméra virtuelle démarrée. Ça marche que l'OBS de l'utilisateur soit ouvert ou non, sans WebSocket et sans toucher à ses scènes. À la fin, il ferme proprement cette instance et remet dans la config d'OBS la collection et le profil que l'utilisateur avait. L'émulateur démarre avec `-camera-back`/`-camera-front` sur la webcam « OBS Virtual Camera » trouvée par `emulator -webcam-list`.
 
-**Tech Stack:** existant (Rust ≥ 1.88, `CommandRunner`, tokio) + `obws` 0.15, `serde_json`, `rand` (mot de passe), `embed-resource` 3 (build), Python/Pillow une seule fois pour dessiner l'icône.
+**Tech Stack:** existant (Rust ≥ 1.88, `CommandRunner`) + `serde_json`, `embed-resource` 3 (build), Python/Pillow une seule fois pour dessiner l'icône.
 
 **Spec:** `docs/superpowers/specs/2026-12-20-raccourci-et-camera-design.md` (complète `docs/superpowers/specs/2026-12-20-riotdroid-design.md`)
 
@@ -15,21 +15,23 @@
 - Toutes les règles de la v1 restent : arguments un par un (`Command::arg`), textes utilisateur en français, commits « Zone : description » en français, aucun lien de session Claude, aucun jeton dans le dépôt.
 - Raccourci : `RiotDroid.lnk` dans le dossier Bureau réel (`[Environment]::GetFolderPath('Desktop')`), cible = `std::env::current_exe()`, dossier de travail = dossier de l'exe, icône = `<exe>,0`.
 - Icône : originale (aucun logo Riot, Android ni OBS), fichier `assets/riotdroid.ico` (16, 32, 48, 256 px).
-- Config (`#[serde(default)]`) : `camera: bool` = `true`, `obs_path: PathBuf` = `C:\Program Files\obs-studio\bin\64bit\obs64.exe`, `obs_port: u16` = `4455`. Champ d'exécution non lu du fichier : `#[serde(skip)] camera_webcam: Option<String>` = `None`.
-- Mot de passe WebSocket : 24 caractères alphanumériques aléatoires, gardé dans `%LOCALAPPDATA%\RiotDroid\obs-password` (même dossier parent que `sdk`), réutilisé s'il existe.
-- Config WebSocket d'OBS : `%APPDATA%\obs-studio\plugin_config\obs-websocket\config.json` ; clés écrites : `server_enabled: true`, `server_port: <obs_port>`, `auth_required: true`, `server_password: <mot de passe>` ; toutes les autres clés gardées telles quelles. Le fichier n'est modifié que si OBS ne tourne pas (OBS le réécrit en quittant).
-- OBS lancé avec `--minimize-to-tray --disable-shutdown-check`, dossier de travail = dossier de `obs64.exe` (OBS l'exige).
-- Scène : `RiotDroid Caméra` ; source : `Écran (RiotDroid)`, type d'entrée `monitor_capture`, réglages par défaut (écran principal).
+- Config (`#[serde(default)]`) : `camera: bool` = `true`, `obs_path: PathBuf` = `C:\Program Files\obs-studio\bin\64bit\obs64.exe`. Champ d'exécution non lu du fichier : `#[serde(skip)] camera_webcam: Option<String>` = `None`.
+- Dossier de config d'OBS : `BaseDirs::config_dir()` + `obs-studio` (`%APPDATA%\obs-studio` sous Windows).
+- Fichiers RiotDroid dans ce dossier, réécrits à chaque lancement : collection `basic/scenes/RiotDroid.json` (nom « RiotDroid »), profil `basic/profiles/RiotDroid/basic.ini` (nom « RiotDroid »). Aucun autre fichier d'OBS n'est écrit, sauf la remise en place de l'étape de fin.
+- Scène : `RiotDroid Caméra` ; source : `Écran (RiotDroid)`, type `monitor_capture`, réglages `{}` (écran principal), mise à l'échelle dans le canevas. Profil : canevas `1920×1080`, sortie `1280×720`, `30` i/s.
+- Instance OBS lancée avec, chaque morceau un argument : `--multi --collection RiotDroid --profile RiotDroid --scene "RiotDroid Caméra" --startvirtualcam --minimize-to-tray --disable-missing-files-check --disable-updater`, dossier de travail = dossier de `obs64.exe` (OBS l'exige).
+- Fermeture : `taskkill /PID <pid>` (sans `/F`, fermeture propre), attente 15 s, puis seulement `taskkill /F /PID <pid>`.
+- Choix de l'utilisateur à remettre : clés `[Basic]` `SceneCollection`, `SceneCollectionFile`, `Profile`, `ProfileDir` de `user.ini` (OBS ≥ 31) et de `global.ini` (OBS plus ancien), dans les fichiers qui existent. Notées avant le lancement, remises après la fermeture de l'instance RiotDroid.
 - Webcam : la première ligne de `emulator -webcam-list` dont le périphérique contient `OBS Virtual Camera` (insensible à la casse) ; arguments émulateur `-camera-back <webcamN> -camera-front <webcamN>`.
 - La caméra ne bloque jamais RiotDroid : toute erreur caméra = avertissement en français + lancement sans caméra.
 
 ## Review Focus
 
-1. **OBS déjà ouvert par l'utilisateur** (souvent, s'il streame) : RiotDroid ne touche pas au fichier de config, tente la WebSocket avec son mot de passe, et sinon prévient « Ferme OBS puis relance RiotDroid pour activer la caméra. » ; à la fin, OBS reste ouvert et retrouve sa scène d'avant. Tests dans Task 4 et Task 5.
-2. **OBS installé ailleurs ou absent** : avertissement qui cite `obs_path` de config.toml ; RiotDroid continue. Tests dans Task 3 et Task 6.
+1. **OBS de l'utilisateur déjà ouvert** (il streame, par exemple) : RiotDroid lance quand même sa propre instance, ne touche ni à ses scènes ni à son profil, et après la fermeture son OBS se rouvrira sur sa collection et son profil habituels. Tests dans Task 4 (remise des clés) et Task 5 (arguments `--multi`, collection et profil RiotDroid).
+2. **OBS installé ailleurs ou absent** : avertissement qui cite `obs_path` de config.toml ; RiotDroid continue. Tests dans Task 2 et Task 6.
 3. **Émulateur déjà démarré sans caméra** (réutilisé) : avertissement « La caméra sera active au prochain démarrage de l'émulateur (`riotdroid stop` puis relance). » Test dans Task 6.
 4. **Bureau redirigé vers OneDrive ou chemin avec espaces/accents** : le raccourci va au Bureau réel ; les chemins passent en arguments PowerShell, jamais collés dans le script. Test dans Task 1.
-5. **Fichier config.json d'OBS absent, vide ou invalide** : absent/vide → créé ; JSON invalide → laissé intact, avertissement, pas de caméra. Tests dans Task 4.
+5. **`user.ini`/`global.ini` absents, sans section `[Basic]`, ou en CRLF** : rien n'est inventé ni cassé ; seules les clés notées sont remises, les autres lignes gardées à l'identique. Tests dans Task 4.
 
 ---
 
@@ -93,14 +95,14 @@ git add -A && git commit -m "Raccourci : raccourci RiotDroid sur le bureau et ic
 
 **Interfaces:**
 - Produces:
-  - `Config` gagne `camera`, `obs_path`, `obs_port`, `camera_webcam` (valeurs des Global Constraints).
+  - `Config` gagne `camera`, `obs_path`, `camera_webcam` (valeurs des Global Constraints).
   - `Check` gagne la variante `Warn { what: String, fix: String }` ; `doctor` l'affiche avec `⚠` ; elle ne change ni le code de sortie (2 seulement pour `Fail`) ni l'arrêt de `setup` (seulement sur `Fail`).
   - `run_doctor` : si `cfg.camera` et `!cfg.obs_path.is_file()` → `Warn { what: "OBS Studio introuvable (caméra de Riot Mobile)", fix: "Installe OBS Studio (https://obsproject.com) ou indique son chemin dans `obs_path` de config.toml. Sans OBS, la caméra reste noire ; mets `camera = false` pour ne plus voir ce message." }` ; `camera = false` → aucune ligne.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```rust
-#[test] fn camera_defaults() { let c = Config::default(); assert!(c.camera); assert_eq!(c.obs_port, 4455); assert!(c.obs_path.ends_with("obs64.exe")); assert_eq!(c.camera_webcam, None); }
+#[test] fn camera_defaults() { let c = Config::default(); assert!(c.camera); assert!(c.obs_path.ends_with("obs64.exe")); assert_eq!(c.camera_webcam, None); }
 #[test] fn camera_webcam_is_never_read_from_file() { /* "camera_webcam = \"webcam0\"" → None */ }
 #[test] fn missing_obs_is_a_warning_not_a_failure() { /* camera true, obs_path inexistant → un Warn, aucun Fail ajouté */ }
 #[test] fn camera_off_means_no_obs_line() {}
@@ -176,95 +178,50 @@ git add -A && git commit -m "Caméra : webcam OBS trouvée et passée à l'émul
 
 ---
 
-### Task 4: Configuration WebSocket d'OBS
+### Task 4: Fichiers OBS de RiotDroid et choix de l'utilisateur
 
 **Files:**
-- Create: `src/obs_config.rs`
-- Modify: `Cargo.toml` (`serde_json`, `rand`), `src/lib.rs`
-- Test: `tests/obs_config_test.rs`
+- Create: `src/obs_files.rs`
+- Modify: `Cargo.toml` (`serde_json`), `src/lib.rs`
+- Test: `tests/obs_files_test.rs`
 
 **Interfaces:**
-- Consumes: `CommandRunner`, `Config`.
 - Produces:
-  - `pub fn websocket_config_path() -> Option<PathBuf>` : `BaseDirs::config_dir()` + `obs-studio/plugin_config/obs-websocket/config.json` (`config_dir` = `%APPDATA%` sous Windows).
-  - `pub fn load_or_create_password(path: &Path) -> anyhow::Result<String>` : lit le fichier (trim) s'il existe et n'est pas vide ; sinon génère 24 caractères `[A-Za-z0-9]`, crée les dossiers et l'écrit.
-  - `pub fn password_path(cfg: &Config) -> PathBuf` : `cfg.sdk_dir.parent()` + `obs-password` (repli : `cfg.sdk_dir` + `obs-password`).
-  - `pub enum WsConfig { AlreadyOk, Written, Invalid(String) }`
-  - `pub fn merge_websocket_config(existing: Option<&str>, port: u16, password: &str) -> Result<(String, bool), String>` : texte JSON à écrire et vrai s'il diffère ; `None` ou texte vide → objet neuf ; JSON invalide ou pas un objet → `Err(message)`. Les quatre clés des Global Constraints sont fixées, les autres gardées.
-  - `pub fn ensure_websocket_config(path: &Path, port: u16, password: &str) -> WsConfig` : applique la fusion et écrit seulement si besoin (dossiers créés).
-  - `pub fn obs_running(r: &dyn CommandRunner) -> bool` : `tasklist /FI "IMAGENAME eq obs64.exe" /NH` (chaque morceau un argument : `/FI`, `IMAGENAME eq obs64.exe`, `/NH`) et stdout contient `obs64.exe` (insensible à la casse) ; erreur → `false`.
+  - `pub const COLLECTION: &str = "RiotDroid";` `pub const PROFILE: &str = "RiotDroid";` `pub const SCENE: &str = "RiotDroid Caméra";` `pub const SCREEN_INPUT: &str = "Écran (RiotDroid)";`
+  - `pub fn obs_config_dir() -> Option<PathBuf>` (Global Constraints).
+  - `pub fn collection_json() -> String` : collection OBS valide (format lu par `OBSBasic::LoadData`, voir `OBSBasic_SceneCollections.cpp` fourni par le contrôleur) : `name` = `COLLECTION`, `current_scene` = `current_program_scene` = `SCENE`, `scene_order` = `[{"name": SCENE}]`, `sources` = l'entrée `monitor_capture` nommée `SCREEN_INPUT` (réglages `{}`) et la scène `SCENE` (id `scene`) dont `settings.items` contient un élément visible pour `SCREEN_INPUT` avec `bounds_type` 2 (mise à l'échelle) et `bounds` 1920×1080, `groups` = `[]`, `transitions` = `[]`, pas de clé `virtual-camera` (absente, OBS prend la vue programme) — le contrôleur fournit le fichier source d'OBS pour vérifier les noms de clés ; en cas d'écart, suivre le source et le dire dans le rapport.
+  - `pub fn profile_ini() -> String` : `[General]` `Name=RiotDroid` ; `[Video]` `BaseCX=1920` `BaseCY=1080` `OutputCX=1280` `OutputCY=720` `FPSType=0` `FPSCommon=30` ; fins de ligne `\r\n`.
+  - `pub fn write_riotdroid_files(obs_dir: &Path) -> anyhow::Result<()>` : crée les dossiers et écrit les deux fichiers.
+  - `pub struct UserChoice { pub file: PathBuf, pub values: Vec<(String, Option<String>)> }` (clé, valeur ; `None` = clé absente).
+  - `pub fn read_basic_keys(ini: &str, keys: &[&str]) -> Vec<(String, Option<String>)>` et `pub fn restore_basic_keys(ini: &str, values: &[(String, Option<String>)]) -> String` : n'agit que dans la section `[Basic]` ; une valeur `Some` remplace ou ajoute la clé, `None` supprime la clé ajoutée entre-temps ; toutes les autres lignes, l'ordre et le style de fin de ligne (CRLF ou LF) sont gardés ; pas de section `[Basic]` et rien à remettre → texte identique.
+  - `pub const BASIC_KEYS: [&str; 4] = ["SceneCollection", "SceneCollectionFile", "Profile", "ProfileDir"];`
+  - `pub fn snapshot_user_choice(obs_dir: &Path) -> Vec<UserChoice>` (pour `user.ini` et `global.ini` qui existent) et `pub fn restore_user_choice(choices: &[UserChoice])` (avertissement en cas d'erreur d'écriture, jamais d'erreur remontée).
 
 - [ ] **Step 1: Write the failing tests**
 
 ```rust
-#[test] fn fresh_config_has_the_four_keys() { /* merge(None, 4455, "pw") → JSON avec server_enabled true, server_port 4455, auth_required true, server_password "pw" ; changed == true */ }
-#[test] fn other_keys_are_kept() { /* {"alerts_enabled":true,"first_load":false} → gardées */ }
-#[test] fn same_config_is_not_rewritten() { /* merge du résultat précédent → changed == false */ }
-#[test] fn invalid_json_is_left_alone() { /* "{oops" → Err ; ensure_websocket_config → Invalid et fichier inchangé */ }
-#[test] fn empty_file_is_recreated() {}
-#[test] fn password_is_generated_once_and_reused() { /* 24 alphanumériques ; deuxième appel → même valeur */ }
-#[test] fn obs_running_detection() { /* stdout "obs64.exe   1234 Console ..." → true ; "INFO: Aucune tâche..." → false ; runner Err → false */ }
+#[test] fn collection_is_valid_json_with_our_scene() { /* serde_json parse ; name == "RiotDroid" ; current_program_scene == SCENE ; une source id "monitor_capture" nommée SCREEN_INPUT ; une source id "scene" nommée SCENE dont items[0].name == SCREEN_INPUT */ }
+#[test] fn profile_has_video_settings() { /* contient "OutputCX=1280\r\n", "OutputCY=720", "FPSCommon=30", "Name=RiotDroid" */ }
+#[test] fn files_land_in_basic_folders() { /* dossier temp avec accent → basic/scenes/RiotDroid.json et basic/profiles/RiotDroid/basic.ini existent */ }
+#[test] fn restore_puts_back_user_collection() {
+    let before = "[General]\r\nX=1\r\n[Basic]\r\nProfile=Stream\r\nSceneCollection=Mes scènes\r\n";
+    let saved = read_basic_keys(before, &BASIC_KEYS);
+    let after_obs = "[General]\r\nX=1\r\n[Basic]\r\nProfile=RiotDroid\r\nSceneCollection=RiotDroid\r\nProfileDir=RiotDroid\r\n";
+    assert_eq!(restore_basic_keys(after_obs, &saved), before);
+}
+#[test] fn lf_files_stay_lf() {}
+#[test] fn no_basic_section_is_untouched() {}
+#[test] fn snapshot_skips_missing_files() { /* seul global.ini existe → un seul UserChoice */ }
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cargo test --test obs_config_test`
+Run: `cargo test --test obs_files_test`
 Expected: FAIL
 
-- [ ] **Step 3: Implement `src/obs_config.rs`**
+- [ ] **Step 3: Implement `src/obs_files.rs`**
 
 - [ ] **Step 4: Run tests**
-
-Run: `cargo test`
-Expected: PASS
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add -A && git commit -m "Caméra : activation du serveur WebSocket d'OBS"
-```
-
----
-
-### Task 5: Pilotage d'OBS (scène et caméra virtuelle)
-
-**Files:**
-- Create: `src/obs.rs`
-- Modify: `Cargo.toml` (`obws = "0.15"`), `src/lib.rs`
-- Test: `tests/obs_test.rs`
-
-**Interfaces:**
-- Produces:
-  - `pub const SCENE: &str = "RiotDroid Caméra";` `pub const SCREEN_INPUT: &str = "Écran (RiotDroid)";`
-  - `pub trait ObsApi { fn scene_names(&mut self) -> anyhow::Result<Vec<String>>; fn current_scene(&mut self) -> anyhow::Result<String>; fn create_screen_scene(&mut self, scene: &str, input: &str) -> anyhow::Result<()>; fn set_scene(&mut self, scene: &str) -> anyhow::Result<()>; fn start_virtual_cam(&mut self) -> anyhow::Result<()>; fn stop_virtual_cam(&mut self) -> anyhow::Result<()>; }`
-  - `pub struct CameraSession { pub previous_scene: Option<String> }`
-  - `pub fn prepare(api: &mut dyn ObsApi) -> anyhow::Result<CameraSession>` : note la scène courante (si ≠ `SCENE`), crée `SCENE` (scène + entrée `monitor_capture` nommée `SCREEN_INPUT`, réglages par défaut) seulement si absente, l'affiche, démarre la caméra virtuelle (une caméra déjà démarrée n'est pas une erreur : l'implémentation réelle ignore le code « output already running »).
-  - `pub fn release(api: &mut dyn ObsApi, session: &CameraSession)` : arrête la caméra virtuelle puis remet `previous_scene` ; erreurs affichées (avertissement), jamais remontées.
-  - `pub struct ObwsApi` : implémentation réelle sur `obws::Client`, avec son propre runtime tokio (`block_on`), `pub fn connect(port: u16, password: &str, timeout: Duration) -> anyhow::Result<ObwsApi>` qui réessaie toutes les 500 ms jusqu'à `timeout` (OBS met quelques secondes à ouvrir sa WebSocket).
-  - `pub fn launch_obs(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<Child>` : `spawn` de `obs_path` avec `--minimize-to-tray --disable-shutdown-check`. Le dossier de travail doit être celui de l'exe : ajouter à `CommandRunner` `fn spawn_in(&self, program: &Path, args: &[&OsStr], env: &[(&str, &OsStr)], cwd: &Path) -> anyhow::Result<Child>` (SystemRunner : `current_dir`, sorties nulles, `CREATE_NO_WINDOW` non mis — OBS a sa propre fenêtre ; FakeRunner : enregistre l'appel et `cwd`, renvoie Err comme `spawn`).
-
-- [ ] **Step 1: Write the failing tests** (avec un `FakeObs` qui enregistre les appels)
-
-```rust
-#[test] fn creates_scene_when_missing_and_starts_cam() { /* scènes ["Jeu"], courante "Jeu" → appels: create_screen_scene(SCENE, SCREEN_INPUT), set_scene(SCENE), start_virtual_cam ; previous_scene == Some("Jeu") */ }
-#[test] fn existing_scene_is_not_recreated() {}
-#[test] fn already_on_our_scene_keeps_no_previous() { /* courante == SCENE → previous_scene None */ }
-#[test] fn release_restores_previous_scene() { /* stop_virtual_cam puis set_scene("Jeu") */ }
-#[test] fn release_never_fails() { /* stop_virtual_cam Err → set_scene quand même appelé, pas de panique */ }
-#[test] fn prepare_error_is_returned() { /* start_virtual_cam Err → Err */ }
-#[test] fn obs_is_launched_in_its_folder() { /* FakeRunner.spawn_in : cwd == obs_path.parent(), args == ["--minimize-to-tray","--disable-shutdown-check"] */ }
-```
-
-- [ ] **Step 2: Run tests to verify they fail**
-
-Run: `cargo test --test obs_test`
-Expected: FAIL
-
-- [ ] **Step 3: Implement `src/obs.rs` and `CommandRunner::spawn_in`**
-
-`ObwsApi` : lire l'API d'`obws` 0.15 dans les sources du registre cargo (`~/.cargo/registry/src/*/obws-0.15*`) ; scènes = `client.scenes()`, entrée = `client.inputs().create(...)` de type `monitor_capture` dans `SCENE`, caméra = `client.virtual_cam()`. Aucun test réseau.
-
-- [ ] **Step 4: Run tests and build**
 
 Run: `cargo test` puis `cargo clippy --all-targets -- -D warnings`
 Expected: PASS
@@ -272,7 +229,57 @@ Expected: PASS
 - [ ] **Step 5: Commit**
 
 ```bash
-git add -A && git commit -m "Caméra : scène de capture d'écran et caméra virtuelle d'OBS"
+git add -A && git commit -m "Caméra : collection et profil OBS de RiotDroid, choix de l'utilisateur préservé"
+```
+
+---
+
+### Task 5: Instance OBS de RiotDroid
+
+**Files:**
+- Create: `src/obs.rs`
+- Modify: `src/runner.rs` (`spawn_in`), `src/lib.rs`
+- Test: `tests/obs_test.rs`
+
+**Interfaces:**
+- Consumes: `CommandRunner`, `Config`, Task 4.
+- Produces:
+  - `CommandRunner` gagne `fn spawn_in(&self, program: &Path, args: &[&OsStr], env: &[(&str, &OsStr)], cwd: &Path) -> anyhow::Result<Child>` : `SystemRunner` → `current_dir(cwd)`, sorties nulles, **sans** `CREATE_NO_WINDOW` (OBS a sa fenêtre) ; `FakeRunner` → enregistre l'appel et `cwd` (accesseur `spawn_in_cwds()`), renvoie Err comme `spawn`.
+  - `pub fn obs_args() -> Vec<OsString>` : exactement la liste des Global Constraints, dans cet ordre.
+  - `pub struct ObsInstance { child: Child, choices: Vec<UserChoice> }`
+  - `pub fn launch(r: &dyn CommandRunner, cfg: &Config, obs_dir: &Path) -> anyhow::Result<ObsInstance>` : `snapshot_user_choice` → `write_riotdroid_files` → `spawn_in(obs_path, obs_args(), [], obs_path.parent())`.
+  - `pub fn close_args(pid: u32, force: bool) -> Vec<OsString>` : `["/PID", "<pid>"]`, ou `["/F", "/PID", "<pid>"]` si `force`.
+  - `pub fn close(r: &dyn CommandRunner, mut inst: ObsInstance, wait: Duration)` : `taskkill` doux, attente de la fin du processus jusqu'à `wait` (`try_wait` toutes les 200 ms), sinon `taskkill` forcé puis `kill`/`wait` ; puis `restore_user_choice`. Jamais d'erreur remontée. L'appelant passe 15 s.
+
+- [ ] **Step 1: Write the failing tests**
+
+```rust
+#[test] fn args_isolate_riotdroid_instance() { /* obs_args() == ["--multi","--collection","RiotDroid","--profile","RiotDroid","--scene","RiotDroid Caméra","--startvirtualcam","--minimize-to-tray","--disable-missing-files-check","--disable-updater"] */ }
+#[test] fn obs_is_launched_in_its_folder_after_writing_files() { /* FakeRunner ; obs_dir temp → fichiers RiotDroid écrits avant l'appel spawn_in ; cwd == obs_path.parent() */ }
+#[test] fn close_args_soft_then_force() { /* close_args(42,false) == ["/PID","42"] ; close_args(42,true) == ["/F","/PID","42"] */ }
+#[cfg(unix)] #[test] fn close_restores_user_choice_and_reaps_child() {
+    // vraie instance factice : Child = `sleep 30` ; FakeRunner répond à taskkill sans effet ;
+    // wait 300 ms → taskkill forcé appelé, enfant terminé, user.ini temp remis à son contenu d'avant
+}
+#[cfg(unix)] #[test] fn soft_close_that_works_skips_force() { /* Child = `sleep 0.1` → pas d'appel "/F" */ }
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `cargo test --test obs_test`
+Expected: FAIL
+
+- [ ] **Step 3: Implement `src/obs.rs` and `spawn_in`**
+
+- [ ] **Step 4: Run tests**
+
+Run: `cargo test` puis `cargo clippy --all-targets -- -D warnings`
+Expected: PASS
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add -A && git commit -m "Caméra : instance OBS séparée avec caméra virtuelle et fermeture propre"
 ```
 
 ---
@@ -287,10 +294,10 @@ git add -A && git commit -m "Caméra : scène de capture d'écran et caméra vir
 - Consumes: Tasks 2–5.
 - Produces:
   - `pub struct ActiveCamera { pub webcam: String, release: Option<Box<dyn FnOnce()>> }`, `ActiveCamera::new(webcam: String, release: Box<dyn FnOnce()>) -> Self` ; `Drop` appelle `release` une seule fois.
-  - `pub fn prepare_camera(r: &dyn CommandRunner, cfg: &Config) -> Option<ActiveCamera>` (réel) : `camera = false` → `None` silencieux. Sinon, dans l'ordre : `obs_path` absent → avertissement (texte `fix` de Task 2) ; mot de passe ; si OBS ne tourne pas : `ensure_websocket_config` (`Invalid` → avertissement « Configuration WebSocket d'OBS illisible (<chemin>) : caméra désactivée. ») puis `launch_obs` ; `ObwsApi::connect(cfg.obs_port, pw, 20 s)` (échec et OBS déjà ouvert au départ → « Ferme OBS puis relance RiotDroid pour activer la caméra. » ; sinon « OBS ne répond pas : caméra désactivée. ») ; `obs::prepare` ; `detect_obs_webcam` (`None` → « Webcam « OBS Virtual Camera » introuvable : lance une fois la caméra virtuelle depuis OBS puis relance RiotDroid. »). Tout échec : avertissement, ressources déjà prises relâchées, `None`. Succès : « Caméra : l'écran du PC est la caméra de Riot Mobile. » et un `ActiveCamera` dont `release` fait `obs::release` puis, si RiotDroid a lancé OBS, tue ce processus.
+  - `pub fn prepare_camera(r: &dyn CommandRunner, cfg: &Config) -> Option<ActiveCamera>` (réel) : `camera = false` → `None` silencieux. Sinon, dans l'ordre : `obs_path` absent → avertissement (texte `fix` de Task 2) ; `obs_config_dir()` absent → avertissement ; `obs::launch` (échec → « OBS n'a pas pu être lancé : <erreur>. Caméra désactivée. ») ; `detect_obs_webcam` (`None` → « Webcam « OBS Virtual Camera » introuvable : ouvre OBS une fois et clique sur « Démarrer la caméra virtuelle », puis relance RiotDroid. », et `obs::close` de l'instance). Succès : « Caméra : l'écran du PC est la caméra de Riot Mobile. » et un `ActiveCamera` dont `release` appelle `obs::close(r, inst, 15 s)`. Aucun échec n'arrête RiotDroid.
   - `pub type CameraFn<'a> = dyn Fn(&dyn CommandRunner, &Config) -> Option<ActiveCamera> + 'a;`
   - `run_all_with` gagne le paramètre `camera: &CameraFn<'_>` (après `start`) ; `run_all` passe `camera::prepare_camera`. Ordre : setup si besoin → caméra → `start` avec une copie de `cfg` où `camera_webcam = Some(webcam)` → launch → fenêtre. La caméra est relâchée après l'arrêt de l'émulateur (déclarer son garde avant celui de l'émulateur). Si la caméra est active et que `start` a réutilisé un émulateur (`Ok(None)`) : avertissement « La caméra sera active au prochain démarrage de l'émulateur (`riotdroid stop` puis relance). »
-  - README : section « Caméra = écran du PC » (installer OBS, rien à régler, `camera = false`, `obs_path`, OBS déjà ouvert → le fermer d'abord, la première fois Windows peut demander d'autoriser OBS) et section « Raccourci du bureau » (`riotdroid shortcut`, créé aussi par `setup`).
+  - README : section « Caméra = écran du PC » (installer OBS, rien à régler, `camera = false`, `obs_path` ; ton OBS peut rester ouvert : RiotDroid lance une instance à part avec sa collection « RiotDroid » ; seule limite : si ton OBS a déjà démarré sa propre caméra virtuelle, Riot Mobile verra son image — arrête-la pendant le scan) et section « Raccourci du bureau » (`riotdroid shortcut`, créé aussi par `setup`).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -326,4 +333,4 @@ git add -A && git commit -m "Caméra : écran du PC partagé avec Riot Mobile au
 ## À vérifier au premier essai sous Windows (pas automatisable ici)
 - Le raccourci apparaît sur le bureau avec l'icône et lance RiotDroid.
 - `emulator -webcam-list` liste bien « OBS Virtual Camera » et le scan du QR code fonctionne (image pas en miroir, QR assez grand dans l'image ; sinon prochaine itération : capture de la seule fenêtre du client Riot).
-- OBS se ferme sans fenêtre « arrêt inattendu » au prochain lancement.
+- L'instance RiotDroid d'OBS se ferme seule à la fermeture de RiotDroid, avec ou sans ton OBS ouvert, et ton OBS se rouvre ensuite sur ta collection et ton profil, sans fenêtre « arrêt inattendu ».
