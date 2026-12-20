@@ -39,6 +39,10 @@ pub fn frame_from_parts(width: u32, height: u32, bytes: Vec<u8>) -> anyhow::Resu
     })
 }
 
+/// Taille maximale d'un message gRPC reçu : une image native RGBA dépasse la limite de 4 Mo de
+/// tonic (1080×2400×4 ≈ 10 Mo) ; 64 Mo laissent de la marge jusqu'aux écrans 1440×3200.
+pub const MAX_FRAME_BYTES: usize = 64 << 20;
+
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Connexion à l'API gRPC de l'émulateur.
@@ -54,9 +58,8 @@ impl Emu {
         let client = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
             .await
             .map_err(|_| anyhow!("Pas de réponse de l'émulateur sur le port {port}"))?
-            .with_context(|| {
-                format!("connexion gRPC à l'émulateur impossible sur le port {port}")
-            })?;
+            .with_context(|| format!("connexion gRPC à l'émulateur impossible sur le port {port}"))?
+            .max_decoding_message_size(MAX_FRAME_BYTES);
         Ok(Emu { client })
     }
 

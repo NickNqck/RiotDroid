@@ -66,3 +66,9 @@ fn live_screenshot() {
         assert_eq!(frame.rgba.len(), (frame.width * frame.height * 4) as usize);
     });
 }
+
+#[test]
+fn max_frame_bytes_fits_native_qhd_frame() {
+    let needed = 1440 * 3200 * 4;
+    assert!(MAX_FRAME_BYTES >= needed, "{MAX_FRAME_BYTES} < {needed}");
+}

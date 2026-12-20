@@ -136,6 +136,11 @@ impl InputState {
         self.on_mouse_button(false)
     }
 
+    /// Relâche le doigt s'il est posé (fermeture de la fenêtre), au dernier point envoyé.
+    pub fn release_if_touching(&mut self) -> Option<Action> {
+        self.on_mouse_button(false)
+    }
+
     /// `lines > 0` (molette vers le haut) : le doigt descend. Glissement en 4 étapes.
     pub fn on_wheel(&mut self, lines: f32) -> Vec<Action> {
         if self.touching || lines == 0.0 {

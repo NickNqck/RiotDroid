@@ -241,3 +241,15 @@ fn cursor_left_clears_cursor_and_lifts_finger() {
     assert_eq!(st.on_mouse_button(false), None);
     assert!(st.on_wheel(1.0).is_empty());
 }
+
+#[test]
+fn release_if_touching_lifts_finger_at_last_point_once() {
+    let mut st = laid_out();
+    assert_eq!(st.release_if_touching(), None);
+    st.on_cursor(750.0, 1000.0);
+    st.on_mouse_button(true);
+    st.on_cursor(500.0, 600.0);
+    assert_eq!(st.release_if_touching(), Some(touch(240, 720, false)));
+    assert_eq!(st.release_if_touching(), None);
+    assert_eq!(st.on_mouse_button(false), None);
+}
