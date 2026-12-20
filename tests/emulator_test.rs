@@ -125,6 +125,7 @@ fn running_riotdroid_is_reused() {
         &["-s", "emulator-5554", "emu", "avd", "name"],
         out(0, "riotdroid\r\nOK\r\n"),
     );
+    r.expect("adb.exe", &["getprop"], out(0, "1\r\n"));
     let (clock, _) = clock_fns();
     let res = start_with(&r, &cfg(), true, &|d| clock.set(clock.get() + d), &|| {
         clock.get()
@@ -134,8 +135,20 @@ fn running_riotdroid_is_reused() {
     assert!(r.spawn_infos().is_empty(), "aucun spawn attendu");
     let calls = r.calls();
     assert!(calls.iter().all(|(p, _)| p.ends_with("adb.exe")));
-    let name_call = texts(&calls.last().unwrap().1);
-    assert_eq!(name_call, ["-s", "emulator-5554", "emu", "avd", "name"]);
+    assert_eq!(
+        texts(&calls[1].1),
+        ["-s", "emulator-5554", "emu", "avd", "name"]
+    );
+    assert_eq!(
+        texts(&calls[2].1),
+        [
+            "-s",
+            "emulator-5554",
+            "shell",
+            "getprop",
+            "sys.boot_completed"
+        ]
+    );
 }
 
 #[test]
@@ -348,18 +361,68 @@ fn stop_kills_listed_emulator() {
     let r = fake_with_devices("List of devices attached\nemulator-5554\tdevice\n");
     r.expect(
         "adb.exe",
+        &["emu", "avd", "name"],
+        out(0, "riotdroid\r\nOK\r\n"),
+    );
+    r.expect(
+        "adb.exe",
         &["emu", "kill"],
         out(0, "OK: killing emulator, bye bye\n"),
     );
     stop(&r, &cfg()).unwrap();
     let calls = r.calls();
     assert_eq!(texts(&calls[0].1), ["devices"]);
-    assert_eq!(texts(&calls[1].1), ["-s", "emulator-5554", "emu", "kill"]);
+    assert_eq!(texts(&calls[2].1), ["-s", "emulator-5554", "emu", "kill"]);
 }
 
 #[test]
 fn stop_reports_kill_failure() {
     let r = fake_with_devices("List of devices attached\nemulator-5554\tdevice\n");
+    r.expect(
+        "adb.exe",
+        &["emu", "avd", "name"],
+        out(0, "riotdroid\nOK\n"),
+    );
     r.expect("adb.exe", &["emu", "kill"], out(1, ""));
     assert!(stop(&r, &cfg()).is_err());
+}
+
+#[test]
+fn reused_emulator_still_booting_is_waited_for() {
+    let r = BootRunner::new(&["", "1"]);
+    r.inner.expect(
+        "adb.exe",
+        &["devices"],
+        out(0, "List of devices attached\nemulator-5554\tdevice\n"),
+    );
+    r.inner.expect(
+        "adb.exe",
+        &["emu", "avd", "name"],
+        out(0, "riotdroid\r\nOK\r\n"),
+    );
+    let (clock, _) = clock_fns();
+    let res = start_with(&r, &cfg(), true, &|d| clock.set(clock.get() + d), &|| {
+        clock.get()
+    })
+    .unwrap();
+    assert!(res.is_none());
+    assert_eq!(r.getprops.get(), 2);
+}
+
+#[test]
+fn stop_leaves_foreign_emulator_alone() {
+    let r = fake_with_devices("List of devices attached\nemulator-5554\tdevice\n");
+    r.expect(
+        "adb.exe",
+        &["emu", "avd", "name"],
+        out(0, "autre\r\nOK\r\n"),
+    );
+    r.expect("adb.exe", &["emu", "kill"], out(0, ""));
+    stop(&r, &cfg()).unwrap();
+    assert!(
+        r.calls()
+            .iter()
+            .all(|(_, a)| !texts(a).contains(&"kill".to_string())),
+        "emu kill ne doit pas être appelé"
+    );
 }

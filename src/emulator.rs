@@ -114,15 +114,20 @@ pub fn port_state(
     if !devices.iter().any(|(s, _)| *s == serial) {
         return PortState::Other;
     }
-    match adb(r, cfg, &["-s", &serial, "emu", "avd", "name"]) {
-        Ok(o)
-            if o.status == 0
-                && o.stdout.lines().next().map(str::trim) == Some(cfg.avd_name.as_str()) =>
-        {
-            PortState::OurEmulator
-        }
-        _ => PortState::Other,
+    if is_our_avd(r, cfg, &serial) {
+        PortState::OurEmulator
+    } else {
+        PortState::Other
     }
+}
+
+/// Vrai si l'émulateur `serial` est notre appareil virtuel (`emu avd name`).
+fn is_our_avd(r: &dyn CommandRunner, cfg: &Config, serial: &str) -> bool {
+    matches!(
+        adb(r, cfg, &["-s", serial, "emu", "avd", "name"]),
+        Ok(o) if o.status == 0
+            && o.stdout.lines().next().map(str::trim) == Some(cfg.avd_name.as_str())
+    )
 }
 
 /// Vrai si un des ports (console ou gRPC) ne peut pas être ouvert sur 127.0.0.1.
@@ -156,7 +161,11 @@ pub fn start_with(
         Vec::new()
     };
     match port_state(r, cfg, &devices, tcp_in_use) {
-        PortState::OurEmulator => return Ok(None),
+        PortState::OurEmulator => {
+            // Notre émulateur peut être encore en train de démarrer.
+            wait_boot(r, cfg, None, sleep, now)?;
+            return Ok(None);
+        }
         PortState::Other => bail!(
             "Le port {} ou {} est déjà utilisé par un autre programme (un autre émulateur ?). \
              Ferme-le ou change les ports dans config.toml.",
@@ -228,10 +237,14 @@ pub fn wait_boot(
     }
 }
 
-/// Arrête l'émulateur ; sans émulateur en marche, ne fait rien.
+/// Arrête notre émulateur ; sans émulateur riotdroid en marche, ne fait rien.
 pub fn stop(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
     let serial = serial(cfg);
     if !list_devices(r, cfg)?.iter().any(|(s, _)| *s == serial) {
+        return Ok(());
+    }
+    // Ne tue que notre appareil virtuel, jamais l'émulateur d'un autre programme.
+    if !is_our_avd(r, cfg, &serial) {
         return Ok(());
     }
     let o = adb(r, cfg, &["-s", &serial, "emu", "kill"])?;
