@@ -2,7 +2,7 @@
 //! démarrage, lancement de Riot Mobile, fenêtre, puis arrêt propre.
 
 use crate::app::{self, Launched, PLAY_STORE_MESSAGE};
-use crate::avd::avd_dir;
+use crate::avd::avd_complete;
 use crate::config::Config;
 use crate::emulator;
 use crate::runner::CommandRunner;
@@ -13,10 +13,10 @@ use std::process::Child;
 /// Signature de `emulator::start`.
 pub type StartFn<'a> = dyn Fn(&dyn CommandRunner, &Config) -> anyhow::Result<Option<Child>> + 'a;
 
-/// Vrai si `sdkmanager`, `emulator` ou l'appareil virtuel est absent.
+/// Vrai si `sdkmanager`, `emulator` ou l'appareil virtuel (complet) est absent.
 pub fn needs_setup(cfg: &Config) -> bool {
     let paths = SdkPaths::new(&cfg.sdk_dir);
-    !paths.sdkmanager.is_file() || !paths.emulator.is_file() || !avd_dir(cfg).is_dir()
+    !paths.sdkmanager.is_file() || !paths.emulator.is_file() || !avd_complete(cfg)
 }
 
 /// Installation si besoin, démarrage, lancement de l'appli, fenêtre ; puis arrêt

@@ -24,7 +24,10 @@ fn installed_cfg(dir: &Path) -> Config {
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(f, "").unwrap();
     }
-    std::fs::create_dir_all(riotdroid::avd::avd_dir(&cfg)).unwrap();
+    let avd = riotdroid::avd::avd_dir(&cfg);
+    std::fs::create_dir_all(&avd).unwrap();
+    std::fs::write(avd.join("config.ini"), "").unwrap();
+    std::fs::write(riotdroid::avd::avd_home(&cfg).join("riotdroid.ini"), "").unwrap();
     cfg
 }
 
@@ -90,7 +93,16 @@ fn needs_setup_detects_each_missing_piece() {
     std::fs::remove_file(&paths.sdkmanager).unwrap();
     assert!(needs_setup(&cfg));
     std::fs::write(&paths.sdkmanager, "").unwrap();
-    std::fs::remove_dir(riotdroid::avd::avd_dir(&cfg)).unwrap();
+    let avd_ini = riotdroid::avd::avd_home(&cfg).join("riotdroid.ini");
+    std::fs::remove_file(&avd_ini).unwrap();
+    assert!(needs_setup(&cfg), "riotdroid.ini absent");
+    std::fs::write(&avd_ini, "").unwrap();
+    let config_ini = riotdroid::avd::avd_dir(&cfg).join("config.ini");
+    std::fs::remove_file(&config_ini).unwrap();
+    assert!(needs_setup(&cfg), "config.ini absent");
+    std::fs::write(&config_ini, "").unwrap();
+    assert!(!needs_setup(&cfg));
+    std::fs::remove_dir_all(riotdroid::avd::avd_dir(&cfg)).unwrap();
     assert!(needs_setup(&cfg));
 }
 
@@ -193,7 +205,7 @@ fn reused_emulator_is_left_running() {
 fn missing_avd_triggers_setup_before_start() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = installed_cfg(dir.path());
-    std::fs::remove_dir(riotdroid::avd::avd_dir(&cfg)).unwrap();
+    std::fs::remove_dir_all(riotdroid::avd::avd_dir(&cfg)).unwrap();
     let r = running_fake(true);
     let order = RefCell::new(Vec::new());
     run_all_with(

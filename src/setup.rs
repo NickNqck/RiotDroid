@@ -1,8 +1,8 @@
 //! `riotdroid setup` : outils du SDK, licences, paquets et appareil virtuel.
 
-use crate::avd::{avd_dir, avd_home, patch_config_ini, AVD_OVERRIDES};
+use crate::avd::{avd_complete, avd_dir, avd_home, patch_config_ini, AVD_OVERRIDES};
 use crate::config::Config;
-use crate::doctor::{run_doctor, Check};
+use crate::doctor::{accel_usable, find_java_home, run_doctor, Check, FIX_HYPERVISOR};
 use crate::download::download_verified;
 use crate::runner::{CommandRunner, Output};
 use crate::sdk::{extract_cmdline_tools, SdkPaths, CMDLINE_TOOLS_SHA256, CMDLINE_TOOLS_URL};
@@ -23,11 +23,23 @@ pub fn sdk_env(cfg: &Config) -> Vec<(&'static str, OsString)> {
     ]
 }
 
+/// Environnement des outils du SDK (sdkmanager, avdmanager) : `sdk_env`, plus
+/// `JAVA_HOME` pointant sur le JDK validé par le diagnostic s'il est connu.
+pub fn tools_env(cfg: &Config, java_home: Option<&Path>) -> Vec<(&'static str, OsString)> {
+    let mut env = sdk_env(cfg);
+    if let Some(home) = java_home {
+        env.push(("JAVA_HOME", home.as_os_str().to_os_string()));
+    }
+    env
+}
+
 /// Première colonne de la section « Installed packages: » de `sdkmanager --list_installed`.
+/// Les lignes sont séparées par `\n`, `\r\n` ou `\r` seul (barres de progression).
 pub fn parse_installed_packages(sdkmanager_list: &str) -> Vec<String> {
     let mut in_section = false;
     let mut found = Vec::new();
-    for line in sdkmanager_list.lines() {
+    let normalized = sdkmanager_list.replace("\r\n", "\n");
+    for line in normalized.split(['\n', '\r']) {
         let t = line.trim();
         if t.starts_with("Installed packages") {
             in_section = true;
@@ -91,14 +103,27 @@ pub fn fetch_tools_real(cfg: &Config) -> anyhow::Result<()> {
 }
 
 pub fn run_setup(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
-    run_setup_with(r, cfg, &|| run_doctor(r, cfg), &fetch_tools_real)
+    let java_home_env = std::env::var_os("JAVA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    let java_home = find_java_home(r, java_home_env);
+    run_setup_with(
+        r,
+        cfg,
+        &|| run_doctor(r, cfg),
+        &fetch_tools_real,
+        java_home.as_deref(),
+    )
 }
 
+/// `java_home` : JDK validé par le diagnostic, transmis comme `JAVA_HOME` à
+/// sdkmanager et avdmanager.
 pub fn run_setup_with(
     r: &dyn CommandRunner,
     cfg: &Config,
     doctor: &dyn Fn() -> Vec<Check>,
     fetch_tools: &dyn Fn(&Config) -> anyhow::Result<()>,
+    java_home: Option<&Path>,
 ) -> anyhow::Result<()> {
     let failures: Vec<String> = doctor()
         .into_iter()
@@ -125,7 +150,7 @@ pub fn run_setup_with(
         }
     }
 
-    let env_owned = sdk_env(cfg);
+    let env_owned = tools_env(cfg, java_home);
     let env = env_refs(&env_owned);
     let sdk_root = OsString::from(format!("--sdk_root={}", cfg.sdk_dir.display()));
 
@@ -136,7 +161,9 @@ pub fn run_setup_with(
         &env,
     )?;
     if code != 0 {
-        bail!("Licences non acceptées, installation arrêtée");
+        bail!(
+            "sdkmanager a échoué ou les licences n'ont pas été acceptées (code {code}). Installation arrêtée."
+        );
     }
 
     let listed = r.run(
@@ -161,18 +188,26 @@ pub fn run_setup_with(
         println!("Installation des paquets : {}", missing.join(", "));
         let mut args: Vec<&OsStr> = vec![sdk_root.as_os_str()];
         args.extend(missing.iter().map(|p| OsStr::new(*p)));
-        let o = r.run(&paths.sdkmanager, &args, &env)?;
-        if o.status != 0 {
-            return Err(failure("L'installation des paquets a échoué", &o));
+        // Sortie dans la console : la progression du téléchargement reste visible.
+        let code = r.run_interactive(&paths.sdkmanager, &args, &env)?;
+        if code != 0 {
+            bail!("L'installation des paquets a échoué (code {code}).");
         }
     }
 
+    if !accel_usable(r, cfg) {
+        bail!(
+            "L'émulateur ne peut pas utiliser l'accélération (WHPX), installation arrêtée. {FIX_HYPERVISOR}"
+        );
+    }
+
     let dir = avd_dir(cfg);
-    if !dir.is_dir() {
+    // Appareil absent ou incomplet (création interrompue) : recréé par-dessus.
+    if !avd_complete(cfg) {
         println!("Création de l'appareil virtuel « {} »…", cfg.avd_name);
         std::fs::create_dir_all(avd_home(cfg))
             .with_context(|| format!("Impossible de créer {}", avd_home(cfg).display()))?;
-        let args: [&OsStr; 8] = [
+        let args: [&OsStr; 9] = [
             OsStr::new("create"),
             OsStr::new("avd"),
             OsStr::new("-n"),
@@ -181,6 +216,7 @@ pub fn run_setup_with(
             OsStr::new(SYSTEM_IMAGE),
             OsStr::new("-d"),
             OsStr::new("pixel_7"),
+            OsStr::new("--force"),
         ];
         let o = r.run_with_stdin(&paths.avdmanager, &args, &env, "no\n")?;
         if o.status != 0 {

@@ -4,12 +4,13 @@ use crate::config::Config;
 use std::path::PathBuf;
 
 /// Réglages imposés à l'appareil virtuel (écrasent ceux d'avdmanager).
-pub const AVD_OVERRIDES: [(&str, &str); 5] = [
+pub const AVD_OVERRIDES: [(&str, &str); 6] = [
     ("hw.ramSize", "4096"),
     ("disk.dataPartition.size", "8G"),
     ("hw.keyboard", "yes"),
     ("hw.gpu.enabled", "yes"),
     ("hw.gpu.mode", "host"),
+    ("PlayStore.enabled", "yes"),
 ];
 
 /// Dossier `ANDROID_AVD_HOME` : `sdk_dir/avd`.
@@ -20,6 +21,15 @@ pub fn avd_home(cfg: &Config) -> PathBuf {
 /// Dossier de l'appareil : `sdk_dir/avd/<avd_name>.avd`.
 pub fn avd_dir(cfg: &Config) -> PathBuf {
     avd_home(cfg).join(format!("{}.avd", cfg.avd_name))
+}
+
+/// Vrai si l'appareil est complet : `avd/<avd_name>.avd/config.ini` et
+/// `avd/<avd_name>.ini` existent tous les deux.
+pub fn avd_complete(cfg: &Config) -> bool {
+    avd_dir(cfg).join("config.ini").is_file()
+        && avd_home(cfg)
+            .join(format!("{}.ini", cfg.avd_name))
+            .is_file()
 }
 
 /// Remplace la valeur des clés existantes, ajoute les absentes à la fin, garde
