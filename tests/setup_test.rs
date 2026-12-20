@@ -1,15 +1,15 @@
 use riotdroid::avd::*;
 use riotdroid::config::Config;
 use riotdroid::doctor::Check;
+use riotdroid::runner::CommandRunner;
 use riotdroid::runner::{FakeRunner, Output};
 use riotdroid::sdk::SdkPaths;
 use riotdroid::setup::*;
-use riotdroid::runner::CommandRunner;
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
-use std::process::Child;
 use std::ffi::OsString;
 use std::path::Path;
+use std::process::Child;
 use tempfile::TempDir;
 
 fn out(status: i32, stdout: &str, stderr: &str) -> Output {
@@ -109,7 +109,8 @@ fn installed_packages_parsing_splits_on_lone_cr() {
         parse_installed_packages(text),
         vec!["emulator".to_string(), "platform-tools".to_string()]
     );
-    let lone = "Installed packages:\r  Path | V\r  ---- | -\r  emulator | 1\r  platform-tools | 2\r";
+    let lone =
+        "Installed packages:\r  Path | V\r  ---- | -\r  emulator | 1\r  platform-tools | 2\r";
     assert_eq!(
         parse_installed_packages(lone),
         vec!["emulator".to_string(), "platform-tools".to_string()]
@@ -388,7 +389,11 @@ fn missing_config_ini_after_create_is_an_error() {
     accel_ok(&r);
     r.expect("avdmanager.bat", &["create", "avd"], out(0, "", ""));
     // L'avdmanager factice ne crée rien : config.ini manque, setup doit le signaler.
-    let ini = cfg.sdk_dir.join("avd").join("riotdroid.avd").join("config.ini");
+    let ini = cfg
+        .sdk_dir
+        .join("avd")
+        .join("riotdroid.avd")
+        .join("config.ini");
     let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None).unwrap_err();
     assert!(format!("{err:#}").contains("config.ini"));
     assert_eq!(r.stdin_calls(), vec!["no\n".to_string()]);
@@ -503,6 +508,9 @@ fn second_setup_is_noop() {
     }
 }
 
+/// Environnement reçu par un appel.
+type Env = Vec<(String, OsString)>;
+
 /// Délègue à un FakeRunner ; enregistre l'environnement de chaque appel et les
 /// appels `run_interactive`. Si `creates_avd`, l'appel `create avd` crée les
 /// fichiers de l'appareil comme le vrai avdmanager.
@@ -510,7 +518,7 @@ struct Recorder {
     inner: FakeRunner,
     cfg: Config,
     creates_avd: bool,
-    envs: RefCell<Vec<(Vec<String>, Vec<(String, OsString)>)>>,
+    envs: RefCell<Vec<(Vec<String>, Env)>>,
     interactive: RefCell<Vec<Vec<String>>>,
 }
 
@@ -545,7 +553,7 @@ impl Recorder {
         ));
     }
 
-    fn env_of(&self, arg: &str) -> Vec<(String, OsString)> {
+    fn env_of(&self, arg: &str) -> Env {
         self.envs
             .borrow()
             .iter()

@@ -548,7 +548,10 @@ fn wait_or_kill_kills_a_process_that_does_not_exit() {
     let begin = Instant::now();
     wait_or_kill_within(&mut child, Duration::from_millis(200));
     assert!(begin.elapsed() < Duration::from_secs(5));
-    assert!(child.try_wait().unwrap().is_some(), "le processus doit être terminé");
+    assert!(
+        child.try_wait().unwrap().is_some(),
+        "le processus doit être terminé"
+    );
 }
 
 #[cfg(unix)]

@@ -394,7 +394,11 @@ fn java_out(stderr: &str) -> Output {
 #[test]
 fn find_java_home_returns_validated_java_home_env() {
     let r = FakeRunner::new();
-    r.expect("java.exe", &["-version"], java_out("openjdk version \"21.0.5\""));
+    r.expect(
+        "java.exe",
+        &["-version"],
+        java_out("openjdk version \"21.0.5\""),
+    );
     let home = find_java_home(&r, Some(PathBuf::from("/opt/jdk")));
     assert_eq!(home, Some(PathBuf::from("/opt/jdk")));
 }
@@ -402,11 +406,17 @@ fn find_java_home_returns_validated_java_home_env() {
 #[test]
 fn find_java_home_skips_too_old_java_home_and_uses_path_jdk() {
     let r = FakeRunner::new();
-    r.expect("java.exe", &["-version"], java_out("java version \"1.8.0_421\""));
+    r.expect(
+        "java.exe",
+        &["-version"],
+        java_out("java version \"1.8.0_421\""),
+    );
     r.expect(
         "java",
         &["-version"],
-        java_out("Property settings:\n    java.home = /usr/lib/jvm/jdk-21\n\nopenjdk version \"21.0.5\""),
+        java_out(
+            "Property settings:\n    java.home = /usr/lib/jvm/jdk-21\n\nopenjdk version \"21.0.5\"",
+        ),
     );
     assert_eq!(
         find_java_home(&r, Some(PathBuf::from("/opt/jdk8"))),
@@ -424,7 +434,9 @@ fn find_java_home_none_when_only_old_java() {
     r.expect(
         "java",
         &["-version"],
-        java_out("Property settings:\n    java.home = /usr/lib/jvm/jdk8\n\njava version \"1.8.0_421\""),
+        java_out(
+            "Property settings:\n    java.home = /usr/lib/jvm/jdk8\n\njava version \"1.8.0_421\"",
+        ),
     );
     assert_eq!(find_java_home(&r, None), None);
 }
@@ -432,7 +444,11 @@ fn find_java_home_none_when_only_old_java() {
 #[test]
 fn java_is_asked_for_its_properties() {
     let r = FakeRunner::new();
-    r.expect("java", &["-version"], java_out("openjdk version \"21.0.5\""));
+    r.expect(
+        "java",
+        &["-version"],
+        java_out("openjdk version \"21.0.5\""),
+    );
     find_java_home(&r, None);
     let (_, args) = &r.calls()[0];
     assert_eq!(args, &["-XshowSettings:properties", "-version"]);

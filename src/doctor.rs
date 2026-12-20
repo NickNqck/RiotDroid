@@ -69,8 +69,7 @@ pub fn parse_java_major(version_output: &str) -> Option<u32> {
 pub fn parse_java_home_property(output: &str) -> Option<PathBuf> {
     output.lines().find_map(|l| {
         let (key, value) = l.split_once('=')?;
-        (key.trim() == "java.home" && !value.trim().is_empty())
-            .then(|| PathBuf::from(value.trim()))
+        (key.trim() == "java.home" && !value.trim().is_empty()).then(|| PathBuf::from(value.trim()))
     })
 }
 
@@ -113,7 +112,10 @@ fn ps_bool(r: &dyn CommandRunner, script: &str) -> Option<bool> {
 }
 
 fn java_output(r: &dyn CommandRunner, program: &Path) -> Option<String> {
-    let args = [OsStr::new("-XshowSettings:properties"), OsStr::new("-version")];
+    let args = [
+        OsStr::new("-XshowSettings:properties"),
+        OsStr::new("-version"),
+    ];
     let out = r.run(program, &args, &[]).ok()?;
     Some(format!("{}\n{}", out.stderr, out.stdout))
 }
@@ -253,7 +255,9 @@ pub fn run_doctor_with(
             )
         }
     } else if hypervisor == Some(true) {
-        Check::Ok("Hyperviseur Windows actif (provisoire, vérifié après l'installation).".to_string())
+        Check::Ok(
+            "Hyperviseur Windows actif (provisoire, vérifié après l'installation).".to_string(),
+        )
     } else {
         fail("L'hyperviseur Windows n'est pas actif.", FIX_HYPERVISOR)
     });

@@ -502,7 +502,10 @@ mod tests {
         assert!((h - 918.0).abs() < 1e-9, "{h}");
         assert!((w - 918.0 * 9.0 / 20.0).abs() < 1e-9, "{w}");
         let (w, h) = initial_size(Some(1440.0));
-        assert!((h - 1224.0).abs() < 1e-9 && (w - 550.8).abs() < 1e-9, "{w}x{h}");
+        assert!(
+            (h - 1224.0).abs() < 1e-9 && (w - 550.8).abs() < 1e-9,
+            "{w}x{h}"
+        );
     }
 
     #[test]
