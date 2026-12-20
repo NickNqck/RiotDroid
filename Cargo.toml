@@ -17,8 +17,8 @@ thiserror = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 tokio-stream = "0.1"
 toml = "0.8"
-winit = "0.30"
 tonic = "0.12"
+winit = "0.30"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [build-dependencies]

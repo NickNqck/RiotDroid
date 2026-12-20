@@ -130,6 +130,12 @@ impl InputState {
         })
     }
 
+    /// Le curseur a quitté la fenêtre : oublie sa position et relâche un toucher en cours.
+    pub fn on_cursor_left(&mut self) -> Option<Action> {
+        self.cursor = None;
+        self.on_mouse_button(false)
+    }
+
     /// `lines > 0` (molette vers le haut) : le doigt descend. Glissement en 4 étapes.
     pub fn on_wheel(&mut self, lines: f32) -> Vec<Action> {
         if self.touching || lines == 0.0 {
@@ -144,7 +150,11 @@ impl InputState {
         let delta = (WHEEL_LINE_PX * lines).round() as i64;
         let max_y = i64::from(self.device_h) - 1;
         let start = i64::from(y);
-        let end = (start + delta).clamp(0, max_y);
+        let end = start.saturating_add(delta).clamp(0, max_y);
+        if end == start {
+            // un glissement nul serait lu comme un simple toucher
+            return Vec::new();
+        }
         let step = |k: i64| (start as f64 + ((end - start) * k) as f64 / 3.0).round() as i32;
         vec![
             Action::Touch {

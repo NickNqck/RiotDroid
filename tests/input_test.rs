@@ -214,3 +214,30 @@ fn named_keys_translation() {
     );
     assert_eq!(st.on_named_key(NamedKey::F1), None);
 }
+
+#[test]
+fn wheel_against_edge_is_empty() {
+    let mut st = laid_out();
+    st.on_cursor(750.0, 1999.0); // bas de l'appareil, y = 2399
+    assert!(st.on_wheel(1.0).is_empty());
+    st.on_cursor(750.0, 0.0); // haut, y = 0
+    assert!(st.on_wheel(-1.0).is_empty());
+    // dans l'autre sens, le glissement part bien
+    assert_eq!(st.on_wheel(1.0).len(), 4);
+}
+
+#[test]
+fn cursor_left_clears_cursor_and_lifts_finger() {
+    let mut st = laid_out();
+    st.on_cursor(750.0, 1000.0);
+    assert_eq!(st.on_cursor_left(), None);
+    assert!(st.on_wheel(1.0).is_empty());
+    assert_eq!(st.on_mouse_button(true), None);
+
+    st.on_cursor(750.0, 1000.0);
+    st.on_mouse_button(true);
+    st.on_cursor(500.0, 600.0);
+    assert_eq!(st.on_cursor_left(), Some(touch(240, 720, false)));
+    assert_eq!(st.on_mouse_button(false), None);
+    assert!(st.on_wheel(1.0).is_empty());
+}
