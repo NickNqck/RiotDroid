@@ -71,7 +71,7 @@ Riot Mobile n'est pas encore installée : RiotDroid ouvre sa page du Play Store.
 
 Fermer la fenêtre éteint l'émulateur, mais seulement si RiotDroid l'a démarré lui-même. Un émulateur `riotdroid` déjà lancé (par `riotdroid start`) est réutilisé et laissé en marche.
 
-Ctrl+C dans la console, ou la fermeture de la console, arrête aussi l'appareil virtuel `riotdroid` (et lui seul, jamais l'émulateur d'un autre programme), même s'il avait été démarré avant RiotDroid. Il ferme aussi l'instance OBS de RiotDroid (caméra).
+Ctrl+C dans la console, ou la fermeture de la console, arrête aussi l'appareil virtuel `riotdroid` (et lui seul, jamais l'émulateur d'un autre programme), même s'il avait été démarré avant RiotDroid.
 
 ## Raccourci du bureau
 
@@ -107,7 +107,8 @@ Sans OBS, ou si la caméra ne démarre pas, RiotDroid s'ouvre quand même, sans 
 ### Limites connues
 
 - Une seule caméra virtuelle OBS peut tourner à la fois : si ton OBS a déjà démarré sa propre caméra virtuelle, Riot Mobile verra son image. Arrête-la pendant le scan.
-- Quand RiotDroid ferme son instance d'OBS, OBS peut afficher une fenêtre « confirmer la fermeture » : elle est fermée de force au bout de 15 s.
+- Quand RiotDroid ferme son instance OBS, OBS peut afficher « confirmer la fermeture » ; elle est alors arrêtée de force après 15 s.
+- Fermer la fenêtre de la console (et non Ctrl+C) ne referme pas l'instance OBS de RiotDroid ni ne remet ta collection OBS : fermer avec Ctrl+C ou par le lanceur.
 
 ## Configuration
 

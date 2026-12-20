@@ -141,19 +141,18 @@ fn try_prepare(r: &dyn CommandRunner, cfg: &Config) -> Result<ActiveCamera, Stri
     }
     let inst = obs::launch(r, cfg, &obs_dir, monitor_id.as_deref())
         .map_err(|e| format!("OBS n'a pas pu être lancé : {e:#}. Caméra désactivée."))?;
+    // Enregistrée dès le lancement : Ctrl+C pendant la détection la ferme aussi.
+    register_active_camera(Box::new(move || {
+        obs::close(&SystemRunner, inst, OBS_CLOSE_WAIT)
+    }));
     match detect_obs_webcam(r, cfg) {
-        Ok(Some(webcam)) => {
-            register_active_camera(Box::new(move || {
-                obs::close(&SystemRunner, inst, OBS_CLOSE_WAIT)
-            }));
-            Ok(ActiveCamera::new(webcam, Box::new(release_active_camera)))
-        }
+        Ok(Some(webcam)) => Ok(ActiveCamera::new(webcam, Box::new(release_active_camera))),
         Ok(None) => {
-            obs::close(r, inst, OBS_CLOSE_WAIT);
+            release_active_camera();
             Err(NO_WEBCAM_WARNING.to_string())
         }
         Err(e) => {
-            obs::close(r, inst, OBS_CLOSE_WAIT);
+            release_active_camera();
             Err(format!(
                 "Liste des webcams de l'émulateur impossible : {e:#}. Caméra désactivée."
             ))
