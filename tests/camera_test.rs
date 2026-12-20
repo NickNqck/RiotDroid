@@ -56,3 +56,40 @@ fn detect_runs_webcam_list_with_sdk_env() {
     assert_eq!(r.calls()[0].1, vec!["-webcam-list"]);
     assert!(r.run_envs()[0].iter().any(|(k, _)| k == "ANDROID_SDK_ROOT"));
 }
+
+#[test]
+fn active_camera_releases_once() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let count = Rc::new(Cell::new(0));
+    let c = Rc::clone(&count);
+    let cam = ActiveCamera::new("webcam1".to_string(), Box::new(move || c.set(c.get() + 1)));
+    assert_eq!(cam.webcam, "webcam1");
+    assert_eq!(count.get(), 0);
+    drop(cam);
+    assert_eq!(count.get(), 1);
+}
+
+#[test]
+fn camera_off_does_nothing() {
+    let cfg = Config {
+        camera: false,
+        ..Config::default()
+    };
+    let r = FakeRunner::new();
+    assert!(prepare_camera(&r, &cfg).is_none());
+    assert!(r.calls().is_empty());
+}
+
+#[test]
+fn missing_obs_gives_no_camera_without_any_call() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        obs_path: tmp.path().join("absent é").join("obs64.exe"),
+        ..Config::default()
+    };
+    let r = FakeRunner::new();
+    assert!(prepare_camera(&r, &cfg).is_none());
+    assert!(r.calls().is_empty(), "ni OBS ni PowerShell lancés");
+    assert!(r.spawn_in_cwds().is_empty());
+}

@@ -55,6 +55,7 @@ Riot Mobile n'est pas encore installée : RiotDroid ouvre sa page du Play Store.
 | `riotdroid` ou `riotdroid run` | Démarre tout et affiche Riot Mobile |
 | `riotdroid doctor` | Diagnostic de la machine |
 | `riotdroid setup` | Installe le SDK et crée l'appareil virtuel |
+| `riotdroid shortcut` | Crée le raccourci RiotDroid sur le bureau |
 | `riotdroid start` | Démarre seulement l'émulateur |
 | `riotdroid stop` | Arrête l'émulateur |
 
@@ -71,6 +72,43 @@ Riot Mobile n'est pas encore installée : RiotDroid ouvre sa page du Play Store.
 Fermer la fenêtre éteint l'émulateur, mais seulement si RiotDroid l'a démarré lui-même. Un émulateur `riotdroid` déjà lancé (par `riotdroid start`) est réutilisé et laissé en marche.
 
 Ctrl+C dans la console, ou la fermeture de la console, arrête aussi l'appareil virtuel `riotdroid` (et lui seul, jamais l'émulateur d'un autre programme), même s'il avait été démarré avant RiotDroid.
+
+## Raccourci du bureau
+
+```
+riotdroid shortcut
+```
+
+Crée le raccourci « RiotDroid » (avec son icône) sur ton bureau. `riotdroid setup` le crée aussi à la fin de l'installation. Si tu déplaces `riotdroid.exe`, relance `riotdroid shortcut`.
+
+## Caméra = écran du PC
+
+Pour scanner un QR code (connexion au client Riot sur PC, par exemple), Riot Mobile utilise comme caméra l'image de ton écran principal.
+
+1. Installe [OBS Studio](https://obsproject.com) à son emplacement par défaut.
+2. C'est tout : il n'y a rien à régler dans OBS. Au lancement, RiotDroid démarre OBS sur l'écran principal avec sa caméra virtuelle, la donne à l'émulateur, et ferme OBS quand tu fermes RiotDroid.
+
+Ton OBS peut rester ouvert (pendant un stream, par exemple) : RiotDroid lance une instance à part, avec sa propre collection de scènes « RiotDroid » et son propre profil « RiotDroid ». Il ne touche ni à tes scènes ni à ton profil, et ton OBS se rouvrira ensuite sur ta collection et ton profil habituels.
+
+Si OBS est installé ailleurs, indique son chemin dans `config.toml` :
+
+```toml
+obs_path = 'D:\Logiciels\obs-studio\bin\64bit\obs64.exe'
+```
+
+Pour ne pas utiliser la caméra :
+
+```toml
+camera = false
+```
+
+Sans OBS, ou si la caméra ne démarre pas, RiotDroid s'ouvre quand même, sans caméra, avec un message qui dit quoi faire. Si un émulateur `riotdroid` tournait déjà sans caméra, elle sera active au prochain démarrage (`riotdroid stop` puis relance).
+
+### Limites connues
+
+- Une seule caméra virtuelle OBS peut tourner à la fois : si ton OBS a déjà démarré sa propre caméra virtuelle, Riot Mobile verra son image. Arrête-la pendant le scan.
+- Quand RiotDroid ferme son instance d'OBS, OBS peut afficher une fenêtre « confirmer la fermeture » : elle est fermée de force au bout de 15 s.
+- Ctrl+C ou la fermeture de la console arrête l'émulateur, mais pas l'instance OBS de RiotDroid : ferme-la depuis la zone de notification, puis rouvre ton OBS et rechoisis ta collection et ton profil si besoin.
 
 ## Configuration
 

@@ -1,10 +1,22 @@
-//! Webcam de l'émulateur : détection de « OBS Virtual Camera ».
+//! Caméra de Riot Mobile : instance OBS de RiotDroid, détection de la webcam
+//! « OBS Virtual Camera » et sa libération à la fin.
 
 use crate::config::Config;
-use crate::runner::CommandRunner;
+use crate::doctor::FIX_OBS;
+use crate::obs;
+use crate::obs_files::{obs_config_dir, primary_monitor_id};
+use crate::runner::{CommandRunner, SystemRunner};
 use crate::sdk::SdkPaths;
 use crate::setup::{env_refs, sdk_env};
 use std::ffi::OsStr;
+use std::time::Duration;
+
+/// Attente de la fermeture propre de l'instance OBS avant de la forcer.
+const OBS_CLOSE_WAIT: Duration = Duration::from_secs(15);
+
+const MONITOR_WARNING: &str = "Écran principal introuvable : la caméra affichera « Select a display » dans OBS. Ouvre OBS et choisis l'écran dans la source « Écran (RiotDroid) ».";
+const NO_WEBCAM_WARNING: &str = "Webcam « OBS Virtual Camera » introuvable : ouvre OBS une fois et clique sur « Démarrer la caméra virtuelle », puis relance RiotDroid.";
+const CAMERA_OK: &str = "Caméra : l'écran du PC est la caméra de Riot Mobile.";
 
 /// Webcams listées par `emulator -webcam-list` : (nom, périphérique), depuis les lignes
 /// `Camera 'webcam0' is connected to device 'X' on channel 0 ...`. Autres lignes ignorées.
@@ -34,4 +46,93 @@ pub fn detect_obs_webcam(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<
     let env = env_refs(&env_owned);
     let out = r.run(&paths.emulator, &[OsStr::new("-webcam-list")], &env)?;
     Ok(find_obs_webcam(&parse_webcam_list(&out.stdout)))
+}
+
+/// Caméra active : webcam à passer à l'émulateur ; `release` (fermeture de
+/// l'instance OBS) est appelé une seule fois, quand elle est détruite.
+pub struct ActiveCamera {
+    pub webcam: String,
+    release: Option<Box<dyn FnOnce()>>,
+}
+
+impl ActiveCamera {
+    pub fn new(webcam: String, release: Box<dyn FnOnce()>) -> Self {
+        Self {
+            webcam,
+            release: Some(release),
+        }
+    }
+}
+
+impl Drop for ActiveCamera {
+    fn drop(&mut self) {
+        if let Some(release) = self.release.take() {
+            release();
+        }
+    }
+}
+
+fn warn(text: &str) {
+    eprintln!("⚠ {text}");
+}
+
+/// Lance l'instance OBS de RiotDroid et trouve sa webcam. `camera = false` →
+/// `None` sans rien faire. Tout échec → avertissement et `None` : la caméra
+/// n'arrête jamais RiotDroid.
+pub fn prepare_camera(r: &dyn CommandRunner, cfg: &Config) -> Option<ActiveCamera> {
+    if !cfg.camera {
+        return None;
+    }
+    match try_prepare(r, cfg) {
+        Ok(cam) => {
+            println!("{CAMERA_OK}");
+            Some(cam)
+        }
+        Err(text) => {
+            warn(&text);
+            None
+        }
+    }
+}
+
+/// Étapes de la caméra ; l'erreur est l'avertissement à afficher. `release`
+/// ne peut garder d'emprunt (`Box<dyn FnOnce()>`) : il ferme l'instance par
+/// `SystemRunner`, le seul exécuteur de `prepare_camera` en vrai.
+fn try_prepare(r: &dyn CommandRunner, cfg: &Config) -> Result<ActiveCamera, String> {
+    if !cfg.obs_path.is_file() {
+        return Err(format!(
+            "OBS Studio introuvable ({}). {FIX_OBS}",
+            cfg.obs_path.display()
+        ));
+    }
+    let obs_dir =
+        obs_config_dir().ok_or("Dossier de configuration d'OBS introuvable. Caméra désactivée.")?;
+    std::fs::create_dir_all(&obs_dir).map_err(|e| {
+        format!(
+            "Dossier de configuration d'OBS inutilisable ({}) : {e}. Caméra désactivée.",
+            obs_dir.display()
+        )
+    })?;
+    let monitor_id = primary_monitor_id(r);
+    if monitor_id.is_none() {
+        warn(MONITOR_WARNING);
+    }
+    let inst = obs::launch(r, cfg, &obs_dir, monitor_id.as_deref())
+        .map_err(|e| format!("OBS n'a pas pu être lancé : {e:#}. Caméra désactivée."))?;
+    match detect_obs_webcam(r, cfg) {
+        Ok(Some(webcam)) => Ok(ActiveCamera::new(
+            webcam,
+            Box::new(move || obs::close(&SystemRunner, inst, OBS_CLOSE_WAIT)),
+        )),
+        Ok(None) => {
+            obs::close(r, inst, OBS_CLOSE_WAIT);
+            Err(NO_WEBCAM_WARNING.to_string())
+        }
+        Err(e) => {
+            obs::close(r, inst, OBS_CLOSE_WAIT);
+            Err(format!(
+                "Liste des webcams de l'émulateur impossible : {e:#}. Caméra désactivée."
+            ))
+        }
+    }
 }

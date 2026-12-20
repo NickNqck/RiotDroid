@@ -3,6 +3,7 @@
 
 use crate::app::{self, Launched, PLAY_STORE_MESSAGE};
 use crate::avd::avd_complete;
+use crate::camera::{self, ActiveCamera};
 use crate::config::Config;
 use crate::emulator;
 use crate::runner::CommandRunner;
@@ -13,20 +14,40 @@ use std::process::Child;
 /// Signature de `emulator::start`.
 pub type StartFn<'a> = dyn Fn(&dyn CommandRunner, &Config) -> anyhow::Result<Option<Child>> + 'a;
 
+/// Signature de `camera::prepare_camera`.
+pub type CameraFn<'a> = dyn Fn(&dyn CommandRunner, &Config) -> Option<ActiveCamera> + 'a;
+
+const REUSE_WARNING: &str =
+    "La caméra sera active au prochain démarrage de l'émulateur (`riotdroid stop` puis relance).";
+
+/// Avertissement quand la caméra est active mais que l'émulateur, réutilisé
+/// (`started` faux), a démarré sans elle.
+pub fn reuse_warning(camera_active: bool, started: bool) -> Option<&'static str> {
+    (camera_active && !started).then_some(REUSE_WARNING)
+}
+
 /// Vrai si `sdkmanager`, `emulator` ou l'appareil virtuel (complet) est absent.
 pub fn needs_setup(cfg: &Config) -> bool {
     let paths = SdkPaths::new(&cfg.sdk_dir);
     !paths.sdkmanager.is_file() || !paths.emulator.is_file() || !avd_complete(cfg)
 }
 
-/// Installation si besoin, démarrage, lancement de l'appli, fenêtre ; puis arrêt
-/// de l'émulateur, mais seulement si RiotDroid l'a lui-même démarré.
+/// Installation si besoin, caméra, démarrage, lancement de l'appli, fenêtre ;
+/// puis arrêt de l'émulateur (seulement si RiotDroid l'a lui-même démarré) et
+/// enfin libération de la caméra.
 pub fn run_all(
     r: &dyn CommandRunner,
     cfg: &Config,
     window: &dyn Fn(&Config) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    run_all_with(r, cfg, window, &setup::run_setup, &emulator::start)
+    run_all_with(
+        r,
+        cfg,
+        window,
+        &setup::run_setup,
+        &emulator::start,
+        &camera::prepare_camera,
+    )
 }
 
 pub fn run_all_with(
@@ -35,13 +56,32 @@ pub fn run_all_with(
     window: &dyn Fn(&Config) -> anyhow::Result<()>,
     setup: &dyn Fn(&dyn CommandRunner, &Config) -> anyhow::Result<()>,
     start: &StartFn<'_>,
+    camera: &CameraFn<'_>,
 ) -> anyhow::Result<()> {
     if needs_setup(cfg) {
         setup(r, cfg)?;
     }
+    // Déclarée avant le garde de l'émulateur : détruite après lui, donc la
+    // caméra n'est libérée qu'une fois l'émulateur arrêté.
+    let camera = camera(r, cfg);
+    let with_webcam;
+    let start_cfg = match &camera {
+        Some(cam) => {
+            with_webcam = Config {
+                camera_webcam: Some(cam.webcam.clone()),
+                ..cfg.clone()
+            };
+            &with_webcam
+        }
+        None => cfg,
+    };
+    let child = start(r, start_cfg)?;
+    if let Some(text) = reuse_warning(camera.is_some(), child.is_some()) {
+        eprintln!("⚠ {text}");
+    }
     // Le garde arrête l'émulateur démarré par RiotDroid à la sortie de la
     // fonction, y compris si la fenêtre panique.
-    let _guard = start(r, cfg)?.map(|child| EmulatorGuard { r, cfg, child });
+    let _guard = child.map(|child| EmulatorGuard { r, cfg, child });
     // L'erreur de la fenêtre ou du lancement l'emporte sur celle de l'arrêt
     // (affichée seulement).
     app::launch(r, cfg).and_then(|launched| {
