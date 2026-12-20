@@ -1,8 +1,8 @@
 use clap::{Parser, Subcommand};
-use riotdroid::app::{self, Launched, PLAY_STORE_MESSAGE};
 use riotdroid::config::{default_config_path, Config};
 use riotdroid::doctor::{run_doctor, Check};
 use riotdroid::emulator;
+use riotdroid::run_all;
 use riotdroid::runner::SystemRunner;
 use riotdroid::setup::run_setup;
 use riotdroid::window::run_window;
@@ -102,15 +102,21 @@ fn stop() -> i32 {
     }
 }
 
-/// Branchement provisoire (Task 10 le remplacera) : démarrage, lancement de l'appli, fenêtre.
+/// Démarre tout, affiche Riot Mobile, puis éteint l'émulateur qu'on a démarré.
 fn run() -> i32 {
     let result = Config::load_or_default(&default_config_path()).and_then(|cfg| {
-        // Le processus de l'émulateur continue de tourner : on lâche seulement le handle.
-        drop(emulator::start(&SystemRunner, &cfg)?);
-        if app::launch(&SystemRunner, &cfg)? == Launched::PlayStore {
-            println!("{PLAY_STORE_MESSAGE}");
+        // Ctrl+C : arrête notre appareil virtuel (sans effet s'il ne tourne pas),
+        // puis quitte avec le code habituel 130.
+        let handler_cfg = cfg.clone();
+        if let Err(e) = ctrlc::set_handler(move || {
+            if let Err(e) = emulator::stop(&SystemRunner, &handler_cfg) {
+                eprintln!("✘ Arrêt de l'émulateur impossible : {e:#}");
+            }
+            std::process::exit(130);
+        }) {
+            eprintln!("Ctrl+C ne pourra pas arrêter l'émulateur : {e}");
         }
-        run_window(&cfg)
+        run_all(&SystemRunner, &cfg, &run_window)
     });
     match result {
         Ok(()) => 0,
@@ -121,7 +127,15 @@ fn run() -> i32 {
     }
 }
 
+/// Garde la console ouverte (double-clic) jusqu'à ce que l'utilisateur appuie sur Entrée.
+fn wait_for_enter() {
+    println!("Appuie sur Entrée pour fermer.");
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+}
+
 fn main() {
+    let double_click = std::env::args_os().len() <= 1;
     let cli = Cli::parse();
     let code = match cli.command.unwrap_or(Command::Run) {
         Command::Doctor => doctor(),
@@ -130,5 +144,8 @@ fn main() {
         Command::Stop => stop(),
         Command::Run => run(),
     };
+    if double_click {
+        wait_for_enter();
+    }
     std::process::exit(code);
 }
