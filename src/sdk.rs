@@ -74,18 +74,36 @@ pub fn extract_cmdline_tools(zip_path: &Path, sdk_dir: &Path) -> anyhow::Result<
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(e);
     }
+    if !tmp.join("bin").join("sdkmanager.bat").is_file() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(anyhow!(
+            "Archive des outils Android invalide (sdkmanager.bat absent)"
+        ));
+    }
     let latest = parent.join("latest");
-    let swap = (|| -> anyhow::Result<()> {
-        if latest.exists() {
-            std::fs::remove_dir_all(&latest)
-                .with_context(|| format!("Impossible de supprimer {}", latest.display()))?;
+    let backup = parent.join("latest-old");
+    let result = (|| -> anyhow::Result<()> {
+        if backup.exists() {
+            std::fs::remove_dir_all(&backup)
+                .with_context(|| format!("Impossible de supprimer {}", backup.display()))?;
         }
-        std::fs::rename(&tmp, &latest)
-            .with_context(|| format!("Impossible de créer {}", latest.display()))?;
+        let had_old = latest.exists();
+        if had_old {
+            std::fs::rename(&latest, &backup)
+                .with_context(|| format!("Impossible de déplacer {}", latest.display()))?;
+        }
+        if let Err(e) = std::fs::rename(&tmp, &latest) {
+            if had_old {
+                let _ = std::fs::rename(&backup, &latest);
+            }
+            return Err(anyhow!("Impossible de créer {} : {e}", latest.display()));
+        }
+        // Le remplacement est fait ; échec de nettoyage non bloquant.
+        let _ = std::fs::remove_dir_all(&backup);
         Ok(())
     })();
-    if swap.is_err() {
+    if result.is_err() {
         let _ = std::fs::remove_dir_all(&tmp);
     }
-    swap
+    result
 }

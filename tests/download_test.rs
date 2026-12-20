@@ -27,6 +27,22 @@ fn serve_once(status: &str, body: &'static [u8]) -> String {
     format!("http://127.0.0.1:{port}/f.zip")
 }
 
+/// Serveur qui annonce 10 octets, en envoie 3 puis ferme la connexion.
+fn serve_truncated() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = listener.accept() {
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc",
+            );
+        }
+    });
+    format!("http://127.0.0.1:{port}/f.zip")
+}
+
 fn part_of(dest: &Path) -> PathBuf {
     let mut o = dest.as_os_str().to_owned();
     o.push(".part");
@@ -78,6 +94,16 @@ fn http_error_status_is_error_and_leaves_nothing() {
 }
 
 #[test]
+fn interrupted_download_leaves_nothing() {
+    let url = serve_truncated();
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out.zip");
+    assert!(download_verified(&url, &dest, ABC_SHA, &mut |_, _| {}).is_err());
+    assert!(!dest.exists());
+    assert!(!part_of(&dest).exists());
+}
+
+#[test]
 fn stale_part_file_is_replaced() {
     let url = serve_once("200 OK", b"abc");
     let dir = tempfile::tempdir().unwrap();
@@ -122,14 +148,37 @@ fn extract_moves_root_into_latest() {
 fn extract_replaces_existing_latest() {
     let dir = tempfile::tempdir().unwrap();
     let z = dir.path().join("t.zip");
-    make_zip(&z, &[("cmdline-tools/bin/new.bat", "n")]);
+    make_zip(&z, &[("cmdline-tools/bin/sdkmanager.bat", "n")]);
     let sdk = dir.path().join("sdk");
     let old = sdk.join("cmdline-tools/latest");
     std::fs::create_dir_all(&old).unwrap();
     std::fs::write(old.join("old.txt"), "o").unwrap();
     extract_cmdline_tools(&z, &sdk).unwrap();
     assert!(!old.join("old.txt").exists());
-    assert!(old.join("bin/new.bat").is_file());
+    assert!(old.join("bin/sdkmanager.bat").is_file());
+    assert!(!sdk.join("cmdline-tools/latest-old").exists());
+    let names: Vec<_> = std::fs::read_dir(sdk.join("cmdline-tools"))
+        .unwrap()
+        .collect();
+    assert_eq!(names.len(), 1, "pas de dossier temporaire restant");
+}
+
+#[test]
+fn extract_without_sdkmanager_keeps_old_latest() {
+    let dir = tempfile::tempdir().unwrap();
+    let z = dir.path().join("t.zip");
+    make_zip(&z, &[("cmdline-tools/lib/x.jar", "j")]);
+    let sdk = dir.path().join("sdk");
+    let old = sdk.join("cmdline-tools/latest");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("old.txt"), "o").unwrap();
+    let err = extract_cmdline_tools(&z, &sdk).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Archive des outils Android invalide (sdkmanager.bat absent)"),
+        "{err}"
+    );
+    assert!(old.join("old.txt").is_file());
     let names: Vec<_> = std::fs::read_dir(sdk.join("cmdline-tools"))
         .unwrap()
         .collect();

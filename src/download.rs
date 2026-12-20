@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 fn part_path(dest: &Path) -> PathBuf {
     let mut name = dest.as_os_str().to_owned();
@@ -39,6 +40,8 @@ fn fetch_to(
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> anyhow::Result<()> {
     let mut response = reqwest::blocking::Client::builder()
+        .timeout(None)
+        .connect_timeout(Duration::from_secs(30))
         .build()?
         .get(url)
         .send()
