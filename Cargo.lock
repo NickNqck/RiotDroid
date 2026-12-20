@@ -2287,6 +2287,7 @@ dependencies = [
  "protoc-bin-vendored",
  "reqwest",
  "serde",
+ "serde_json",
  "sha2",
  "softbuffer",
  "tempfile",
