@@ -51,7 +51,7 @@ pub fn parse_installed_packages(sdkmanager_list: &str) -> Vec<String> {
     found
 }
 
-fn env_refs<'a>(env: &'a [(&'static str, OsString)]) -> Vec<(&'static str, &'a OsStr)> {
+pub(crate) fn env_refs<'a>(env: &'a [(&'static str, OsString)]) -> Vec<(&'static str, &'a OsStr)> {
     env.iter().map(|(k, v)| (*k, v.as_os_str())).collect()
 }
 

@@ -239,8 +239,14 @@ fn licenses_use_inherited_stdio_runner() {
             }
             self.inner.run_interactive(p, a, e)
         }
-        fn spawn(&self, p: &Path, a: &[&OsStr], e: &[(&str, &OsStr)]) -> anyhow::Result<Child> {
-            self.inner.spawn(p, a, e)
+        fn spawn(
+            &self,
+            p: &Path,
+            a: &[&OsStr],
+            e: &[(&str, &OsStr)],
+            l: Option<&Path>,
+        ) -> anyhow::Result<Child> {
+            self.inner.spawn(p, a, e, l)
         }
     }
     let _: Option<PathBuf> = None;

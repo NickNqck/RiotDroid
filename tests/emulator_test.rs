@@ -1,0 +1,363 @@
+use riotdroid::config::Config;
+use riotdroid::emulator::*;
+use riotdroid::runner::{CommandRunner, FakeRunner, Output};
+use riotdroid::sdk::SdkPaths;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
+use std::process::Child;
+use std::time::{Duration, Instant};
+
+fn out(status: i32, stdout: &str) -> Output {
+    Output {
+        status,
+        stdout: stdout.to_string(),
+        stderr: String::new(),
+    }
+}
+
+fn cfg() -> Config {
+    Config {
+        sdk_dir: Path::new("/sdk dir/é").to_path_buf(),
+        ..Config::default()
+    }
+}
+
+fn texts(args: &[OsString]) -> Vec<String> {
+    args.iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
+}
+
+fn no_sleep(_: Duration) {}
+
+#[test]
+fn serial_uses_console_port() {
+    assert_eq!(serial(&cfg()), "emulator-5554");
+    let c = Config {
+        console_port: 5600,
+        ..cfg()
+    };
+    assert_eq!(serial(&c), "emulator-5600");
+}
+
+#[test]
+fn args_match_spec() {
+    let a = texts(&emulator_args(&cfg()));
+    assert_eq!(
+        a,
+        [
+            "-avd",
+            "riotdroid",
+            "-port",
+            "5554",
+            "-grpc",
+            "8554",
+            "-no-window",
+            "-no-boot-anim",
+            "-gpu",
+            "host",
+            "-no-audio"
+        ]
+    );
+}
+
+#[test]
+fn args_follow_config() {
+    let c = Config {
+        avd_name: "autre".into(),
+        console_port: 5560,
+        grpc_port: 8560,
+        ..cfg()
+    };
+    let a = texts(&emulator_args(&c));
+    assert_eq!(&a[..6], ["-avd", "autre", "-port", "5560", "-grpc", "8560"]);
+}
+
+#[test]
+fn adb_devices_parsing() {
+    let text = "List of devices attached\r\nemulator-5554\tdevice\r\nABC123\toffline\r\n\r\n";
+    assert_eq!(
+        parse_adb_devices(text),
+        vec![
+            ("emulator-5554".to_string(), "device".to_string()),
+            ("ABC123".to_string(), "offline".to_string())
+        ]
+    );
+    assert!(parse_adb_devices("List of devices attached\n\n").is_empty());
+}
+
+#[test]
+fn adb_devices_ignores_daemon_noise() {
+    let text = "* daemon not running; starting now at tcp:5037\n* daemon started successfully\nList of devices attached\nemulator-5554\tdevice\n";
+    assert_eq!(parse_adb_devices(text).len(), 1);
+}
+
+#[test]
+fn log_tail_keeps_last_lines() {
+    assert_eq!(log_tail("a\nb\nc\nd\n", 2), "c\nd");
+    assert_eq!(log_tail("a\r\nb\r\n", 5), "a\nb");
+    assert_eq!(log_tail("", 3), "");
+    assert_eq!(log_tail("a\nb", 0), "");
+    let many: String = (1..=30).map(|i| format!("l{i}\n")).collect();
+    let tail = log_tail(&many, 20);
+    assert_eq!(tail.lines().count(), 20);
+    assert!(tail.starts_with("l11\n") && tail.ends_with("l30"));
+}
+
+fn fake_with_devices(devices: &str) -> FakeRunner {
+    let r = FakeRunner::new();
+    r.expect("adb.exe", &["devices"], out(0, devices));
+    r
+}
+
+fn clock_fns() -> (Cell<Instant>, Instant) {
+    let base = Instant::now();
+    (Cell::new(base), base)
+}
+
+#[test]
+fn running_riotdroid_is_reused() {
+    let r = fake_with_devices("List of devices attached\nemulator-5554\tdevice\n");
+    r.expect(
+        "adb.exe",
+        &["-s", "emulator-5554", "emu", "avd", "name"],
+        out(0, "riotdroid\r\nOK\r\n"),
+    );
+    let (clock, _) = clock_fns();
+    let res = start_with(&r, &cfg(), true, &|d| clock.set(clock.get() + d), &|| {
+        clock.get()
+    })
+    .unwrap();
+    assert!(res.is_none());
+    assert!(r.spawn_infos().is_empty(), "aucun spawn attendu");
+    let calls = r.calls();
+    assert!(calls.iter().all(|(p, _)| p.ends_with("adb.exe")));
+    let name_call = texts(&calls.last().unwrap().1);
+    assert_eq!(name_call, ["-s", "emulator-5554", "emu", "avd", "name"]);
+}
+
+#[test]
+fn foreign_port_user_gets_clear_error() {
+    let r = fake_with_devices("List of devices attached\n\n");
+    let (clock, _) = clock_fns();
+    let err = start_with(&r, &cfg(), true, &no_sleep, &|| clock.get()).unwrap_err();
+    assert!(format!("{err}").contains("déjà utilisé"), "{err}");
+    assert!(r.spawn_infos().is_empty());
+}
+
+#[test]
+fn other_avd_on_our_serial_is_foreign() {
+    let r = fake_with_devices("List of devices attached\nemulator-5554\tdevice\n");
+    r.expect(
+        "adb.exe",
+        &["emu", "avd", "name"],
+        out(0, "autre\r\nOK\r\n"),
+    );
+    let (clock, _) = clock_fns();
+    let err = start_with(&r, &cfg(), true, &no_sleep, &|| clock.get()).unwrap_err();
+    assert!(format!("{err}").contains("déjà utilisé"), "{err}");
+}
+
+#[test]
+fn port_state_variants() {
+    let r = FakeRunner::new();
+    r.expect(
+        "adb.exe",
+        &["emu", "avd", "name"],
+        out(0, "riotdroid\nOK\n"),
+    );
+    let dev = vec![("emulator-5554".to_string(), "device".to_string())];
+    assert_eq!(port_state(&r, &cfg(), &dev, false), PortState::Free);
+    assert_eq!(port_state(&r, &cfg(), &dev, true), PortState::OurEmulator);
+    assert_eq!(port_state(&r, &cfg(), &[], true), PortState::Other);
+}
+
+#[test]
+fn free_ports_spawn_emulator_with_log_and_env() {
+    let r = FakeRunner::new();
+    r.expect("emulator.exe", &["-avd"], out(0, ""));
+    let c = cfg();
+    let (clock, _) = clock_fns();
+    // FakeRunner ne peut pas créer de Child : spawn échoue, mais l'appel est enregistré.
+    let err = start_with(&r, &c, false, &no_sleep, &|| clock.get()).unwrap_err();
+    assert!(format!("{err}").contains("spawn"), "{err}");
+    let calls = r.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, SdkPaths::new(&c.sdk_dir).emulator);
+    assert_eq!(calls[0].1, emulator_args(&c));
+    let infos = r.spawn_infos();
+    assert_eq!(
+        infos[0].0.as_deref(),
+        Some(c.sdk_dir.join("emulator.log").as_path())
+    );
+    assert!(infos[0].1.iter().any(|(k, _)| k == "ANDROID_SDK_ROOT"));
+    assert!(infos[0].1.iter().any(|(k, _)| k == "ANDROID_AVD_HOME"));
+}
+
+/// Délègue à un FakeRunner mais rend `getprop` à partir d'une file.
+struct BootRunner {
+    inner: FakeRunner,
+    props: RefCell<VecDeque<&'static str>>,
+    getprops: Cell<u32>,
+}
+
+impl BootRunner {
+    fn new(props: &[&'static str]) -> Self {
+        let inner = FakeRunner::new();
+        inner.expect("adb.exe", &["wait-for-device"], out(0, ""));
+        BootRunner {
+            inner,
+            props: RefCell::new(props.iter().copied().collect()),
+            getprops: Cell::new(0),
+        }
+    }
+}
+
+impl CommandRunner for BootRunner {
+    fn run(&self, p: &Path, a: &[&OsStr], e: &[(&str, &OsStr)]) -> anyhow::Result<Output> {
+        if a.iter().any(|x| *x == "getprop") {
+            self.getprops.set(self.getprops.get() + 1);
+            let v = self.props.borrow_mut().pop_front().unwrap_or("");
+            return Ok(out(0, &format!("{v}\r\n")));
+        }
+        self.inner.run(p, a, e)
+    }
+    fn run_with_stdin(
+        &self,
+        p: &Path,
+        a: &[&OsStr],
+        e: &[(&str, &OsStr)],
+        s: &str,
+    ) -> anyhow::Result<Output> {
+        self.inner.run_with_stdin(p, a, e, s)
+    }
+    fn run_interactive(&self, p: &Path, a: &[&OsStr], e: &[(&str, &OsStr)]) -> anyhow::Result<i32> {
+        self.inner.run_interactive(p, a, e)
+    }
+    fn spawn(
+        &self,
+        p: &Path,
+        a: &[&OsStr],
+        e: &[(&str, &OsStr)],
+        l: Option<&Path>,
+    ) -> anyhow::Result<Child> {
+        self.inner.spawn(p, a, e, l)
+    }
+}
+
+#[test]
+fn boot_wait_succeeds() {
+    let r = BootRunner::new(&["", "", "1"]);
+    let (clock, _) = clock_fns();
+    let sleeps = Cell::new(0u32);
+    wait_boot(
+        &r,
+        &cfg(),
+        None,
+        &|d| {
+            assert_eq!(d, Duration::from_secs(2));
+            sleeps.set(sleeps.get() + 1);
+            clock.set(clock.get() + d);
+        },
+        &|| clock.get(),
+    )
+    .unwrap();
+    assert_eq!(r.getprops.get(), 3);
+    assert_eq!(sleeps.get(), 2);
+    let calls = r.inner.calls();
+    assert_eq!(
+        texts(&calls[0].1),
+        ["-s", "emulator-5554", "wait-for-device"]
+    );
+}
+
+#[test]
+fn boot_wait_times_out() {
+    let r = BootRunner::new(&[]);
+    let (clock, base) = clock_fns();
+    let err = wait_boot(&r, &cfg(), None, &|d| clock.set(clock.get() + d), &|| {
+        clock.get()
+    })
+    .unwrap_err();
+    let msg = format!("{err}");
+    assert!(msg.contains("180 s"), "{msg}");
+    assert!(msg.contains("riotdroid doctor"), "{msg}");
+    assert!(clock.get() - base >= Duration::from_secs(180));
+    assert!(r.getprops.get() >= 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn boot_wait_reports_dead_emulator_with_log_tail() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let c = Config {
+        sdk_dir: tmp.path().to_path_buf(),
+        ..Config::default()
+    };
+    let log: String = (1..=30).map(|i| format!("ligne {i}\n")).collect();
+    std::fs::write(tmp.path().join("emulator.log"), log).unwrap();
+    let mut child = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("exit 3")
+        .spawn()
+        .unwrap();
+    child.wait().unwrap();
+    let r = BootRunner::new(&[]);
+    let (clock, _) = clock_fns();
+    let err = wait_boot(
+        &r,
+        &c,
+        Some(&mut child),
+        &|d| clock.set(clock.get() + d),
+        &|| clock.get(),
+    )
+    .unwrap_err();
+    let msg = format!("{err}");
+    assert!(
+        msg.starts_with("L'émulateur s'est arrêté (code 3). Fin du journal :"),
+        "{msg}"
+    );
+    assert!(
+        msg.contains("ligne 30") && msg.contains("ligne 11"),
+        "{msg}"
+    );
+    assert!(
+        !msg.contains("ligne 10\n") && !msg.ends_with("ligne 10"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn stop_without_emulator_is_ok() {
+    let r = fake_with_devices("List of devices attached\n\n");
+    stop(&r, &cfg()).unwrap();
+    assert!(
+        r.calls()
+            .iter()
+            .all(|(_, a)| !texts(a).contains(&"kill".to_string())),
+        "emu kill ne doit pas être appelé"
+    );
+}
+
+#[test]
+fn stop_kills_listed_emulator() {
+    let r = fake_with_devices("List of devices attached\nemulator-5554\tdevice\n");
+    r.expect(
+        "adb.exe",
+        &["emu", "kill"],
+        out(0, "OK: killing emulator, bye bye\n"),
+    );
+    stop(&r, &cfg()).unwrap();
+    let calls = r.calls();
+    assert_eq!(texts(&calls[0].1), ["devices"]);
+    assert_eq!(texts(&calls[1].1), ["-s", "emulator-5554", "emu", "kill"]);
+}
+
+#[test]
+fn stop_reports_kill_failure() {
+    let r = fake_with_devices("List of devices attached\nemulator-5554\tdevice\n");
+    r.expect("adb.exe", &["emu", "kill"], out(1, ""));
+    assert!(stop(&r, &cfg()).is_err());
+}

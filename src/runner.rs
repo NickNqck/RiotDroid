@@ -43,12 +43,15 @@ pub trait CommandRunner {
         env: &[(&str, &OsStr)],
     ) -> anyhow::Result<i32>;
 
-    /// Lance le programme en arrière-plan sans attendre.
+    /// Lance le programme en arrière-plan sans attendre. Si `log` est donné, le
+    /// fichier est créé (ou vidé) et reçoit stdout et stderr ; sinon les deux
+    /// sont ignorés.
     fn spawn(
         &self,
         program: &Path,
         args: &[&OsStr],
         env: &[(&str, &OsStr)],
+        log: Option<&Path>,
     ) -> anyhow::Result<Child>;
 }
 
@@ -152,12 +155,24 @@ impl CommandRunner for SystemRunner {
         program: &Path,
         args: &[&OsStr],
         env: &[(&str, &OsStr)],
+        log: Option<&Path>,
     ) -> anyhow::Result<Child> {
         let mut cmd = build(program, args, env);
         no_window(&mut cmd);
+        let (out, err) = match log {
+            Some(path) => {
+                let file = std::fs::File::create(path)
+                    .with_context(|| format!("Impossible de créer {}", path.display()))?;
+                let clone = file
+                    .try_clone()
+                    .with_context(|| format!("Impossible de dupliquer {}", path.display()))?;
+                (Stdio::from(file), Stdio::from(clone))
+            }
+            None => (Stdio::null(), Stdio::null()),
+        };
         cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(out)
+            .stderr(err)
             .spawn()
             .with_context(|| format!("Impossible de lancer {}", program.display()))
     }
@@ -171,12 +186,16 @@ struct Expectation {
 
 type Call = (PathBuf, Vec<OsString>);
 
+/// Détails d'un appel `spawn` : fichier journal demandé et environnement transmis.
+pub type SpawnInfo = (Option<PathBuf>, Vec<(String, OsString)>);
+
 /// Faux exécuteur pour les tests : réponses programmées, appels enregistrés.
 #[derive(Default)]
 pub struct FakeRunner {
     expectations: Mutex<Vec<Expectation>>,
     calls: Mutex<Vec<Call>>,
     stdins: Mutex<Vec<String>>,
+    spawns: Mutex<Vec<SpawnInfo>>,
 }
 
 impl FakeRunner {
@@ -203,6 +222,11 @@ impl FakeRunner {
     /// Entrées standard transmises via `run_with_stdin`, dans l'ordre.
     pub fn stdin_calls(&self) -> Vec<String> {
         self.stdins.lock().unwrap().clone()
+    }
+
+    /// Journal et environnement reçus par chaque `spawn`, dans l'ordre.
+    pub fn spawn_infos(&self) -> Vec<SpawnInfo> {
+        self.spawns.lock().unwrap().clone()
     }
 
     fn record_and_match(&self, program: &Path, args: &[&OsStr]) -> anyhow::Result<Output> {
@@ -260,8 +284,15 @@ impl CommandRunner for FakeRunner {
         &self,
         program: &Path,
         args: &[&OsStr],
-        _env: &[(&str, &OsStr)],
+        env: &[(&str, &OsStr)],
+        log: Option<&Path>,
     ) -> anyhow::Result<Child> {
+        self.spawns.lock().unwrap().push((
+            log.map(Path::to_path_buf),
+            env.iter()
+                .map(|(k, v)| (k.to_string(), v.to_os_string()))
+                .collect(),
+        ));
         self.record_and_match(program, args)?;
         Err(anyhow!(
             "FakeRunner ne peut pas créer de vrai processus (spawn)"

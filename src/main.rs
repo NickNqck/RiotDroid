@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 use riotdroid::config::{default_config_path, Config};
 use riotdroid::doctor::{run_doctor, Check};
+use riotdroid::emulator;
 use riotdroid::runner::SystemRunner;
 use riotdroid::setup::run_setup;
 
@@ -66,13 +67,46 @@ fn setup() -> i32 {
     }
 }
 
+fn start() -> i32 {
+    let result = Config::load_or_default(&default_config_path())
+        .and_then(|cfg| emulator::start(&SystemRunner, &cfg));
+    match result {
+        // Le processus de l'émulateur continue de tourner : on lâche seulement le handle.
+        Ok(Some(child)) => {
+            drop(child);
+            println!("Émulateur démarré.");
+            0
+        }
+        Ok(None) => {
+            println!("Émulateur déjà démarré.");
+            0
+        }
+        Err(e) => {
+            eprintln!("✘ {e:#}");
+            1
+        }
+    }
+}
+
+fn stop() -> i32 {
+    let result = Config::load_or_default(&default_config_path())
+        .and_then(|cfg| emulator::stop(&SystemRunner, &cfg));
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("✘ {e:#}");
+            1
+        }
+    }
+}
+
 fn main() {
     let cli = Cli::parse();
     let name = match cli.command.unwrap_or(Command::Run) {
         Command::Doctor => std::process::exit(doctor()),
         Command::Setup => std::process::exit(setup()),
-        Command::Start => "start",
-        Command::Stop => "stop",
+        Command::Start => std::process::exit(start()),
+        Command::Stop => std::process::exit(stop()),
         Command::Run => "run",
     };
     println!("La commande « {name} » n'est pas encore implémentée.");

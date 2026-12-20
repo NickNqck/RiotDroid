@@ -125,3 +125,22 @@ fn system_runner_reports_nonzero_status_unix() {
     assert_eq!(r.status, 3);
     assert_eq!(r.stderr.trim(), "err");
 }
+
+#[cfg(unix)]
+#[test]
+fn spawn_redirects_output_to_log_and_truncates() {
+    use riotdroid::runner::{CommandRunner, SystemRunner};
+    use std::ffi::OsStr;
+    use std::path::Path;
+    let tmp = tempfile::TempDir::new().unwrap();
+    let log = tmp.path().join("journal é.log");
+    std::fs::write(&log, "ancien contenu très long").unwrap();
+    let args = [OsStr::new("-c"), OsStr::new("echo sortie; echo erreur >&2")];
+    let mut child = SystemRunner
+        .spawn(Path::new("sh"), &args, &[], Some(&log))
+        .unwrap();
+    child.wait().unwrap();
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("sortie") && text.contains("erreur"), "{text}");
+    assert!(!text.contains("ancien"), "{text}");
+}

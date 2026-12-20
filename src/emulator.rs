@@ -1,0 +1,244 @@
+//! Cycle de vie de l'émulateur : démarrage sans fenêtre, attente du démarrage
+//! d'Android et arrêt.
+
+use crate::config::Config;
+use crate::runner::{CommandRunner, Output};
+use crate::sdk::SdkPaths;
+use crate::setup::{env_refs, sdk_env};
+use anyhow::{anyhow, bail, Context};
+use std::ffi::{OsStr, OsString};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::process::Child;
+use std::time::{Duration, Instant};
+
+/// Nombre de lignes du journal de l'émulateur affichées quand il s'arrête.
+const LOG_TAIL_LINES: usize = 20;
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Numéro de série adb de l'émulateur : `emulator-<port console>`.
+pub fn serial(cfg: &Config) -> String {
+    format!("emulator-{}", cfg.console_port)
+}
+
+/// Journal de l'émulateur : `sdk_dir/emulator.log`.
+pub fn log_path(cfg: &Config) -> PathBuf {
+    cfg.sdk_dir.join("emulator.log")
+}
+
+/// Arguments de l'émulateur : sans fenêtre, avec l'API gRPC.
+pub fn emulator_args(cfg: &Config) -> Vec<OsString> {
+    [
+        "-avd".to_string(),
+        cfg.avd_name.clone(),
+        "-port".to_string(),
+        cfg.console_port.to_string(),
+        "-grpc".to_string(),
+        cfg.grpc_port.to_string(),
+        "-no-window".to_string(),
+        "-no-boot-anim".to_string(),
+        "-gpu".to_string(),
+        "host".to_string(),
+        "-no-audio".to_string(),
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect()
+}
+
+/// Appareils listés par `adb devices` : (série, état).
+pub fn parse_adb_devices(stdout: &str) -> Vec<(String, String)> {
+    let mut in_list = false;
+    let mut devices = Vec::new();
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.starts_with("List of devices attached") {
+            in_list = true;
+            continue;
+        }
+        if !in_list || line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        if let (Some(serial), Some(state)) = (parts.next(), parts.next()) {
+            devices.push((serial.to_string(), state.to_string()));
+        }
+    }
+    devices
+}
+
+/// Les `n` dernières lignes de `text`, jointes par `\n` (fins de ligne `\r\n` acceptées).
+pub fn log_tail(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortState {
+    /// Les ports sont libres.
+    Free,
+    /// Notre émulateur (`avd_name`) tourne déjà : on le réutilise.
+    OurEmulator,
+    /// Un autre programme occupe un des ports.
+    Other,
+}
+
+fn adb(r: &dyn CommandRunner, cfg: &Config, args: &[&str]) -> anyhow::Result<Output> {
+    let paths = SdkPaths::new(&cfg.sdk_dir);
+    let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+    r.run(&paths.adb, &args, &[])
+}
+
+fn list_devices(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<Vec<(String, String)>> {
+    let o = adb(r, cfg, &["devices"])?;
+    if o.status != 0 {
+        bail!(
+            "`adb devices` a échoué (code {}) : {}",
+            o.status,
+            o.stderr.trim()
+        );
+    }
+    Ok(parse_adb_devices(&o.stdout))
+}
+
+pub fn port_state(
+    r: &dyn CommandRunner,
+    cfg: &Config,
+    devices: &[(String, String)],
+    tcp_in_use: bool,
+) -> PortState {
+    if !tcp_in_use {
+        return PortState::Free;
+    }
+    let serial = serial(cfg);
+    if !devices.iter().any(|(s, _)| *s == serial) {
+        return PortState::Other;
+    }
+    match adb(r, cfg, &["-s", &serial, "emu", "avd", "name"]) {
+        Ok(o)
+            if o.status == 0
+                && o.stdout.lines().next().map(str::trim) == Some(cfg.avd_name.as_str()) =>
+        {
+            PortState::OurEmulator
+        }
+        _ => PortState::Other,
+    }
+}
+
+/// Vrai si un des ports (console ou gRPC) ne peut pas être ouvert sur 127.0.0.1.
+fn ports_in_use(cfg: &Config) -> bool {
+    [cfg.console_port, cfg.grpc_port]
+        .iter()
+        .any(|p| TcpListener::bind(("127.0.0.1", *p)).is_err())
+}
+
+/// Démarre l'émulateur, ou réutilise le nôtre s'il tourne déjà (`Ok(None)`).
+pub fn start(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<Option<Child>> {
+    start_with(
+        r,
+        cfg,
+        ports_in_use(cfg),
+        &std::thread::sleep,
+        &Instant::now,
+    )
+}
+
+pub fn start_with(
+    r: &dyn CommandRunner,
+    cfg: &Config,
+    tcp_in_use: bool,
+    sleep: &dyn Fn(Duration),
+    now: &dyn Fn() -> Instant,
+) -> anyhow::Result<Option<Child>> {
+    let devices = if tcp_in_use {
+        list_devices(r, cfg).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    match port_state(r, cfg, &devices, tcp_in_use) {
+        PortState::OurEmulator => return Ok(None),
+        PortState::Other => bail!(
+            "Le port {} ou {} est déjà utilisé par un autre programme (un autre émulateur ?). \
+             Ferme-le ou change les ports dans config.toml.",
+            cfg.console_port,
+            cfg.grpc_port
+        ),
+        PortState::Free => {}
+    }
+    let paths = SdkPaths::new(&cfg.sdk_dir);
+    let args = emulator_args(cfg);
+    let arg_refs: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
+    let env_owned = sdk_env(cfg);
+    let env = env_refs(&env_owned);
+    let mut child = r.spawn(&paths.emulator, &arg_refs, &env, Some(&log_path(cfg)))?;
+    wait_boot(r, cfg, Some(&mut child), sleep, now)?;
+    Ok(Some(child))
+}
+
+fn dead_emulator_error(cfg: &Config, code: Option<i32>) -> anyhow::Error {
+    let log = std::fs::read(log_path(cfg))
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    anyhow!(
+        "L'émulateur s'est arrêté (code {}). Fin du journal :\n{}",
+        code.map_or_else(|| "inconnu".to_string(), |c| c.to_string()),
+        log_tail(&log, LOG_TAIL_LINES)
+    )
+}
+
+/// Attend la fin du démarrage d'Android (`sys.boot_completed` == `1`).
+pub fn wait_boot(
+    r: &dyn CommandRunner,
+    cfg: &Config,
+    mut child: Option<&mut Child>,
+    sleep: &dyn Fn(Duration),
+    now: &dyn Fn() -> Instant,
+) -> anyhow::Result<()> {
+    let deadline = now() + Duration::from_secs(cfg.boot_timeout_secs);
+    let serial = serial(cfg);
+    let check_child = |child: &mut Option<&mut Child>| -> anyhow::Result<()> {
+        if let Some(c) = child.as_deref_mut() {
+            if let Some(status) = c.try_wait().context("Impossible de suivre l'émulateur")? {
+                return Err(dead_emulator_error(cfg, status.code()));
+            }
+        }
+        Ok(())
+    };
+    check_child(&mut child)?;
+    adb(r, cfg, &["-s", &serial, "wait-for-device"])?;
+    loop {
+        check_child(&mut child)?;
+        let o = adb(
+            r,
+            cfg,
+            &["-s", &serial, "shell", "getprop", "sys.boot_completed"],
+        )?;
+        if o.status == 0 && o.stdout.trim() == "1" {
+            return Ok(());
+        }
+        if now() >= deadline {
+            bail!(
+                "Android n'a pas fini de démarrer en {} s. Lance `riotdroid doctor`.",
+                cfg.boot_timeout_secs
+            );
+        }
+        sleep(POLL_INTERVAL);
+    }
+}
+
+/// Arrête l'émulateur ; sans émulateur en marche, ne fait rien.
+pub fn stop(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
+    let serial = serial(cfg);
+    if !list_devices(r, cfg)?.iter().any(|(s, _)| *s == serial) {
+        return Ok(());
+    }
+    let o = adb(r, cfg, &["-s", &serial, "emu", "kill"])?;
+    if o.status != 0 {
+        bail!(
+            "Impossible d'arrêter l'émulateur (code {}) : {}",
+            o.status,
+            o.stderr.trim()
+        );
+    }
+    Ok(())
+}
