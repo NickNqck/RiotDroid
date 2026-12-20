@@ -2,4 +2,6 @@
 
 pub mod config;
 pub mod doctor;
+pub mod download;
 pub mod runner;
+pub mod sdk;
