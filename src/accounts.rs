@@ -1,0 +1,119 @@
+//! Registre des comptes Riot (`comptes.toml`) : nom du compte → utilisateur Android.
+
+use anyhow::{anyhow, bail, Context};
+use directories::BaseDirs;
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// Longueur maximale d'un nom de compte, en caractères.
+pub const MAX_NAME_CHARS: usize = 32;
+
+/// Un compte Riot et l'utilisateur Android qui garde ses données.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Account {
+    #[serde(rename = "nom")]
+    pub name: String,
+    #[serde(rename = "utilisateur")]
+    pub user: u32,
+}
+
+/// Contenu de `comptes.toml` : une table `[[compte]]` par compte.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Registry {
+    #[serde(rename = "compte", default)]
+    pub accounts: Vec<Account>,
+}
+
+/// Chemin du registre : `config_dir()\RiotDroid\comptes.toml` (`%APPDATA%` sous Windows).
+pub fn accounts_path() -> Option<PathBuf> {
+    BaseDirs::new().map(|d| d.config_dir().join("RiotDroid").join("comptes.toml"))
+}
+
+/// Vérifie un nom de compte : 1 à 32 caractères, lettres (accents compris),
+/// chiffres, espace, `-`, `_`, sans espace au début ni à la fin.
+pub fn validate_name(name: &str) -> anyhow::Result<()> {
+    let count = name.chars().count();
+    if count == 0 || count > MAX_NAME_CHARS {
+        bail!("Le nom du compte doit faire de 1 à {MAX_NAME_CHARS} caractères.");
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == ' ' || c == '-' || c == '_')
+    {
+        bail!(
+            "Nom de compte invalide : seuls les lettres (accents compris), les chiffres, \
+             l'espace, « - » et « _ » sont permis."
+        );
+    }
+    if name.starts_with(' ') || name.ends_with(' ') {
+        bail!("Le nom du compte ne peut pas commencer ni finir par une espace.");
+    }
+    Ok(())
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+impl Registry {
+    /// Charge le registre : fichier absent → registre vide ; fichier illisible
+    /// → erreur qui le nomme (le fichier n'est jamais touché).
+    pub fn load(path: &Path) -> anyhow::Result<Registry> {
+        let unreadable = |e: &dyn std::fmt::Display| {
+            anyhow!(
+                "comptes.toml illisible ({}) : {e}. Corrige ou supprime ce fichier.",
+                path.display()
+            )
+        };
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Registry::default()),
+            Err(e) => return Err(unreadable(&e)),
+        };
+        toml::from_str(&text).map_err(|e| unreadable(&e))
+    }
+
+    /// Écrit le registre : fichier temporaire dans le même dossier, puis
+    /// renommage par-dessus l'ancien (jamais de fichier à moitié écrit).
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        let dir = match path.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d,
+            _ => Path::new("."),
+        };
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("Impossible de créer le dossier {}", dir.display()))?;
+        let text = toml::to_string(self).context("Impossible d'écrire le registre des comptes")?;
+        let write_err = || format!("Impossible d'enregistrer {}", path.display());
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).with_context(write_err)?;
+        tmp.write_all(text.as_bytes()).with_context(write_err)?;
+        tmp.as_file().sync_all().with_context(write_err)?;
+        tmp.persist(path)
+            .map_err(|e| e.error)
+            .with_context(write_err)?;
+        Ok(())
+    }
+
+    /// Compte de ce nom, sans tenir compte de la casse.
+    pub fn find(&self, name: &str) -> Option<&Account> {
+        self.accounts.iter().find(|a| same_name(&a.name, name))
+    }
+
+    /// Ajoute un compte ; refuse un nom déjà pris (casse ignorée).
+    pub fn add(&mut self, account: Account) -> anyhow::Result<()> {
+        if self.find(&account.name).is_some() {
+            bail!("Le compte « {} » existe déjà.", account.name);
+        }
+        self.accounts.push(account);
+        Ok(())
+    }
+
+    /// Retire le compte de ce nom (casse ignorée) et le rend.
+    pub fn remove(&mut self, name: &str) -> Option<Account> {
+        let i = self
+            .accounts
+            .iter()
+            .position(|a| same_name(&a.name, name))?;
+        Some(self.accounts.remove(i))
+    }
+}
