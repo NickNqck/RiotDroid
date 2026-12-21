@@ -152,21 +152,31 @@ pub fn create(r: &dyn CommandRunner, cfg: &Config, name: &str) -> anyhow::Result
         bail!("Création du compte impossible : {}", both(&o));
     };
     let user = id.to_string();
-    shell_ok(
-        r,
-        cfg,
-        &[
-            "settings",
-            "put",
-            "--user",
-            &user,
-            "secure",
-            "user_setup_complete",
-            "1",
-        ],
-    )?;
-    if app::is_installed(r, cfg)? {
-        install_existing(r, cfg, &user)?;
+    let finish = || -> anyhow::Result<()> {
+        shell_ok(
+            r,
+            cfg,
+            &[
+                "settings",
+                "put",
+                "--user",
+                &user,
+                "secure",
+                "user_setup_complete",
+                "1",
+            ],
+        )?;
+        if app::is_installed(r, cfg)? {
+            install_existing(r, cfg, &user)?;
+        }
+        Ok(())
+    };
+    if let Err(e) = finish() {
+        // Pas d'utilisateur Android à moitié prêt : on le retire.
+        if let Err(e2) = remove(r, cfg, id) {
+            eprintln!("⚠ L'utilisateur Android {id} n'a pas pu être supprimé : {e2:#}");
+        }
+        bail!("Création du compte impossible : {e:#}");
     }
     Ok(id)
 }
@@ -223,10 +233,20 @@ pub fn switch_to(
             timeout.as_secs()
         );
     }
-    for other in list(r, cfg)? {
+    // Arrêter les autres comptes économise la mémoire, sans être indispensable.
+    let users = match list(r, cfg) {
+        Ok(users) => users,
+        Err(e) => {
+            eprintln!("⚠ Liste des comptes Android impossible : {e:#}");
+            return Ok(());
+        }
+    };
+    for other in users {
         if other.id >= FIRST_ACCOUNT_ID && other.id != id && other.running {
             let other_id = other.id.to_string();
-            shell_ok(r, cfg, &["am", "stop-user", &other_id])?;
+            if let Err(e) = shell_ok(r, cfg, &["am", "stop-user", &other_id]) {
+                eprintln!("⚠ Arrêt du compte Android {other_id} impossible : {e:#}");
+            }
         }
     }
     Ok(())

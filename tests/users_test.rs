@@ -416,3 +416,46 @@ fn ensure_app_copies_from_owner_or_reports_missing() {
         .iter()
         .any(|l| l.contains("install-existing")));
 }
+
+#[test]
+fn failed_setup_removes_the_new_user() {
+    let r = FakeRunner::new();
+    r.expect(
+        "adb.exe",
+        &["pm", "create-user"],
+        out(0, "Success: created user id 11\n"),
+    );
+    r.expect("adb.exe", &["settings", "put"], out(1, "boom\n"));
+    r.expect(
+        "adb.exe",
+        &["remove-user", "11"],
+        out(0, "Success: removed user\n"),
+    );
+    let e = create(&r, &cfg(), "Mon Smurf").unwrap_err().to_string();
+    assert!(e.starts_with("Création du compte impossible"), "{e}");
+    assert!(e.contains("boom"), "{e}");
+    assert!(shell_lines(&r).iter().any(|l| l == "pm remove-user 11"));
+}
+
+#[test]
+fn failed_stop_does_not_block_switch() {
+    let r = SeqRunner::new(&["10"]);
+    r.inner
+        .expect("adb.exe", &["switch-user", "10"], out(0, ""));
+    r.inner.expect("adb.exe", &["getprop"], out(0, "true\n"));
+    r.inner.expect(
+        "adb.exe",
+        &["pm", "list", "users"],
+        out(
+            0,
+            "Users:\n\tUserInfo{0:Owner:c13} running\n\tUserInfo{10:A:410} running\n\tUserInfo{11:B:410} running\n\tUserInfo{12:C:410} running\n",
+        ),
+    );
+    r.inner
+        .expect("adb.exe", &["stop-user", "11"], out(1, "Error: busy\n"));
+    r.inner.expect("adb.exe", &["stop-user"], out(0, ""));
+    switch_to(&r, &cfg(), 10, Duration::from_secs(0)).unwrap();
+    let lines = shell_lines(&r.inner);
+    let stops: Vec<&String> = lines.iter().filter(|l| l.contains("stop-user")).collect();
+    assert_eq!(stops, ["am stop-user 11", "am stop-user 12"]);
+}
