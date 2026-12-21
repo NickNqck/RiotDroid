@@ -162,6 +162,7 @@ fn run() -> i32 {
 /// Installe Riot Mobile depuis `file`, en démarrant l'émulateur si besoin.
 fn install(file: &Path) -> i32 {
     let result = Config::load_or_default(&default_config_path()).and_then(|cfg| {
+        apk::ensure_ready(&cfg)?;
         emulator::with_running(&SystemRunner, &cfg, || {
             apk::install(&SystemRunner, &cfg, file)
         })

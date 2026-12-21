@@ -4,9 +4,11 @@
 use crate::app;
 use crate::config::Config;
 use crate::emulator::serial;
+use crate::flow;
 use crate::runner::CommandRunner;
 use crate::sdk::SdkPaths;
 use anyhow::{anyhow, bail, Context};
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -29,6 +31,8 @@ pub fn apk_parts(file: &Path, dest: &Path) -> anyhow::Result<Vec<PathBuf>> {
         return Ok(vec![file.to_path_buf()]);
     }
     let mut parts = Vec::new();
+    // Noms déjà extraits, en minuscules (Windows ne distingue pas la casse).
+    let mut seen = HashSet::new();
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|_| anyhow!("{NO_APK}"))?;
         if entry.is_dir() {
@@ -42,8 +46,20 @@ pub fn apk_parts(file: &Path, dest: &Path) -> anyhow::Result<Vec<PathBuf>> {
         if !has_ext(&name, ".apk") {
             continue;
         }
-        // Seul le nom de fichier est gardé : aucun chemin de l'archive ne sort de `dest`.
-        let base = name.rsplit(['/', '\\']).next().unwrap_or(&name);
+        // Seul le nom de fichier d'un chemin sûr est gardé : aucune entrée
+        // (`../`, lecteur `C:`, racine) ne sort de `dest`.
+        let Some(base) = entry
+            .enclosed_name()
+            .and_then(|p| p.file_name().map(|f| f.to_os_string()))
+        else {
+            continue;
+        };
+        if !seen.insert(base.to_string_lossy().to_lowercase()) {
+            bail!(
+                "Ce paquet contient deux fichiers {} : impossible de savoir lequel installer.",
+                base.to_string_lossy()
+            );
+        }
         let out = dest.join(base);
         let mut target =
             File::create(&out).with_context(|| format!("Impossible de créer {}", out.display()))?;
@@ -54,6 +70,15 @@ pub fn apk_parts(file: &Path, dest: &Path) -> anyhow::Result<Vec<PathBuf>> {
         bail!("{NO_APK}");
     }
     Ok(parts)
+}
+
+/// Refuse l'installation tant que le SDK ou l'appareil virtuel n'est pas prêt
+/// (`riotdroid setup` d'abord).
+pub fn ensure_ready(cfg: &Config) -> anyhow::Result<()> {
+    if flow::needs_setup(cfg) {
+        bail!("RiotDroid n'est pas encore prêt : lance d'abord `riotdroid setup`, puis `riotdroid install <fichier>`.");
+    }
+    Ok(())
 }
 
 /// Arguments adb d'installation pour tous les utilisateurs Android, chaque
@@ -75,8 +100,13 @@ pub fn install(r: &dyn CommandRunner, cfg: &Config, file: &Path) -> anyhow::Resu
     let args = install_args(&serial(cfg), &parts);
     let arg_refs: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
     let o = r.run(&SdkPaths::new(&cfg.sdk_dir).adb, &arg_refs, &[])?;
-    if o.status != 0 {
-        bail!("L'installation a échoué : {}", o.stderr.trim());
+    // Certaines versions d'adb rendent 0 en écrivant `Failure […]` sur stdout.
+    if o.status != 0 || o.stdout.trim_start().starts_with("Failure") {
+        let reason = match o.stderr.trim() {
+            "" => o.stdout.trim(),
+            e => e,
+        };
+        bail!("L'installation a échoué : {reason}");
     }
     if !app::is_installed(r, cfg)? {
         bail!(

@@ -180,3 +180,89 @@ fn install_failure_shows_adb_stderr() {
         "L'installation a échoué : Failure [INSTALL_FAILED_NO_MATCHING_ABIS]"
     );
 }
+
+#[test]
+fn bundle_entries_never_escape_dest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bundle = tmp.path().join("piege.xapk");
+    write_zip(
+        &bundle,
+        &[
+            ("base.apk", b"base"),
+            ("C:evil.apk", b"evil"),
+            ("../x.apk", b"x"),
+        ],
+    );
+    let dest = tmp.path().join("dest");
+    std::fs::create_dir(&dest).unwrap();
+    let parts = apk_parts(&bundle, &dest).unwrap();
+    assert!(parts.contains(&dest.join("base.apk")));
+    for p in &parts {
+        assert_eq!(p.parent().unwrap(), dest, "{}", p.display());
+    }
+    // Rien d'autre que l'archive et `dest` à côté de `dest`.
+    let mut around: Vec<String> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    around.sort();
+    assert_eq!(around, ["dest", "piege.xapk"]);
+    assert!(!tmp.path().join("x.apk").exists());
+    assert!(!dest.join("x.apk").exists(), "../x.apk doit être ignorée");
+}
+
+#[test]
+fn install_is_refused_without_setup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let c = Config {
+        sdk_dir: tmp.path().to_path_buf(),
+        ..Config::default()
+    };
+    let err = ensure_ready(&c).unwrap_err();
+    assert_eq!(
+        format!("{err:#}"),
+        "RiotDroid n'est pas encore prêt : lance d'abord `riotdroid setup`, puis `riotdroid install <fichier>`."
+    );
+}
+
+#[test]
+fn install_failure_on_stdout_is_reported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let apk = single_apk(tmp.path());
+    // Code non nul, message seulement sur stdout.
+    let r = FakeRunner::new();
+    r.expect(
+        "adb.exe",
+        &["install-multiple"],
+        out(1, "Failure [X]\n", ""),
+    );
+    let err = install(&r, &cfg(), &apk).unwrap_err();
+    assert_eq!(format!("{err:#}"), "L'installation a échoué : Failure [X]");
+    // Code 0 mais stdout commence par `Failure` : échec aussi.
+    let r = FakeRunner::new();
+    r.expect(
+        "adb.exe",
+        &["install-multiple"],
+        out(0, "Failure [INSTALL_FAILED_VERSION_DOWNGRADE]\n", ""),
+    );
+    let err = install(&r, &cfg(), &apk).unwrap_err();
+    assert_eq!(
+        format!("{err:#}"),
+        "L'installation a échoué : Failure [INSTALL_FAILED_VERSION_DOWNGRADE]"
+    );
+}
+
+#[test]
+fn duplicate_apk_names_are_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bundle = tmp.path().join("double.xapk");
+    write_zip(&bundle, &[("a/base.apk", b"un"), ("b/BASE.apk", b"deux")]);
+    let dest = tmp.path().join("dest");
+    std::fs::create_dir(&dest).unwrap();
+    let err = apk_parts(&bundle, &dest).unwrap_err();
+    assert_eq!(
+        format!("{err:#}"),
+        "Ce paquet contient deux fichiers BASE.apk : impossible de savoir lequel installer."
+    );
+    assert_eq!(std::fs::read(dest.join("base.apk")).unwrap(), b"un");
+}
