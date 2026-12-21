@@ -15,7 +15,7 @@ fn exe_path_is_passed_by_environment_only() {
     let exe = Path::new("C:\\Users\\Jean Élise\\OneDrive\\Bureau dev\\riotdroid.exe");
     let r = FakeRunner::new();
     r.expect("powershell", &[], out(0, "C:\\x\\RiotDroid.lnk\r\n", ""));
-    create_shortcut(&r, exe).unwrap();
+    create_shortcut(&r, exe, None).unwrap();
     let calls = r.calls();
     assert_eq!(calls.len(), 1);
     let args: Vec<String> = calls[0]
@@ -60,7 +60,7 @@ fn returns_lnk_path_from_stdout() {
         &[],
         out(0, "C:\\Users\\x\\Desktop\\RiotDroid.lnk\r\n", ""),
     );
-    let p = create_shortcut(&r, Path::new("C:\\a\\riotdroid.exe")).unwrap();
+    let p = create_shortcut(&r, Path::new("C:\\a\\riotdroid.exe"), None).unwrap();
     assert_eq!(p, PathBuf::from("C:\\Users\\x\\Desktop\\RiotDroid.lnk"));
 }
 
@@ -68,7 +68,7 @@ fn returns_lnk_path_from_stdout() {
 fn powershell_failure_is_french_error() {
     let r = FakeRunner::new();
     r.expect("powershell", &[], out(1, "", "Accès refusé"));
-    let err = create_shortcut(&r, Path::new("C:\\a\\riotdroid.exe")).unwrap_err();
+    let err = create_shortcut(&r, Path::new("C:\\a\\riotdroid.exe"), None).unwrap_err();
     let text = format!("{err:#}");
     assert!(text.contains("raccourci"), "{text}");
     assert!(text.contains("Accès refusé"), "{text}");
@@ -78,6 +78,89 @@ fn powershell_failure_is_french_error() {
 fn empty_stdout_is_french_error() {
     let r = FakeRunner::new();
     r.expect("powershell", &[], out(0, "  \r\n", ""));
-    let err = create_shortcut(&r, Path::new("C:\\a\\riotdroid.exe")).unwrap_err();
+    let err = create_shortcut(&r, Path::new("C:\\a\\riotdroid.exe"), None).unwrap_err();
     assert!(format!("{err:#}").contains("raccourci"));
+}
+
+fn arg_texts(r: &FakeRunner) -> Vec<String> {
+    r.calls()[0]
+        .1
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn account_shortcut_name_and_env() {
+    assert_eq!(
+        shortcut_name(Some("Mon Smurf")),
+        "RiotDroid - Mon Smurf.lnk"
+    );
+    assert_eq!(shortcut_name(Some("Élise")), "RiotDroid - Élise.lnk");
+    let r = FakeRunner::new();
+    r.expect(
+        "powershell",
+        &[],
+        out(0, "C:\\x\\RiotDroid - Mon Smurf.lnk\r\n", ""),
+    );
+    let p = create_shortcut(&r, Path::new("C:\\a\\riotdroid.exe"), Some("Mon Smurf")).unwrap();
+    assert_eq!(p, PathBuf::from("C:\\x\\RiotDroid - Mon Smurf.lnk"));
+    let args = arg_texts(&r);
+    for a in &args {
+        assert!(
+            !a.contains("Mon Smurf"),
+            "le nom ne doit pas être dans argv : {a}"
+        );
+    }
+    let script = args.iter().find(|a| a.contains("CreateShortcut")).unwrap();
+    assert!(script.contains("--compte"), "{script}");
+    assert!(script.contains("$env:RIOTDROID_ACCOUNT"), "{script}");
+    assert!(script.contains("'RiotDroid - '"), "{script}");
+    let envs = r.run_envs();
+    let found = envs[0]
+        .iter()
+        .find(|(k, _)| k == ACCOUNT_ENV)
+        .expect("RIOTDROID_ACCOUNT");
+    assert_eq!(found.1, std::ffi::OsStr::new("Mon Smurf"));
+    assert!(envs[0].iter().any(|(k, _)| k == "RIOTDROID_EXE"));
+}
+
+#[test]
+fn menu_shortcut_has_no_account() {
+    assert_eq!(shortcut_name(None), "RiotDroid.lnk");
+    let r = FakeRunner::new();
+    r.expect("powershell", &[], out(0, "C:\\x\\RiotDroid.lnk\r\n", ""));
+    create_shortcut(&r, Path::new("C:\\a\\riotdroid.exe"), None).unwrap();
+    let envs = r.run_envs();
+    assert!(!envs[0].iter().any(|(k, _)| k == ACCOUNT_ENV));
+    let args = arg_texts(&r);
+    assert!(args.contains(&SHORTCUT_SCRIPT.to_string()));
+    assert!(!SHORTCUT_SCRIPT.contains("RIOTDROID_ACCOUNT"));
+    assert!(!SHORTCUT_SCRIPT.contains("--compte"));
+}
+
+#[test]
+fn remove_shortcut_uses_literal_path_and_env() {
+    let r = FakeRunner::new();
+    r.expect("powershell", &[], out(0, "", ""));
+    remove_shortcut(&r, "Mon Smurf").unwrap();
+    let args = arg_texts(&r);
+    for a in &args {
+        assert!(!a.contains("Mon Smurf"), "{a}");
+    }
+    let script = args.iter().find(|a| a.contains("Remove-Item")).unwrap();
+    assert!(script.contains("-LiteralPath"), "{script}");
+    assert!(script.contains("GetFolderPath('Desktop')"), "{script}");
+    let envs = r.run_envs();
+    let found = envs[0].iter().find(|(k, _)| k == ACCOUNT_ENV).unwrap();
+    assert_eq!(found.1, std::ffi::OsStr::new("Mon Smurf"));
+}
+
+#[test]
+fn remove_shortcut_failure_is_french_error() {
+    let r = FakeRunner::new();
+    r.expect("powershell", &[], out(1, "", "Accès refusé"));
+    let e = format!("{:#}", remove_shortcut(&r, "Main").unwrap_err());
+    assert!(e.contains("raccourci"), "{e}");
+    assert!(e.contains("Accès refusé"), "{e}");
 }

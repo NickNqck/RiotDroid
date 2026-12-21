@@ -1,4 +1,6 @@
 use clap::{Parser, Subcommand};
+use riotdroid::account_ops;
+use riotdroid::accounts::{accounts_path, Registry};
 use riotdroid::apk;
 use riotdroid::camera;
 use riotdroid::config::{default_config_path, Config};
@@ -7,8 +9,9 @@ use riotdroid::emulator;
 use riotdroid::run_all;
 use riotdroid::runner::SystemRunner;
 use riotdroid::setup::run_setup;
-use riotdroid::shortcut::create_shortcut;
+use riotdroid::shortcut::{create_shortcut, remove_shortcut};
 use riotdroid::window::run_window;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
@@ -28,8 +31,19 @@ enum Command {
     Doctor,
     /// Installe le SDK Android et crée l'appareil virtuel
     Setup,
-    /// Crée le raccourci RiotDroid sur le bureau
-    Shortcut,
+    /// Crée le raccourci RiotDroid (ou celui d'un compte) sur le bureau
+    Shortcut {
+        /// Compte du raccourci (sans ce choix : raccourci du menu)
+        #[arg(long = "compte")]
+        compte: Option<String>,
+    },
+    /// Liste les comptes Riot
+    Comptes,
+    /// Ajoute ou supprime un compte Riot
+    Compte {
+        #[command(subcommand)]
+        action: CompteAction,
+    },
     /// Démarre l'émulateur
     Start,
     /// Arrête l'émulateur
@@ -41,6 +55,35 @@ enum Command {
         /// Fichier téléchargé (.apk, .xapk ou .apkm)
         fichier: PathBuf,
     },
+}
+
+#[derive(Subcommand)]
+enum CompteAction {
+    /// Ajoute un compte (et son raccourci sur le bureau)
+    Ajouter {
+        /// Nom du compte
+        nom: String,
+    },
+    /// Supprime un compte et toutes ses données
+    Supprimer {
+        /// Nom du compte
+        nom: String,
+    },
+}
+
+/// Code de sortie : 0 si tout va bien, sinon l'erreur affichée et 1.
+fn exit_code(result: anyhow::Result<()>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("✘ {e:#}");
+            1
+        }
+    }
+}
+
+fn registry_path() -> anyhow::Result<PathBuf> {
+    accounts_path().ok_or_else(|| anyhow::anyhow!("Dossier de configuration introuvable."))
 }
 
 fn doctor() -> i32 {
@@ -81,20 +124,86 @@ fn setup() -> i32 {
     }
 }
 
-fn shortcut() -> i32 {
-    let result = std::env::current_exe()
-        .map_err(anyhow::Error::from)
-        .and_then(|exe| create_shortcut(&SystemRunner, &exe));
-    match result {
-        Ok(lnk) => {
-            println!("Raccourci créé : {}", lnk.display());
-            0
+fn shortcut(account: Option<&str>) -> i32 {
+    exit_code((|| {
+        // Nom exact du registre ; un compte inconnu est une erreur.
+        let exact = match account {
+            None => None,
+            Some(name) => match Registry::load(&registry_path()?)?.find(name) {
+                Some(a) => Some(a.name.clone()),
+                None => anyhow::bail!("Compte « {name} » inconnu."),
+            },
+        };
+        let exe = std::env::current_exe()?;
+        let lnk = create_shortcut(&SystemRunner, &exe, exact.as_deref())?;
+        println!("Raccourci créé : {}", lnk.display());
+        Ok(())
+    })())
+}
+
+/// Affiche les comptes du registre.
+fn list_accounts() -> i32 {
+    exit_code((|| {
+        let reg = Registry::load(&registry_path()?)?;
+        if reg.accounts.is_empty() {
+            println!("Aucun compte.");
         }
-        Err(e) => {
-            eprintln!("✘ {e:#}");
-            1
+        for a in &reg.accounts {
+            println!("{}", a.name);
         }
+        Ok(())
+    })())
+}
+
+/// Ajoute un compte, en démarrant l'émulateur si besoin (après les vérifications).
+fn add_account(name: &str) -> i32 {
+    exit_code((|| {
+        let cfg = Config::load_or_default(&default_config_path())?;
+        let path = registry_path()?;
+        account_ops::check_new_name(&path, name)?;
+        apk::ensure_ready(&cfg)?;
+        let shortcut = |n: &str| create_shortcut(&SystemRunner, &std::env::current_exe()?, Some(n));
+        let account = emulator::with_running(&SystemRunner, &cfg, || {
+            account_ops::add(&SystemRunner, &cfg, &path, name, &shortcut)
+        })?;
+        println!("Compte « {} » ajouté.", account.name);
+        Ok(())
+    })())
+}
+
+/// Lit une ligne de la console après la question ; vrai si c'est le nom exact.
+fn ask_exact_name(prompt: &str, exact: &str) -> bool {
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line).is_err() {
+        return false;
     }
+    account_ops::typed_confirms(&line, exact)
+}
+
+/// Supprime un compte : confirmation d'abord, émulateur démarré ensuite.
+fn remove_account(name: &str) -> i32 {
+    exit_code((|| {
+        let cfg = Config::load_or_default(&default_config_path())?;
+        let path = registry_path()?;
+        apk::ensure_ready(&cfg)?;
+        // Le nom à taper est le nom exact du registre, cité dans la question.
+        let exact = Registry::load(&path)?
+            .find(name)
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
+        let confirm = |prompt: &str| ask_exact_name(prompt, &exact);
+        let Some(account) = account_ops::confirm_removal(&path, name, &confirm)? else {
+            return Ok(());
+        };
+        let unshortcut = |n: &str| remove_shortcut(&SystemRunner, n);
+        emulator::with_running(&SystemRunner, &cfg, || {
+            account_ops::remove_confirmed(&SystemRunner, &cfg, &path, &account, &unshortcut)
+        })?;
+        println!("Compte « {} » supprimé.", account.name);
+        Ok(())
+    })())
 }
 
 fn start() -> i32 {
@@ -192,7 +301,14 @@ fn main() {
     let code = match cli.command.unwrap_or(Command::Run) {
         Command::Doctor => doctor(),
         Command::Setup => setup(),
-        Command::Shortcut => shortcut(),
+        Command::Shortcut { compte } => shortcut(compte.as_deref()),
+        Command::Comptes => list_accounts(),
+        Command::Compte {
+            action: CompteAction::Ajouter { nom },
+        } => add_account(&nom),
+        Command::Compte {
+            action: CompteAction::Supprimer { nom },
+        } => remove_account(&nom),
         Command::Start => start(),
         Command::Stop => stop(),
         Command::Run => run(),

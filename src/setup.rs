@@ -124,7 +124,7 @@ pub fn run_setup(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
         &|| run_doctor(r, cfg),
         &fetch_tools_real,
         java_home.as_deref(),
-        &|r| create_shortcut(r, &std::env::current_exe()?),
+        &|r| create_shortcut(r, &std::env::current_exe()?, None),
         &ask_console,
     )
 }
