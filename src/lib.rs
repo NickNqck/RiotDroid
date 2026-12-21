@@ -17,5 +17,6 @@ pub mod runner;
 pub mod sdk;
 pub mod setup;
 pub mod shortcut;
+pub mod users;
 pub mod window;
 pub use flow::run_all;
