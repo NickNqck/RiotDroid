@@ -1,8 +1,8 @@
 //! Enchaînement complet de la commande par défaut : installation si besoin,
 //! démarrage, lancement de Riot Mobile, fenêtre, puis arrêt propre.
 
-use crate::app::{self, Launched, PLAY_STORE_MESSAGE};
-use crate::avd::avd_complete;
+use crate::app;
+use crate::avd::{avd_complete, uses_play_store};
 use crate::camera::{self, ActiveCamera};
 use crate::config::Config;
 use crate::emulator;
@@ -26,10 +26,14 @@ pub fn reuse_warning(camera_active: bool, started: bool) -> Option<&'static str>
     (camera_active && !started).then_some(REUSE_WARNING)
 }
 
-/// Vrai si `sdkmanager`, `emulator` ou l'appareil virtuel (complet) est absent.
+/// Vrai si `sdkmanager`, `emulator` ou l'appareil virtuel (complet) est absent,
+/// ou si l'appareil a été fait avec l'image Play Store.
 pub fn needs_setup(cfg: &Config) -> bool {
     let paths = SdkPaths::new(&cfg.sdk_dir);
-    !paths.sdkmanager.is_file() || !paths.emulator.is_file() || !avd_complete(cfg)
+    !paths.sdkmanager.is_file()
+        || !paths.emulator.is_file()
+        || !avd_complete(cfg)
+        || uses_play_store(cfg)
 }
 
 /// Installation si besoin, caméra, démarrage, lancement de l'appli, fenêtre ;
@@ -87,12 +91,7 @@ pub fn run_all_with(
     let _guard = child.map(|child| EmulatorGuard { r, cfg, child });
     // L'erreur de la fenêtre ou du lancement l'emporte sur celle de l'arrêt
     // (affichée seulement).
-    app::launch(r, cfg).and_then(|launched| {
-        if launched == Launched::PlayStore {
-            println!("{PLAY_STORE_MESSAGE}");
-        }
-        window(cfg)
-    })
+    app::launch(r, cfg).and_then(|()| window(cfg))
 }
 
 /// Arrête l'émulateur que RiotDroid a démarré quand il est détruit.

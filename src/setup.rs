@@ -1,9 +1,12 @@
 //! `riotdroid setup` : outils du SDK, licences, paquets et appareil virtuel.
 
-use crate::avd::{avd_complete, avd_dir, avd_home, patch_config_ini, AVD_OVERRIDES};
+use crate::avd::{
+    avd_complete, avd_dir, avd_home, patch_config_ini, uses_play_store, AVD_OVERRIDES,
+};
 use crate::config::Config;
 use crate::doctor::{accel_usable, find_java_home, run_doctor, Check, FIX_HYPERVISOR};
 use crate::download::download_verified;
+use crate::emulator::stop_if_installed;
 use crate::runner::{CommandRunner, Output};
 use crate::sdk::{extract_cmdline_tools, SdkPaths, CMDLINE_TOOLS_SHA256, CMDLINE_TOOLS_URL};
 use crate::shortcut::create_shortcut;
@@ -12,7 +15,14 @@ use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub const SYSTEM_IMAGE: &str = "system-images;android-34;google_apis_playstore;x86_64";
+pub const SYSTEM_IMAGE: &str = "system-images;android-34;google_apis;x86_64";
+/// Image avec Play Store des versions précédentes, supprimée à la migration.
+pub const OLD_SYSTEM_IMAGE: &str = "system-images;android-34;google_apis_playstore;x86_64";
+
+/// Question posée avant de recréer un appareil fait avec l'image Play Store.
+pub const MIGRATION: &str = "L'appareil virtuel utilise l'image avec Play Store, qui demande un compte Google. Il va être recréé sans Play Store : les données de l'émulateur seront effacées et l'ancienne image (~1,5 Go) supprimée. Continuer ? (o/N)";
+/// Erreur quand la migration est refusée.
+pub const REFUSED: &str = "Appareil virtuel gardé tel quel. RiotDroid ne peut pas l'utiliser sans compte Google : relance `riotdroid setup` pour le remplacer.";
 const BASE_PACKAGES: [&str; 2] = ["platform-tools", "emulator"];
 
 /// Variables d'environnement des outils du SDK (l'appareil reste dans le dossier RiotDroid).
@@ -115,12 +125,25 @@ pub fn run_setup(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
         &fetch_tools_real,
         java_home.as_deref(),
         &|r| create_shortcut(r, &std::env::current_exe()?),
+        &ask_console,
     )
+}
+
+/// Pose la question dans la console : `o` ou `O` = oui, tout le reste = non.
+fn ask_console(question: &str) -> bool {
+    print!("{question} ");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line).is_err() {
+        return false;
+    }
+    matches!(line.trim(), "o" | "O")
 }
 
 /// `java_home` : JDK validé par le diagnostic, transmis comme `JAVA_HOME` à
 /// sdkmanager et avdmanager. `shortcut` crée le raccourci du bureau (son échec
-/// n'arrête pas l'installation).
+/// n'arrête pas l'installation). `confirm` pose une question oui/non (migration
+/// d'un appareil fait avec l'image Play Store).
 pub fn run_setup_with(
     r: &dyn CommandRunner,
     cfg: &Config,
@@ -128,7 +151,18 @@ pub fn run_setup_with(
     fetch_tools: &dyn Fn(&Config) -> anyhow::Result<()>,
     java_home: Option<&Path>,
     shortcut: &dyn Fn(&dyn CommandRunner) -> anyhow::Result<PathBuf>,
+    confirm: &dyn Fn(&str) -> bool,
 ) -> anyhow::Result<()> {
+    // Appareil fait avec l'image Play Store : recréé seulement avec l'accord de
+    // l'utilisateur ; un refus ne touche à rien.
+    let migrate = uses_play_store(cfg);
+    if migrate {
+        if !confirm(MIGRATION) {
+            bail!("{REFUSED}");
+        }
+        stop_if_installed(r, cfg)?;
+    }
+
     let failures: Vec<String> = doctor()
         .into_iter()
         .filter_map(|c| match c {
@@ -206,8 +240,8 @@ pub fn run_setup_with(
     }
 
     let dir = avd_dir(cfg);
-    // Appareil absent ou incomplet (création interrompue) : recréé par-dessus.
-    if !avd_complete(cfg) {
+    // Appareil absent, incomplet (création interrompue) ou à migrer : recréé par-dessus.
+    if migrate || !avd_complete(cfg) {
         println!("Création de l'appareil virtuel « {} »…", cfg.avd_name);
         std::fs::create_dir_all(avd_home(cfg))
             .with_context(|| format!("Impossible de créer {}", avd_home(cfg).display()))?;
@@ -228,12 +262,36 @@ pub fn run_setup_with(
         }
     }
     patch_config(&dir.join("config.ini"))?;
+    if migrate {
+        uninstall_old_image(r, &paths.sdkmanager, &sdk_root, &env);
+    }
     match shortcut(r) {
         Ok(lnk) => println!("Raccourci créé : {}", lnk.display()),
         Err(e) => eprintln!("Raccourci non créé : {e:#}"),
     }
     println!("Installation terminée.");
     Ok(())
+}
+
+/// Désinstalle l'image avec Play Store ; un échec n'est qu'un avertissement.
+fn uninstall_old_image(
+    r: &dyn CommandRunner,
+    sdkmanager: &Path,
+    sdk_root: &OsStr,
+    env: &[(&'static str, &OsStr)],
+) {
+    println!("Suppression de l'ancienne image avec Play Store…");
+    let args = [
+        sdk_root,
+        OsStr::new("--uninstall"),
+        OsStr::new(OLD_SYSTEM_IMAGE),
+    ];
+    let warning = match r.run(sdkmanager, &args, env) {
+        Ok(o) if o.status == 0 => return,
+        Ok(o) => failure("La suppression a échoué", &o),
+        Err(e) => e,
+    };
+    eprintln!("⚠ Ancienne image avec Play Store non supprimée : {warning:#}");
 }
 
 fn patch_config(ini: &Path) -> anyhow::Result<()> {

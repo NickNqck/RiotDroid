@@ -54,11 +54,16 @@ fn ok_shortcut(_: &dyn CommandRunner) -> anyhow::Result<std::path::PathBuf> {
     Ok(std::path::PathBuf::from("C:\\Bureau\\RiotDroid.lnk"))
 }
 
+/// Réponse à la question de migration : oui (jamais posée sans appareil virtuel).
+fn yes(_: &str) -> bool {
+    true
+}
+
 fn no_fetch(_: &Config) -> anyhow::Result<()> {
     panic!("fetch_tools ne doit pas être appelé");
 }
 
-const LIST_ALL: &str = "Installed packages:\n  Path | Version | Description | Location\n  ------- | ------- | ------- | -------\n  emulator | 34.2.16 | Android Emulator | emulator\n  platform-tools | 35.0.2 | Platform-Tools | platform-tools\n  system-images;android-34;google_apis_playstore;x86_64 | 12 | Google Play Intel x86_64 Atom System Image | system-images/android-34/google_apis_playstore/x86_64\n";
+const LIST_ALL: &str = "Installed packages:\n  Path | Version | Description | Location\n  ------- | ------- | ------- | -------\n  emulator | 34.2.16 | Android Emulator | emulator\n  platform-tools | 35.0.2 | Platform-Tools | platform-tools\n  system-images;android-34;google_apis;x86_64 | 12 | Google APIs Intel x86_64 Atom System Image | system-images/android-34/google_apis/x86_64\n";
 
 fn strs(args: &[OsString]) -> Vec<String> {
     args.iter()
@@ -91,7 +96,7 @@ fn avd_overrides_match_constraints() {
             ("hw.keyboard", "yes"),
             ("hw.gpu.enabled", "yes"),
             ("hw.gpu.mode", "host"),
-            ("PlayStore.enabled", "yes"),
+            ("PlayStore.enabled", "no"),
         ]
     );
 }
@@ -161,7 +166,7 @@ fn doctor_failure_stops_setup() {
             },
         ]
     };
-    let err = run_setup_with(&r, &cfg, &doctor, &no_fetch, None, &ok_shortcut).unwrap_err();
+    let err = run_setup_with(&r, &cfg, &doctor, &no_fetch, None, &ok_shortcut, &yes).unwrap_err();
     let msg = format!("{err:#}");
     assert!(msg.contains("Java manquant") && msg.contains("Disque plein"));
     assert!(r.calls().is_empty());
@@ -190,7 +195,7 @@ fn warning_does_not_stop_setup() {
             },
         ]
     };
-    run_setup_with(&r, &cfg, &doctor, &no_fetch, None, &ok_shortcut).unwrap();
+    run_setup_with(&r, &cfg, &doctor, &no_fetch, None, &ok_shortcut, &yes).unwrap();
 }
 
 #[test]
@@ -212,7 +217,7 @@ fn absent_tools_trigger_fetch() {
         install_fake_tools(c);
         Ok(())
     };
-    run_setup_with(&r, &cfg, &healthy, &fetch, None, &ok_shortcut).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &fetch, None, &ok_shortcut, &yes).unwrap();
     assert_eq!(fetched.get(), 1);
 }
 
@@ -230,7 +235,7 @@ fn present_tools_skip_fetch() {
         out(0, LIST_ALL, ""),
     );
     accel_ok(&r);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
 }
 
 #[test]
@@ -247,7 +252,7 @@ fn setup_never_auto_accepts_licenses() {
         out(0, LIST_ALL, ""),
     );
     accel_ok(&r);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
     // run_interactive est enregistré comme run(), donc on vérifie par la liste
     // d'appels : l'appel --licenses existe, et aucun stdin n'a été fourni.
     let calls = r.calls();
@@ -335,7 +340,7 @@ fn licenses_use_inherited_stdio_runner() {
         out(0, LIST_ALL, ""),
     );
     accel_ok(&s.inner);
-    run_setup_with(&s, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
+    run_setup_with(&s, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
     assert_eq!(s.interactive.get(), 1);
 }
 
@@ -346,7 +351,7 @@ fn refused_licenses_stop_setup() {
     install_fake_tools(&cfg);
     let r = FakeRunner::new();
     r.expect("sdkmanager.bat", &["--licenses"], out(1, "", ""));
-    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap_err();
+    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap_err();
     assert_eq!(
         format!("{err:#}"),
         "sdkmanager a échoué ou les licences n'ont pas été acceptées (code 1). Installation arrêtée."
@@ -374,7 +379,7 @@ fn installs_only_missing_packages_with_separate_args() {
     );
     accel_ok(&r);
     r.expect("sdkmanager.bat", &["platform-tools"], out(0, "", ""));
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
     let calls = r.calls();
     let install = calls
         .iter()
@@ -408,7 +413,7 @@ fn failed_install_reports_exit_code() {
         &["platform-tools"],
         out(1, "", "réseau coupé"),
     );
-    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap_err();
+    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap_err();
     let msg = format!("{err:#}");
     assert_eq!(msg, "L'installation des paquets a échoué (code 1).");
 }
@@ -433,7 +438,7 @@ fn missing_config_ini_after_create_is_an_error() {
         .join("avd")
         .join("riotdroid.avd")
         .join("config.ini");
-    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap_err();
+    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap_err();
     assert!(format!("{err:#}").contains("config.ini"));
     assert_eq!(r.stdin_calls(), vec!["no\n".to_string()]);
     let calls = r.calls();
@@ -477,7 +482,7 @@ fn failed_avdmanager_reports_stderr() {
         &["create", "avd"],
         out(1, "", "paquet absent"),
     );
-    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap_err();
+    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap_err();
     assert!(format!("{err:#}").contains("paquet absent"));
 }
 
@@ -495,7 +500,7 @@ fn existing_avd_gets_patched_and_not_recreated() {
         out(0, LIST_ALL, ""),
     );
     accel_ok(&r);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
     let text = std::fs::read_to_string(
         cfg.sdk_dir
             .join("avd")
@@ -505,7 +510,7 @@ fn existing_avd_gets_patched_and_not_recreated() {
     .unwrap();
     assert_eq!(
         text,
-        "hw.ramSize=4096\nabi.type=x86_64\ndisk.dataPartition.size=8G\nhw.keyboard=yes\nhw.gpu.enabled=yes\nhw.gpu.mode=host\nPlayStore.enabled=yes\n"
+        "hw.ramSize=4096\nabi.type=x86_64\ndisk.dataPartition.size=8G\nhw.keyboard=yes\nhw.gpu.enabled=yes\nhw.gpu.mode=host\nPlayStore.enabled=no\n"
     );
     assert!(r.stdin_calls().is_empty());
     assert!(!r
@@ -528,11 +533,11 @@ fn second_setup_is_noop() {
         out(0, LIST_ALL, ""),
     );
     accel_ok(&r);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
     let ini = cfg.sdk_dir.join("avd/riotdroid.avd/config.ini");
     let first = std::fs::read_to_string(&ini).unwrap();
     let before = r.calls().len();
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
     assert_eq!(std::fs::read_to_string(&ini).unwrap(), first);
     // Aucun appel d'installation ni avdmanager : seulement --licenses,
     // --list_installed et la vérification de l'accélération.
@@ -665,12 +670,12 @@ fn creates_avd_with_no_on_stdin_and_patches_config() {
     install_fake_tools(&cfg);
     let r = Recorder::new(&cfg, true);
     program_full_install(&r.inner);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
     assert_eq!(r.inner.stdin_calls(), vec!["no\n".to_string()]);
     let text = std::fs::read_to_string(avd_dir(&cfg).join("config.ini")).unwrap();
     assert_eq!(
         text,
-        "hw.ramSize=4096\nabi.type=x86_64\ndisk.dataPartition.size=8G\nhw.keyboard=yes\nhw.gpu.enabled=yes\nhw.gpu.mode=host\nPlayStore.enabled=yes\n"
+        "hw.ramSize=4096\nabi.type=x86_64\ndisk.dataPartition.size=8G\nhw.keyboard=yes\nhw.gpu.enabled=yes\nhw.gpu.mode=host\nPlayStore.enabled=no\n"
     );
     assert!(avd_complete(&cfg));
 }
@@ -682,7 +687,7 @@ fn packages_are_installed_with_visible_progress() {
     install_fake_tools(&cfg);
     let r = Recorder::new(&cfg, true);
     program_full_install(&r.inner);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
     let interactive = r.interactive.borrow();
     assert!(
         interactive
@@ -705,7 +710,7 @@ fn incomplete_avd_is_recreated_with_force() {
     assert!(!avd_complete(&cfg));
     let r = Recorder::new(&cfg, true);
     program_full_install(&r.inner);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
     let calls = r.inner.calls();
     let args = calls
         .iter()
@@ -748,7 +753,7 @@ fn unusable_acceleration_after_install_stops_setup() {
         &["-accel-check"],
         out(1, "accel:\n7\nWHPX is not installed\naccel\n", ""),
     );
-    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut).unwrap_err();
+    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap_err();
     let msg = format!("{err:#}");
     assert!(msg.contains(riotdroid::doctor::FIX_HYPERVISOR), "{msg}");
     assert!(!r
@@ -765,7 +770,7 @@ fn validated_java_home_is_given_to_sdk_tools() {
     let r = Recorder::new(&cfg, true);
     program_full_install(&r.inner);
     let jdk = Path::new("/jdk 21/é");
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, Some(jdk), &ok_shortcut).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, Some(jdk), &ok_shortcut, &yes).unwrap();
     for arg in ["--licenses", "--list_installed", "platform-tools", "create"] {
         let env = r.env_of(arg);
         let java_home = env.iter().find(|(k, _)| k == "JAVA_HOME");
@@ -808,13 +813,156 @@ fn setup_creates_shortcut_and_survives_its_failure() {
         calls.set(calls.get() + 1);
         Ok(std::path::PathBuf::from("C:\\Bureau\\RiotDroid.lnk"))
     };
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &shortcut).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &shortcut, &yes).unwrap();
     assert_eq!(calls.get(), 1);
 
     let failing = |_: &dyn CommandRunner| {
         calls.set(calls.get() + 1);
         Err(anyhow::anyhow!("Accès refusé"))
     };
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &failing).unwrap();
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &failing, &yes).unwrap();
     assert_eq!(calls.get(), 2);
+}
+
+const OLD_INI: &str = "PlayStore.enabled=yes\r\nimage.sysdir.1=system-images\\android-34\\google_apis_playstore\\x86_64\\\r\nhw.ramSize=4096\r\n";
+
+#[test]
+fn new_image_has_no_play_store() {
+    assert_eq!(SYSTEM_IMAGE, "system-images;android-34;google_apis;x86_64");
+    assert_eq!(
+        OLD_SYSTEM_IMAGE,
+        "system-images;android-34;google_apis_playstore;x86_64"
+    );
+    assert!(AVD_OVERRIDES.contains(&("PlayStore.enabled", "no")));
+}
+
+#[test]
+fn old_avd_is_detected() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = cfg_in(tmp.path());
+    // config.ini absent : pas l'ancien appareil.
+    assert!(!uses_play_store(&cfg));
+    make_avd(
+        &cfg,
+        "image.sysdir.1=system-images\\android-34\\google_apis_playstore\\x86_64\\\r\n",
+    );
+    assert!(uses_play_store(&cfg));
+    make_avd(
+        &cfg,
+        "image.sysdir.1=system-images\\android-34\\google_apis\\x86_64\\\nPlayStore.enabled=no\n",
+    );
+    assert!(!uses_play_store(&cfg));
+    make_avd(
+        &cfg,
+        "image.sysdir.1=system-images\\android-34\\google_apis\\x86_64\\\nPlayStore.enabled = yes\n",
+    );
+    assert!(uses_play_store(&cfg));
+}
+
+#[test]
+fn migration_texts_are_exact() {
+    assert_eq!(
+        MIGRATION,
+        "L'appareil virtuel utilise l'image avec Play Store, qui demande un compte Google. Il va être recréé sans Play Store : les données de l'émulateur seront effacées et l'ancienne image (~1,5 Go) supprimée. Continuer ? (o/N)"
+    );
+    assert_eq!(
+        REFUSED,
+        "Appareil virtuel gardé tel quel. RiotDroid ne peut pas l'utiliser sans compte Google : relance `riotdroid setup` pour le remplacer."
+    );
+}
+
+#[test]
+fn refused_migration_touches_nothing() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = cfg_in(tmp.path());
+    install_fake_tools(&cfg);
+    make_avd(&cfg, OLD_INI);
+    let r = FakeRunner::new();
+    let asked = RefCell::new(Vec::new());
+    let no = |q: &str| {
+        asked.borrow_mut().push(q.to_string());
+        false
+    };
+    let doctor = || -> Vec<Check> { panic!("pas de diagnostic après un refus") };
+    let err = run_setup_with(&r, &cfg, &doctor, &no_fetch, None, &ok_shortcut, &no).unwrap_err();
+    assert_eq!(format!("{err:#}"), REFUSED);
+    assert_eq!(*asked.borrow(), [MIGRATION.to_string()]);
+    assert!(r.calls().is_empty());
+    assert_eq!(
+        std::fs::read_to_string(avd_dir(&cfg).join("config.ini")).unwrap(),
+        OLD_INI
+    );
+}
+
+/// Programme une migration : adb présent (aucun émulateur en marche), ancienne
+/// image installée, nouvelle absente, création de l'appareil.
+fn program_migration(cfg: &Config, r: &FakeRunner, uninstall: Output) {
+    let adb = SdkPaths::new(&cfg.sdk_dir).adb;
+    std::fs::create_dir_all(adb.parent().unwrap()).unwrap();
+    std::fs::write(&adb, "").unwrap();
+    r.expect(
+        "adb.exe",
+        &["devices"],
+        out(0, "List of devices attached\n", ""),
+    );
+    r.expect("sdkmanager.bat", &["--licenses"], out(0, "", ""));
+    r.expect(
+        "sdkmanager.bat",
+        &["--list_installed"],
+        out(0, "Installed packages:\n  Path | V | D | L\n  ---- | - | - | -\n  emulator | 1 | x | emulator\n  platform-tools | 1 | x | platform-tools\n  system-images;android-34;google_apis_playstore;x86_64 | 1 | x | y\n", ""),
+    );
+    r.expect("sdkmanager.bat", &["--uninstall"], uninstall);
+    r.expect("sdkmanager.bat", &[SYSTEM_IMAGE], out(0, "", ""));
+    accel_ok(r);
+    r.expect("avdmanager.bat", &["create", "avd"], out(0, "", ""));
+}
+
+#[test]
+fn accepted_migration_recreates_and_uninstalls_old_image() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = cfg_in(tmp.path());
+    install_fake_tools(&cfg);
+    make_avd(&cfg, OLD_INI);
+    let r = Recorder::new(&cfg, true);
+    program_migration(&cfg, &r.inner, out(0, "", ""));
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
+    let calls: Vec<Vec<String>> = r.inner.calls().iter().map(|(_, a)| strs(a)).collect();
+    let pos = |pred: &dyn Fn(&Vec<String>) -> bool| {
+        calls
+            .iter()
+            .position(pred)
+            .unwrap_or_else(|| panic!("appel absent : {calls:?}"))
+    };
+    let stop = pos(&|a| a.contains(&"devices".to_string()));
+    let install =
+        pos(&|a| a.contains(&SYSTEM_IMAGE.to_string()) && !a.contains(&"create".to_string()));
+    let create = pos(&|a| a.contains(&"create".to_string()) && a.contains(&"--force".to_string()));
+    let uninstall = pos(&|a| a.contains(&"--uninstall".to_string()));
+    assert!(
+        stop < install && install < create && create < uninstall,
+        "{calls:?}"
+    );
+    assert_eq!(
+        calls[uninstall],
+        [
+            format!("--sdk_root={}", cfg.sdk_dir.display()),
+            "--uninstall".to_string(),
+            OLD_SYSTEM_IMAGE.to_string()
+        ]
+    );
+    assert!(!uses_play_store(&cfg));
+    let text = std::fs::read_to_string(avd_dir(&cfg).join("config.ini")).unwrap();
+    assert!(text.contains("PlayStore.enabled=no"), "{text}");
+}
+
+#[test]
+fn failed_uninstall_of_old_image_is_only_a_warning() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = cfg_in(tmp.path());
+    install_fake_tools(&cfg);
+    make_avd(&cfg, OLD_INI);
+    let r = Recorder::new(&cfg, true);
+    program_migration(&cfg, &r.inner, out(1, "", "fichier verrouillé"));
+    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
+    assert!(avd_complete(&cfg) && !uses_play_store(&cfg));
 }

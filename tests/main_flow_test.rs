@@ -61,7 +61,6 @@ fn running_fake(installed: bool) -> FakeRunner {
     };
     r.expect("adb.exe", &["pm", "list", "packages"], out(0, pkgs));
     r.expect("adb.exe", &["monkey"], out(0, "Events injected: 1\n"));
-    r.expect("adb.exe", &["am", "start"], out(0, "Starting\n"));
     r
 }
 
@@ -112,6 +111,38 @@ fn needs_setup_detects_each_missing_piece() {
     assert!(needs_setup(&cfg));
 }
 
+#[test]
+fn old_play_store_avd_needs_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installed_cfg(dir.path());
+    let config_ini = riotdroid::avd::avd_dir(&cfg).join("config.ini");
+    std::fs::write(
+        &config_ini,
+        "image.sysdir.1=system-images\\android-34\\google_apis_playstore\\x86_64\\\n",
+    )
+    .unwrap();
+    assert!(needs_setup(&cfg));
+}
+
+#[cfg(unix)]
+#[test]
+fn missing_app_stops_emulator_without_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installed_cfg(dir.path());
+    let r = running_fake(false);
+    let err = run_all_with(
+        &r,
+        &cfg,
+        &|_| panic!("la fenêtre ne doit pas s'ouvrir"),
+        &no_setup,
+        &started,
+        &no_camera,
+    )
+    .unwrap_err();
+    assert_eq!(format!("{err:#}"), riotdroid::app::NOT_INSTALLED);
+    assert_eq!(kill_calls(&r), 1);
+}
+
 #[cfg(unix)]
 #[test]
 fn window_error_still_stops_emulator() {
@@ -136,7 +167,7 @@ fn window_error_still_stops_emulator() {
 fn window_ok_stops_emulator_we_started() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = installed_cfg(dir.path());
-    let r = running_fake(false);
+    let r = running_fake(true);
     run_all_with(&r, &cfg, &|_| Ok(()), &no_setup, &started, &no_camera).unwrap();
     assert_eq!(kill_calls(&r), 1);
 }
@@ -186,8 +217,12 @@ fn stop_error_does_not_hide_window_error() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = installed_cfg(dir.path());
     let r = FakeRunner::new();
-    r.expect("adb.exe", &["pm", "list", "packages"], out(0, ""));
-    r.expect("adb.exe", &["am", "start"], out(0, ""));
+    r.expect(
+        "adb.exe",
+        &["pm", "list", "packages"],
+        out(0, "package:com.riotgames.mobile.leagueconnect\n"),
+    );
+    r.expect("adb.exe", &["monkey"], out(0, ""));
     // `adb devices` non programmé : stop échoue.
     let err = run_all_with(
         &r,

@@ -85,7 +85,7 @@ fn installed_launches_app() {
         &["monkey", "-p", PKG],
         out(0, "Events injected: 1", ""),
     );
-    assert_eq!(launch(&r, &cfg()).unwrap(), Launched::App);
+    launch(&r, &cfg()).unwrap();
     let calls = texts(&r);
     assert_eq!(
         calls[1],
@@ -104,26 +104,14 @@ fn installed_launches_app() {
 }
 
 #[test]
-fn missing_opens_play_store() {
+fn missing_app_is_an_error_with_install_hint() {
     let r = FakeRunner::new();
     expect_list(&r, "");
-    r.expect("adb.exe", &["am", "start"], out(0, "Starting: Intent", ""));
-    assert_eq!(launch(&r, &cfg()).unwrap(), Launched::PlayStore);
-    let calls = texts(&r);
-    assert_eq!(
-        calls[1],
-        [
-            "-s",
-            "emulator-5554",
-            "shell",
-            "am",
-            "start",
-            "-a",
-            "android.intent.action.VIEW",
-            "-d",
-            &format!("market://details?id={PKG}")
-        ]
-    );
+    let e = format!("{:#}", launch(&r, &cfg()).unwrap_err());
+    assert_eq!(e, NOT_INSTALLED);
+    assert!(e.contains("riotdroid install"), "{e}");
+    assert_eq!(r.calls().len(), 1);
+    assert!(!texts(&r).iter().flatten().any(|a| a.contains("market://")));
 }
 
 #[test]
@@ -136,22 +124,9 @@ fn monkey_failure_is_an_error_with_stderr() {
 }
 
 #[test]
-fn am_start_failure_is_an_error_with_stderr() {
-    let r = FakeRunner::new();
-    expect_list(&r, "");
-    r.expect(
-        "adb.exe",
-        &["am", "start"],
-        out(255, "", "Activity not found"),
-    );
-    let e = launch(&r, &cfg()).unwrap_err().to_string();
-    assert!(e.contains("Activity not found"), "{e}");
-}
-
-#[test]
-fn play_store_message_is_exact() {
+fn not_installed_message_is_exact() {
     assert_eq!(
-        PLAY_STORE_MESSAGE,
-        "Riot Mobile n'est pas encore installée : connecte-toi à Google dans la fenêtre puis installe-la depuis le Play Store. Elle s'ouvrira directement les fois suivantes."
+        NOT_INSTALLED,
+        "Riot Mobile n'est pas installé dans l'émulateur. Télécharge-le (.apk, .xapk ou .apkm) puis lance `riotdroid install <fichier>`."
     );
 }

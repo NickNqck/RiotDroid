@@ -10,7 +10,7 @@ pub const AVD_OVERRIDES: [(&str, &str); 6] = [
     ("hw.keyboard", "yes"),
     ("hw.gpu.enabled", "yes"),
     ("hw.gpu.mode", "host"),
-    ("PlayStore.enabled", "yes"),
+    ("PlayStore.enabled", "no"),
 ];
 
 /// Dossier `ANDROID_AVD_HOME` : `sdk_dir/avd`.
@@ -30,6 +30,20 @@ pub fn avd_complete(cfg: &Config) -> bool {
         && avd_home(cfg)
             .join(format!("{}.ini", cfg.avd_name))
             .is_file()
+}
+
+/// Vrai si l'appareil a été fait avec l'image Play Store (`google_apis_playstore`
+/// dans `image.sysdir.1`, ou `PlayStore.enabled=yes` dans `config.ini`).
+/// Sans `config.ini`, faux.
+pub fn uses_play_store(cfg: &Config) -> bool {
+    let Ok(text) = std::fs::read_to_string(avd_dir(cfg).join("config.ini")) else {
+        return false;
+    };
+    text.lines().any(|l| match l.split_once('=') {
+        Some((k, v)) if k.trim() == "image.sysdir.1" => v.contains("google_apis_playstore"),
+        Some((k, v)) if k.trim() == "PlayStore.enabled" => v.trim() == "yes",
+        _ => false,
+    })
 }
 
 /// Remplace la valeur des clés existantes, ajoute les absentes à la fin, garde
