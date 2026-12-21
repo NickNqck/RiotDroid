@@ -632,3 +632,71 @@ fn args_include_camera_only_when_set() {
     assert_eq!(args[i + 3], "webcam1");
     assert_eq!(&args[..none.len()], &none[..]);
 }
+
+#[test]
+fn with_running_stops_only_what_it_started() {
+    // Émulateur réutilisé (`start` → None) : aucun arrêt.
+    let r = FakeRunner::new();
+    let c = Config {
+        camera_webcam: Some("webcam1".to_string()),
+        ..cfg()
+    };
+    let seen_camera = RefCell::new(Vec::new());
+    let start = |_: &dyn CommandRunner, c: &Config| -> anyhow::Result<Option<Child>> {
+        seen_camera.borrow_mut().push(c.camera_webcam.clone());
+        Ok(None)
+    };
+    let v = with_running_with(&r, &c, &start, || Ok(42)).unwrap();
+    assert_eq!(v, 42);
+    assert_eq!(*seen_camera.borrow(), vec![None], "démarrage sans caméra");
+    assert!(
+        r.calls().is_empty(),
+        "aucun arrêt attendu : {:?}",
+        r.calls()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn with_running_stops_started_emulator_even_when_f_fails() {
+    let r = fake_with_devices("List of devices attached\nemulator-5554\tdevice\n");
+    r.expect(
+        "adb.exe",
+        &["emu", "avd", "name"],
+        out(0, "riotdroid\r\nOK\r\n"),
+    );
+    r.expect("adb.exe", &["emu", "kill"], out(0, "OK\n"));
+    let start = |_: &dyn CommandRunner, _: &Config| -> anyhow::Result<Option<Child>> {
+        Ok(Some(
+            std::process::Command::new("sleep").arg("0.1").spawn()?,
+        ))
+    };
+    let err = with_running_with(&r, &cfg(), &start, || -> anyhow::Result<()> {
+        anyhow::bail!("échec de f")
+    })
+    .unwrap_err();
+    assert_eq!(format!("{err}"), "échec de f");
+    let kills = r
+        .calls()
+        .iter()
+        .filter(|(_, a)| texts(a).contains(&"kill".to_string()))
+        .count();
+    assert_eq!(kills, 1);
+}
+
+#[test]
+fn with_running_does_not_call_f_when_start_fails() {
+    let r = FakeRunner::new();
+    let start = |_: &dyn CommandRunner, _: &Config| -> anyhow::Result<Option<Child>> {
+        anyhow::bail!("port occupé")
+    };
+    let called = Cell::new(false);
+    let err = with_running_with(&r, &cfg(), &start, || {
+        called.set(true);
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(format!("{err}"), "port occupé");
+    assert!(!called.get());
+    assert!(r.calls().is_empty());
+}

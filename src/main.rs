@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand};
+use riotdroid::apk;
 use riotdroid::camera;
 use riotdroid::config::{default_config_path, Config};
 use riotdroid::doctor::{run_doctor, Check};
@@ -8,6 +9,7 @@ use riotdroid::runner::SystemRunner;
 use riotdroid::setup::run_setup;
 use riotdroid::shortcut::create_shortcut;
 use riotdroid::window::run_window;
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(
@@ -34,6 +36,11 @@ enum Command {
     Stop,
     /// Démarre et affiche Riot Mobile (commande par défaut)
     Run,
+    /// Installe Riot Mobile depuis un fichier .apk, .xapk ou .apkm
+    Install {
+        /// Fichier téléchargé (.apk, .xapk ou .apkm)
+        fichier: PathBuf,
+    },
 }
 
 fn doctor() -> i32 {
@@ -152,6 +159,25 @@ fn run() -> i32 {
     }
 }
 
+/// Installe Riot Mobile depuis `file`, en démarrant l'émulateur si besoin.
+fn install(file: &Path) -> i32 {
+    let result = Config::load_or_default(&default_config_path()).and_then(|cfg| {
+        emulator::with_running(&SystemRunner, &cfg, || {
+            apk::install(&SystemRunner, &cfg, file)
+        })
+    });
+    match result {
+        Ok(()) => {
+            println!("Riot Mobile installé pour tous les comptes.");
+            0
+        }
+        Err(e) => {
+            eprintln!("✘ {e:#}");
+            1
+        }
+    }
+}
+
 /// Garde la console ouverte (double-clic) jusqu'à ce que l'utilisateur appuie sur Entrée.
 fn wait_for_enter() {
     println!("Appuie sur Entrée pour fermer.");
@@ -169,6 +195,7 @@ fn main() {
         Command::Start => start(),
         Command::Stop => stop(),
         Command::Run => run(),
+        Command::Install { fichier } => install(&fichier),
     };
     if double_click {
         wait_for_enter();

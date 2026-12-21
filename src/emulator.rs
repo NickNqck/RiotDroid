@@ -2,6 +2,7 @@
 //! d'Android et arrêt.
 
 use crate::config::Config;
+use crate::flow::StartFn;
 use crate::runner::{CommandRunner, Output};
 use crate::sdk::SdkPaths;
 use crate::setup::{env_refs, sdk_env};
@@ -298,4 +299,36 @@ pub fn stop_if_installed(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<
         return Ok(());
     }
     stop(r, cfg)
+}
+
+/// Démarre l'émulateur (sans caméra), exécute `f`, puis arrête l'émulateur
+/// seulement si RiotDroid l'a lui-même démarré, y compris quand `f` échoue.
+pub fn with_running<T>(
+    r: &dyn CommandRunner,
+    cfg: &Config,
+    f: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    with_running_with(r, cfg, &start, f)
+}
+
+pub fn with_running_with<T>(
+    r: &dyn CommandRunner,
+    cfg: &Config,
+    start: &StartFn<'_>,
+    f: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let no_camera = Config {
+        camera_webcam: None,
+        ..cfg.clone()
+    };
+    let child = start(r, &no_camera)?;
+    let result = f();
+    if let Some(mut child) = child {
+        // L'erreur de `f` l'emporte sur celle de l'arrêt (affichée seulement).
+        if let Err(e) = stop(r, cfg) {
+            eprintln!("✘ Arrêt de l'émulateur impossible : {e:#}");
+        }
+        wait_or_kill(&mut child);
+    }
+    result
 }
