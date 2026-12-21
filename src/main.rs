@@ -187,7 +187,6 @@ fn remove_account(name: &str) -> i32 {
     exit_code((|| {
         let cfg = Config::load_or_default(&default_config_path())?;
         let path = registry_path()?;
-        apk::ensure_ready(&cfg)?;
         // Le nom à taper est le nom exact du registre, cité dans la question.
         let exact = Registry::load(&path)?
             .find(name)
@@ -197,6 +196,7 @@ fn remove_account(name: &str) -> i32 {
         let Some(account) = account_ops::confirm_removal(&path, name, &confirm)? else {
             return Ok(());
         };
+        apk::ensure_ready(&cfg)?;
         let unshortcut = |n: &str| remove_shortcut(&SystemRunner, n);
         emulator::with_running(&SystemRunner, &cfg, || {
             account_ops::remove_confirmed(&SystemRunner, &cfg, &path, &account, &unshortcut)

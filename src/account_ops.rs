@@ -126,9 +126,17 @@ pub fn remove_confirmed(
             account.user, account.name
         );
     }
-    let mut reg = Registry::load(reg_path)?;
-    if reg.remove(&account.name).is_some() {
-        reg.save(reg_path)?;
+    let saved = Registry::load(reg_path).and_then(|mut reg| match reg.remove(&account.name) {
+        Some(_) => reg.save(reg_path),
+        None => Ok(()),
+    });
+    if let Err(e) = saved {
+        return Err(anyhow!(
+            "L'utilisateur Android {} du compte « {} » est déjà supprimé, \
+             mais le registre n'a pas pu être mis à jour : {e:#}",
+            account.user,
+            account.name
+        ));
     }
     if let Err(e) = unshortcut(&account.name) {
         eprintln!("⚠ Raccourci non supprimé : {e:#}");
@@ -170,7 +178,7 @@ pub fn enter(
             if !users::list(r, cfg)?.iter().any(|u| u.id == account.user) {
                 bail!(
                     "Le compte « {0} » n'existe plus dans l'émulateur : supprime-le avec \
-                     `riotdroid compte supprimer {0}` puis recrée-le.",
+                     `riotdroid compte supprimer \"{0}\"` puis recrée-le.",
                     account.name
                 );
             }

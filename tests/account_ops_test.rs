@@ -422,7 +422,7 @@ fn missing_android_user_is_explained() {
     assert_eq!(
         e,
         "Le compte « Mon Smurf » n'existe plus dans l'émulateur : supprime-le avec \
-         `riotdroid compte supprimer Mon Smurf` puis recrée-le."
+         `riotdroid compte supprimer \"Mon Smurf\"` puis recrée-le."
     );
     assert!(!lines(&r).iter().any(|l| l.contains("switch-user")));
 }
