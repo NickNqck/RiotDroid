@@ -111,7 +111,8 @@ fn wait_until(timeout: Duration, mut ready: impl FnMut() -> bool) -> bool {
 }
 
 /// À chaque session : `adb root`, puis limite d'utilisateurs levée à `MAX_USERS`.
-pub fn prepare(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
+/// Rend la limite lue (`pm get-max-users`, propriétaire compris).
+pub fn prepare(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<u32> {
     let serial = serial(cfg);
     let o = adb(r, cfg, &["-s", &serial, "root"])?;
     if both(&o).contains("cannot run as root") {
@@ -140,6 +141,18 @@ pub fn prepare(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
     };
     if n < 2 {
         bail!("Android limite les comptes à {n} : impossible d'en ajouter.");
+    }
+    Ok(n)
+}
+
+/// Refuse une création quand les utilisateurs Android (propriétaire compris)
+/// ont déjà atteint la limite `max` lue par `prepare`.
+pub fn check_room(users: &[AndroidUser], max: u32) -> anyhow::Result<()> {
+    if users.len() >= max as usize {
+        bail!(
+            "Android limite les comptes à {} : supprime un compte ou réduis le nombre de comptes.",
+            max.saturating_sub(1)
+        );
     }
     Ok(())
 }

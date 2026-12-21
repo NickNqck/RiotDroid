@@ -150,3 +150,28 @@ fn unreadable_message_has_no_double_period() {
         .to_string();
     assert!(!err.contains(".."), "{err}");
 }
+
+#[test]
+fn duplicate_android_user_is_refused() {
+    let mut reg = Registry::default();
+    reg.add(acc("Main", 10)).unwrap();
+    let err = reg.add(acc("Smurf", 10)).unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "L'utilisateur Android 10 est déjà celui du compte « Main »."
+    );
+    assert_eq!(reg.accounts.len(), 1);
+}
+
+#[test]
+fn file_with_shared_android_user_is_refused_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("comptes.toml");
+    let text = "[[compte]]\nnom = \"Main\"\nutilisateur = 10\n\n[[compte]]\nnom = \"Smurf\"\nutilisateur = 10\n";
+    std::fs::write(&path, text).unwrap();
+    let err = Registry::load(&path).unwrap_err().to_string();
+    assert!(err.contains("comptes.toml illisible"), "{err}");
+    assert!(err.contains("utilisateur Android 10"), "{err}");
+    assert!(Registry::default().save(&path).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}

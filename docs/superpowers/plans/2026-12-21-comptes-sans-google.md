@@ -250,3 +250,4 @@
 - Un .xapk d'APKPure et un .apkm d'APKMirror de Riot Mobile s'installent ; Riot Mobile se connecte sans compte Google.
 - Deux comptes gardent chacun leur connexion Riot après plusieurs bascules ; le scan du QR code par la caméra marche sur chaque compte.
 - Les raccourcis « RiotDroid - <nom> » ouvrent le bon compte, y compris avec un nom accentué.
+- Vérifier que la bonne session (compte) s'ouvre au lancement d'un compte : monkey lancé sans --user peut ouvrir l'utilisateur 0.

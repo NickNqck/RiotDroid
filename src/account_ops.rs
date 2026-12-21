@@ -9,7 +9,7 @@ use crate::app::NOT_INSTALLED;
 use crate::config::Config;
 use crate::menu::Selection;
 use crate::runner::CommandRunner;
-use crate::users;
+use crate::users::{self, AndroidUser};
 use anyhow::{anyhow, bail};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -19,6 +19,14 @@ pub type ShortcutFn<'a> = dyn Fn(&str) -> anyhow::Result<PathBuf> + 'a;
 
 /// Attente du déverrouillage du compte après `am switch-user`.
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Vrai si l'utilisateur Android du compte existe et porte encore son nom :
+/// un id repris par un autre utilisateur (appareil recréé) ne compte pas.
+fn owns(users: &[AndroidUser], account: &Account) -> bool {
+    users
+        .iter()
+        .any(|u| u.id == account.user && u.name == account.name)
+}
 
 /// Vérifie, sans contacter l'émulateur, qu'un nouveau compte peut porter ce nom :
 /// nom valide, registre lisible, nom pas encore pris (casse ignorée).
@@ -40,19 +48,36 @@ pub fn add(
     shortcut: &ShortcutFn,
 ) -> anyhow::Result<Account> {
     check_new_name(reg_path, name)?;
-    users::prepare(r, cfg)?;
-    create_registered(r, cfg, reg_path, name, shortcut)
+    let max = users::prepare(r, cfg)?;
+    create_registered(r, cfg, reg_path, name, max, shortcut)
 }
 
-/// Crée l'utilisateur Android (émulateur prêt), l'inscrit au registre, puis
-/// crée le raccourci.
+/// Crée l'utilisateur Android (émulateur prêt, limite `max`), l'inscrit au
+/// registre, puis crée le raccourci.
 fn create_registered(
     r: &dyn CommandRunner,
     cfg: &Config,
     reg_path: &Path,
     name: &str,
+    max: u32,
     shortcut: &ShortcutFn,
 ) -> anyhow::Result<Account> {
+    let existing = users::list(r, cfg)?;
+    // Android donne le plus petit id libre : un compte du registre dont
+    // l'utilisateur n'existe plus pourrait recevoir le même id que le nouveau.
+    if let Some(stale) = Registry::load(reg_path)?
+        .accounts
+        .iter()
+        .find(|a| !owns(&existing, a))
+    {
+        bail!(
+            "Le compte « {0} » n'existe plus dans l'émulateur (utilisateur Android {1}) : \
+             supprime-le avec `riotdroid compte supprimer \"{0}\"` avant d'ajouter un compte.",
+            stale.name,
+            stale.user
+        );
+    }
+    users::check_room(&existing, max)?;
     let id = users::create(r, cfg, name)?;
     let account = Account {
         name: name.to_string(),
@@ -117,7 +142,7 @@ pub fn remove_confirmed(
     account: &Account,
     unshortcut: &dyn Fn(&str) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    let present = users::list(r, cfg)?.iter().any(|u| u.id == account.user);
+    let present = owns(&users::list(r, cfg)?, account);
     if present {
         users::remove(r, cfg, account.user)?;
     } else {
@@ -171,11 +196,11 @@ pub fn enter(
     if let Selection::New(name) = sel {
         check_new_name(reg_path, name)?;
     }
-    users::prepare(r, cfg)?;
+    let max = users::prepare(r, cfg)?;
     let account = match sel {
-        Selection::New(name) => create_registered(r, cfg, reg_path, name, shortcut)?,
+        Selection::New(name) => create_registered(r, cfg, reg_path, name, max, shortcut)?,
         Selection::Existing(account) => {
-            if !users::list(r, cfg)?.iter().any(|u| u.id == account.user) {
+            if !owns(&users::list(r, cfg)?, account) {
                 bail!(
                     "Le compte « {0} » n'existe plus dans l'émulateur : supprime-le avec \
                      `riotdroid compte supprimer \"{0}\"` puis recrée-le.",

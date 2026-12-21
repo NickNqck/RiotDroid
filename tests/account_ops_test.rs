@@ -58,6 +58,8 @@ fn expect_create_ok(r: &FakeRunner, id: u32) {
         out(0, &format!("Success: created user id {id}\n")),
     );
     r.expect("adb.exe", &["settings", "put"], out(0, ""));
+    // Utilisateurs Android, si le test ne les a pas déjà programmés.
+    expect_users(r, &[]);
     // Riot Mobile pas encore installé pour le propriétaire.
     r.expect("adb.exe", &["pm", "list", "packages", PKG], out(0, ""));
 }
@@ -122,6 +124,7 @@ fn add_registers_after_android_success() {
     let path = registry_with(dir.path(), &[("Autre", 11)]);
     let r = FakeRunner::new();
     expect_prepare_ok(&r);
+    expect_users(&r, &[(11, "Autre")]);
     expect_create_ok(&r, 12);
     let asked = RefCell::new(Vec::new());
     let shortcut = |n: &str| -> anyhow::Result<PathBuf> {
@@ -171,6 +174,7 @@ fn android_failure_leaves_registry_untouched() {
     let before = std::fs::read_to_string(&path).unwrap();
     let r = FakeRunner::new();
     expect_prepare_ok(&r);
+    expect_users(&r, &[(11, "Autre")]);
     r.expect(
         "adb.exe",
         &["pm", "create-user"],
@@ -210,6 +214,7 @@ fn registry_broken_during_creation_is_not_overwritten_and_cites_id() {
     let path = registry_with(dir.path(), &[("Autre", 11)]);
     let r = FakeRunner::new();
     expect_prepare_ok(&r);
+    expect_users(&r, &[(11, "Autre")]);
     expect_create_ok(&r, 12);
     // Le fichier s'abîme pendant `pm create-user` (après les vérifications
     // du nom) : l'erreur cite l'id créé et le fichier n'est pas écrasé.
@@ -542,4 +547,113 @@ fn enter_new_creates_registers_and_switches() {
         .position(|x| x.starts_with("am switch-user"))
         .unwrap();
     assert!(create < switch, "{l:?}");
+}
+
+/// Android : propriétaire, puis les utilisateurs donnés (id, nom).
+fn expect_users(r: &FakeRunner, users: &[(u32, &str)]) {
+    let mut text = "Users:\n\tUserInfo{0:Owner:c13} running\n".to_string();
+    for (id, name) in users {
+        text.push_str(&format!("\tUserInfo{{{id}:{name}:410}}\n"));
+    }
+    r.expect("adb.exe", &["list", "users"], out(0, &text));
+}
+
+fn remove_user_calls(r: &FakeRunner) -> usize {
+    lines(r)
+        .iter()
+        .filter(|l| l.contains("remove-user"))
+        .count()
+}
+
+#[test]
+fn remove_never_erases_a_user_that_reused_the_id() {
+    // Appareil recréé : l'id 10 de « Main » est maintenant celui de « Smurf ».
+    let dir = tempfile::tempdir().unwrap();
+    let path = registry_with(dir.path(), &[("Main", 10)]);
+    let r = FakeRunner::new();
+    expect_users(&r, &[(10, "Smurf")]);
+    r.expect(
+        "adb.exe",
+        &["remove-user"],
+        out(0, "Success: removed user\n"),
+    );
+    remove(&r, &cfg(), &path, "Main", &|_| true, &|_| Ok(())).unwrap();
+    assert_eq!(remove_user_calls(&r), 0);
+    assert!(Registry::load(&path).unwrap().find("Main").is_none());
+}
+
+#[test]
+fn enter_refuses_a_user_that_reused_the_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = registry_with(dir.path(), &[("Main", 10)]);
+    let r = FakeRunner::new();
+    expect_prepare_ok(&r);
+    expect_users(&r, &[(10, "Smurf")]);
+    let sel = Selection::Existing(Account {
+        name: "Main".to_string(),
+        user: 10,
+    });
+    let e = format!(
+        "{:#}",
+        enter(&r, &cfg(), &path, &sel, &no_shortcut).unwrap_err()
+    );
+    assert_eq!(
+        e,
+        "Le compte « Main » n'existe plus dans l'émulateur : supprime-le avec \
+         `riotdroid compte supprimer \"Main\"` puis recrée-le."
+    );
+    assert!(!lines(&r).iter().any(|l| l.contains("switch-user")));
+    assert_eq!(remove_user_calls(&r), 0);
+}
+
+#[test]
+fn add_refuses_while_a_stale_account_could_share_the_new_id() {
+    // « Main » (10) n'existe plus dans Android : le prochain utilisateur
+    // créé recevrait l'id 10.
+    let dir = tempfile::tempdir().unwrap();
+    let path = registry_with(dir.path(), &[("Main", 10)]);
+    let before = std::fs::read_to_string(&path).unwrap();
+    let r = FakeRunner::new();
+    expect_prepare_ok(&r);
+    expect_users(&r, &[]);
+    expect_create_ok(&r, 10);
+    let e = format!(
+        "{:#}",
+        add(&r, &cfg(), &path, "Smurf", &no_shortcut).unwrap_err()
+    );
+    assert_eq!(
+        e,
+        "Le compte « Main » n'existe plus dans l'émulateur (utilisateur Android 10) : \
+         supprime-le avec `riotdroid compte supprimer \"Main\"` avant d'ajouter un compte."
+    );
+    assert!(!lines(&r).iter().any(|l| l.contains("create-user")));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+#[test]
+fn full_user_limit_is_clear_before_create() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = registry_with(dir.path(), &[("A", 10), ("B", 11)]);
+    let before = std::fs::read_to_string(&path).unwrap();
+    let r = FakeRunner::new();
+    r.expect("adb.exe", &["root"], out(0, "restarting adbd as root\n"));
+    r.expect("adb.exe", &["id", "-u"], out(0, "0\r\n"));
+    r.expect("adb.exe", &["setprop"], out(0, ""));
+    r.expect(
+        "adb.exe",
+        &["get-max-users"],
+        out(0, "Maximum supported users: 3\n"),
+    );
+    expect_users(&r, &[(10, "A"), (11, "B")]);
+    expect_create_ok(&r, 12);
+    let e = format!(
+        "{:#}",
+        add(&r, &cfg(), &path, "C", &no_shortcut).unwrap_err()
+    );
+    assert_eq!(
+        e,
+        "Android limite les comptes à 2 : supprime un compte ou réduis le nombre de comptes."
+    );
+    assert!(!lines(&r).iter().any(|l| l.contains("create-user")));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }

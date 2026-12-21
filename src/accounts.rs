@@ -122,10 +122,18 @@ impl Registry {
         self.accounts.iter().find(|a| same_name(&a.name, name))
     }
 
-    /// Ajoute un compte ; refuse un nom déjà pris (casse ignorée).
+    /// Ajoute un compte ; refuse un nom déjà pris (casse ignorée) et un
+    /// utilisateur Android déjà donné à un autre compte.
     pub fn add(&mut self, account: Account) -> anyhow::Result<()> {
         if self.find(&account.name).is_some() {
             bail!("Le compte « {} » existe déjà.", account.name);
+        }
+        if let Some(other) = self.accounts.iter().find(|a| a.user == account.user) {
+            bail!(
+                "L'utilisateur Android {} est déjà celui du compte « {} ».",
+                account.user,
+                other.name
+            );
         }
         self.accounts.push(account);
         Ok(())
