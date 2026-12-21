@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 /// Nombre d'utilisateurs Android permis (`fw.max_users`), propriétaire compris.
 pub const MAX_USERS: u32 = 64;
 /// Plus petit id d'un utilisateur secondaire, donc d'un compte.
-const FIRST_ACCOUNT_ID: u32 = 10;
+pub const FIRST_ACCOUNT_ID: u32 = 10;
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const ROOT_TIMEOUT: Duration = Duration::from_secs(20);
 const ROOT_REFUSED: &str = "Cette image ne permet pas adb root : relance `riotdroid setup`.";

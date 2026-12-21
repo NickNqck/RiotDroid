@@ -98,3 +98,55 @@ fn save_replaces_previous_file_even_when_empty() {
     reg.save(&path).unwrap();
     assert!(Registry::load(&path).unwrap().accounts.is_empty());
 }
+
+#[test]
+fn save_refuses_to_overwrite_broken_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("comptes.toml");
+    std::fs::write(&path, b"pas du toml [[").unwrap();
+    let err = Registry::default().save(&path).unwrap_err().to_string();
+    assert!(err.contains("comptes.toml illisible"), "{err}");
+    assert!(err.contains("Corrige ou supprime ce fichier."), "{err}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"pas du toml [[");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+fn load_text(text: &str) -> anyhow::Result<Registry> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("comptes.toml");
+    std::fs::write(&path, text).unwrap();
+    let res = Registry::load(&path);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    res
+}
+
+#[test]
+fn load_checks_each_entry() {
+    let err = load_text("[[compte]]\nnom = \"Main\"\nutilisateur = 0\n")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("comptes.toml illisible"), "{err}");
+    assert!(err.contains("utilisateur 0 n'est pas un compte"), "{err}");
+
+    let err = load_text("[[compte]]\nnom = 'a\\b'\nutilisateur = 10\n")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("comptes.toml illisible"), "{err}");
+    assert!(err.contains("Corrige ou supprime ce fichier."), "{err}");
+
+    let dup = "[[compte]]\nnom = \"Main\"\nutilisateur = 10\n\n[[compte]]\nnom = \"main\"\nutilisateur = 11\n";
+    let err = load_text(dup).unwrap_err().to_string();
+    assert!(err.contains("comptes.toml illisible"), "{err}");
+    assert!(err.contains("existe déjà"), "{err}");
+
+    let ok = "[[compte]]\nnom = \"Mon Smurf\"\nutilisateur = 10\n\n[[compte]]\nnom = \"Élise\"\nutilisateur = 11\n";
+    assert_eq!(load_text(ok).unwrap().accounts.len(), 2);
+}
+
+#[test]
+fn unreadable_message_has_no_double_period() {
+    let err = load_text("[[compte]]\nnom = 'a\\b'\nutilisateur = 10\n")
+        .unwrap_err()
+        .to_string();
+    assert!(!err.contains(".."), "{err}");
+}

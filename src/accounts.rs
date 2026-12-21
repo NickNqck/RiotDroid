@@ -1,5 +1,6 @@
 //! Registre des comptes Riot (`comptes.toml`) : nom du compte → utilisateur Android.
 
+use crate::users::FIRST_ACCOUNT_ID;
 use anyhow::{anyhow, bail, Context};
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
@@ -57,26 +58,48 @@ fn same_name(a: &str, b: &str) -> bool {
 }
 
 impl Registry {
-    /// Charge le registre : fichier absent → registre vide ; fichier illisible
-    /// → erreur qui le nomme (le fichier n'est jamais touché).
-    pub fn load(path: &Path) -> anyhow::Result<Registry> {
+    /// Lit le fichier : `None` s'il est absent ; erreur « illisible » qui le
+    /// nomme s'il ne peut pas être lu ou analysé (le fichier n'est jamais touché).
+    fn read_existing(path: &Path) -> anyhow::Result<Option<Registry>> {
         let unreadable = |e: &dyn std::fmt::Display| {
             anyhow!(
-                "comptes.toml illisible ({}) : {e}. Corrige ou supprime ce fichier.",
-                path.display()
+                "comptes.toml illisible ({}) : {}. Corrige ou supprime ce fichier.",
+                path.display(),
+                e.to_string().trim_end().trim_end_matches('.')
             )
         };
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Registry::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(unreadable(&e)),
         };
-        toml::from_str(&text).map_err(|e| unreadable(&e))
+        let parsed: Registry = toml::from_str(&text).map_err(|e| unreadable(&e))?;
+        // Chaque entrée est vérifiée comme à l'ajout : nom valide et unique, compte ≥ 10.
+        let mut reg = Registry::default();
+        for account in parsed.accounts {
+            validate_name(&account.name).map_err(|e| unreadable(&e))?;
+            if account.user < FIRST_ACCOUNT_ID {
+                return Err(unreadable(&format!(
+                    "utilisateur {} n'est pas un compte",
+                    account.user
+                )));
+            }
+            reg.add(account).map_err(|e| unreadable(&e))?;
+        }
+        Ok(Some(reg))
+    }
+
+    /// Charge le registre : fichier absent → registre vide ; fichier illisible
+    /// → erreur qui le nomme (le fichier n'est jamais touché).
+    pub fn load(path: &Path) -> anyhow::Result<Registry> {
+        Ok(Self::read_existing(path)?.unwrap_or_default())
     }
 
     /// Écrit le registre : fichier temporaire dans le même dossier, puis
     /// renommage par-dessus l'ancien (jamais de fichier à moitié écrit).
+    /// Refuse d'écraser un fichier existant illisible.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        Self::read_existing(path)?;
         let dir = match path.parent() {
             Some(d) if !d.as_os_str().is_empty() => d,
             _ => Path::new("."),
