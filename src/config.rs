@@ -26,6 +26,10 @@ pub struct Config {
     /// Webcam de l'émulateur à utiliser (déterminée à l'exécution, jamais lue du fichier).
     #[serde(skip)]
     pub camera_webcam: Option<String>,
+    /// Compte Riot ouvert, affiché dans le titre de la fenêtre (déterminé à
+    /// l'exécution, jamais lu du fichier).
+    #[serde(skip)]
+    pub account_name: Option<String>,
 }
 
 impl Default for Config {
@@ -46,6 +50,7 @@ impl Default for Config {
             camera: true,
             obs_path: PathBuf::from(r"C:\Program Files\obs-studio\bin\64bit\obs64.exe"),
             camera_webcam: None,
+            account_name: None,
         }
     }
 }

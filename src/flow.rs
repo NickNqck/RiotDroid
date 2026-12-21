@@ -1,14 +1,19 @@
 //! Enchaînement complet de la commande par défaut : installation si besoin,
-//! démarrage, lancement de Riot Mobile, fenêtre, puis arrêt propre.
+//! démarrage, ouverture du compte choisi, lancement de Riot Mobile, fenêtre,
+//! puis arrêt propre.
 
+use crate::account_ops;
+use crate::accounts::{accounts_path, Account};
 use crate::app;
 use crate::avd::{avd_complete, uses_play_store};
 use crate::camera::{self, ActiveCamera};
 use crate::config::Config;
 use crate::emulator;
+use crate::menu::Selection;
 use crate::runner::CommandRunner;
 use crate::sdk::SdkPaths;
 use crate::setup;
+use crate::shortcut::create_shortcut;
 use std::process::Child;
 
 /// Signature de `emulator::start`.
@@ -16,6 +21,11 @@ pub type StartFn<'a> = dyn Fn(&dyn CommandRunner, &Config) -> anyhow::Result<Opt
 
 /// Signature de `camera::prepare_camera`.
 pub type CameraFn<'a> = dyn Fn(&dyn CommandRunner, &Config) -> Option<ActiveCamera> + 'a;
+
+/// Signature de l'ouverture du compte choisi (`account_ops::enter`, registre
+/// et raccourci déjà fixés).
+pub type EnterFn<'a> =
+    dyn Fn(&dyn CommandRunner, &Config, &Selection) -> anyhow::Result<Account> + 'a;
 
 const REUSE_WARNING: &str =
     "La caméra sera active au prochain démarrage de l'émulateur (`riotdroid stop` puis relance).";
@@ -36,14 +46,21 @@ pub fn needs_setup(cfg: &Config) -> bool {
         || uses_play_store(cfg)
 }
 
-/// Installation si besoin, caméra, démarrage, lancement de l'appli, fenêtre ;
-/// puis arrêt de l'émulateur (seulement si RiotDroid l'a lui-même démarré) et
-/// enfin libération de la caméra.
+/// Installation si besoin, caméra, démarrage, ouverture du compte `sel`,
+/// lancement de l'appli, fenêtre ; puis arrêt de l'émulateur (seulement si
+/// RiotDroid l'a lui-même démarré) et enfin libération de la caméra.
 pub fn run_all(
     r: &dyn CommandRunner,
     cfg: &Config,
     window: &dyn Fn(&Config) -> anyhow::Result<()>,
+    sel: &Selection,
 ) -> anyhow::Result<()> {
+    let reg_path =
+        accounts_path().ok_or_else(|| anyhow::anyhow!("Dossier de configuration introuvable."))?;
+    let shortcut = |name: &str| create_shortcut(r, &std::env::current_exe()?, Some(name));
+    let enter = |r: &dyn CommandRunner, cfg: &Config, sel: &Selection| {
+        account_ops::enter(r, cfg, &reg_path, sel, &shortcut)
+    };
     run_all_with(
         r,
         cfg,
@@ -51,9 +68,12 @@ pub fn run_all(
         &setup::run_setup,
         &emulator::start,
         &camera::prepare_camera,
+        &enter,
+        sel,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_all_with(
     r: &dyn CommandRunner,
     cfg: &Config,
@@ -61,6 +81,8 @@ pub fn run_all_with(
     setup: &dyn Fn(&dyn CommandRunner, &Config) -> anyhow::Result<()>,
     start: &StartFn<'_>,
     camera: &CameraFn<'_>,
+    enter: &EnterFn<'_>,
+    sel: &Selection,
 ) -> anyhow::Result<()> {
     if needs_setup(cfg) {
         setup(r, cfg)?;
@@ -89,9 +111,14 @@ pub fn run_all_with(
     // Le garde arrête l'émulateur démarré par RiotDroid à la sortie de la
     // fonction, y compris si la fenêtre panique.
     let _guard = child.map(|child| EmulatorGuard { r, cfg, child });
-    // L'erreur de la fenêtre ou du lancement l'emporte sur celle de l'arrêt
-    // (affichée seulement).
-    app::launch(r, cfg).and_then(|()| window(cfg))
+    // Une erreur de l'ouverture du compte, du lancement ou de la fenêtre
+    // l'emporte sur celle de l'arrêt (affichée seulement).
+    let account = enter(r, cfg, sel)?;
+    let window_cfg = Config {
+        account_name: Some(account.name),
+        ..cfg.clone()
+    };
+    app::launch(r, cfg).and_then(|()| window(&window_cfg))
 }
 
 /// Arrête l'émulateur que RiotDroid a démarré quand il est détruit.

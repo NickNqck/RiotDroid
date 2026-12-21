@@ -112,3 +112,21 @@ fn camera_webcam_is_never_read_from_file() {
     std::fs::write(&path, "camera_webcam = \"webcam0\"\n").unwrap();
     assert_eq!(Config::load_or_default(&path).unwrap().camera_webcam, None);
 }
+
+#[test]
+fn account_name_is_never_read_from_file() {
+    assert_eq!(Config::default().account_name, None);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "account_name = \"x\"\n").unwrap();
+    assert_eq!(Config::load_or_default(&path).unwrap().account_name, None);
+}
+
+#[test]
+fn window_title_names_the_account() {
+    use riotdroid::window::window_title;
+    let mut c = Config::default();
+    assert_eq!(window_title(&c), "RiotDroid — Riot Mobile");
+    c.account_name = Some("Élise".to_string());
+    assert_eq!(window_title(&c), "RiotDroid — Élise");
+}

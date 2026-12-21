@@ -1,6 +1,8 @@
+use riotdroid::accounts::Account;
 use riotdroid::camera::ActiveCamera;
 use riotdroid::config::Config;
 use riotdroid::flow::{needs_setup, reuse_warning, run_all_with};
+use riotdroid::menu::Selection;
 use riotdroid::runner::{CommandRunner, FakeRunner, Output};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -86,6 +88,22 @@ fn reused(_: &dyn CommandRunner, _: &Config) -> anyhow::Result<Option<Child>> {
     Ok(None)
 }
 
+fn main_account() -> Account {
+    Account {
+        name: "Main".to_string(),
+        user: 10,
+    }
+}
+
+fn main_sel() -> Selection {
+    Selection::Existing(main_account())
+}
+
+/// Ouverture de compte factice : rend toujours le compte « Main ».
+fn fake_enter(_: &dyn CommandRunner, _: &Config, _: &Selection) -> anyhow::Result<Account> {
+    Ok(main_account())
+}
+
 #[test]
 fn needs_setup_detects_each_missing_piece() {
     let dir = tempfile::tempdir().unwrap();
@@ -137,6 +155,8 @@ fn missing_app_stops_emulator_without_window() {
         &no_setup,
         &started,
         &no_camera,
+        &fake_enter,
+        &main_sel(),
     )
     .unwrap_err();
     assert_eq!(format!("{err:#}"), riotdroid::app::NOT_INSTALLED);
@@ -156,6 +176,8 @@ fn window_error_still_stops_emulator() {
         &no_setup,
         &started,
         &no_camera,
+        &fake_enter,
+        &main_sel(),
     )
     .unwrap_err();
     assert!(err.to_string().contains("fenêtre cassée"));
@@ -168,7 +190,17 @@ fn window_ok_stops_emulator_we_started() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = installed_cfg(dir.path());
     let r = running_fake(true);
-    run_all_with(&r, &cfg, &|_| Ok(()), &no_setup, &started, &no_camera).unwrap();
+    run_all_with(
+        &r,
+        &cfg,
+        &|_| Ok(()),
+        &no_setup,
+        &started,
+        &no_camera,
+        &fake_enter,
+        &main_sel(),
+    )
+    .unwrap();
     assert_eq!(kill_calls(&r), 1);
 }
 
@@ -205,6 +237,8 @@ fn launch_error_still_stops_emulator() {
         &no_setup,
         &started,
         &no_camera,
+        &fake_enter,
+        &main_sel(),
     )
     .unwrap_err();
     assert!(err.to_string().contains("pm list packages"), "{err:#}");
@@ -231,6 +265,8 @@ fn stop_error_does_not_hide_window_error() {
         &no_setup,
         &started,
         &no_camera,
+        &fake_enter,
+        &main_sel(),
     )
     .unwrap_err();
     assert!(err.to_string().contains("fenêtre cassée"));
@@ -241,7 +277,17 @@ fn reused_emulator_is_left_running() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = installed_cfg(dir.path());
     let r = running_fake(true);
-    run_all_with(&r, &cfg, &|_| Ok(()), &no_setup, &reused, &no_camera).unwrap();
+    run_all_with(
+        &r,
+        &cfg,
+        &|_| Ok(()),
+        &no_setup,
+        &reused,
+        &no_camera,
+        &fake_enter,
+        &main_sel(),
+    )
+    .unwrap();
     assert_eq!(kill_calls(&r), 0);
 }
 
@@ -268,6 +314,8 @@ fn missing_avd_triggers_setup_before_start() {
             Ok(None)
         },
         &no_camera,
+        &fake_enter,
+        &main_sel(),
     )
     .unwrap();
     assert_eq!(*order.borrow(), ["setup", "start", "window"]);
@@ -288,6 +336,8 @@ fn setup_error_stops_everything() {
         &|_, _| Err(anyhow::anyhow!("setup raté")),
         &|_, _| panic!("pas de start"),
         &|_, _| panic!("pas de caméra"),
+        &fake_enter,
+        &main_sel(),
     )
     .unwrap_err();
     assert!(err.to_string().contains("setup raté"));
@@ -307,6 +357,8 @@ fn window_panic_still_stops_emulator() {
             &no_setup,
             &started,
             &no_camera,
+            &fake_enter,
+            &main_sel(),
         )
     }));
     assert!(res.is_err());
@@ -350,6 +402,8 @@ fn webcam_reaches_emulator_start() {
             *released.borrow_mut() = Some(seen);
             Some(cam)
         },
+        &fake_enter,
+        &main_sel(),
     )
     .unwrap();
     assert_eq!(*seen_webcam.borrow(), Some(Some("webcam1".to_string())));
@@ -379,6 +433,8 @@ fn no_camera_starts_like_v1() {
             order.borrow_mut().push("camera");
             None
         },
+        &fake_enter,
+        &main_sel(),
     )
     .unwrap();
     assert_eq!(*order.borrow(), ["camera", "start", "window"]);
@@ -408,6 +464,8 @@ fn camera_is_prepared_after_setup() {
             order.borrow_mut().push("camera");
             None
         },
+        &fake_enter,
+        &main_sel(),
     )
     .unwrap();
     assert_eq!(*order.borrow(), ["setup", "camera", "start"]);
@@ -420,11 +478,20 @@ fn camera_released_after_emulator_stop() {
     let cfg = installed_cfg(dir.path());
     let r = Rc::new(running_fake(true));
     let released = RefCell::new(None);
-    run_all_with(&*r, &cfg, &|_| Ok(()), &no_setup, &started, &|_, _| {
-        let (cam, seen) = fake_camera(&r);
-        *released.borrow_mut() = Some(seen);
-        Some(cam)
-    })
+    run_all_with(
+        &*r,
+        &cfg,
+        &|_| Ok(()),
+        &no_setup,
+        &started,
+        &|_, _| {
+            let (cam, seen) = fake_camera(&r);
+            *released.borrow_mut() = Some(seen);
+            Some(cam)
+        },
+        &fake_enter,
+        &main_sel(),
+    )
     .unwrap();
     // Libérée une fois l'émulateur arrêté (`emu kill` déjà envoyé).
     assert_eq!(released.borrow().as_ref().unwrap().get(), Some(1));
@@ -448,6 +515,8 @@ fn camera_released_on_window_error() {
             *released.borrow_mut() = Some(seen);
             Some(cam)
         },
+        &fake_enter,
+        &main_sel(),
     )
     .unwrap_err();
     assert!(err.to_string().contains("fenêtre cassée"));
@@ -471,6 +540,8 @@ fn camera_released_on_start_error() {
             *released.borrow_mut() = Some(seen);
             Some(cam)
         },
+        &fake_enter,
+        &main_sel(),
     )
     .unwrap_err();
     assert!(err.to_string().contains("démarrage raté"));
@@ -498,6 +569,8 @@ fn reused_emulator_with_camera_is_reported() {
             *released.borrow_mut() = Some(seen);
             Some(cam)
         },
+        &fake_enter,
+        &main_sel(),
     )
     .unwrap();
     assert_eq!(kill_calls(&r), 0);
@@ -508,4 +581,115 @@ fn reused_emulator_with_camera_is_reported() {
     assert_eq!(reuse_warning(true, true), None);
     assert_eq!(reuse_warning(false, false), None);
     assert_eq!(reuse_warning(false, true), None);
+}
+
+#[test]
+fn account_title_reaches_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installed_cfg(dir.path());
+    assert_eq!(cfg.account_name, None);
+    let r = running_fake(true);
+    let seen = RefCell::new(None);
+    run_all_with(
+        &r,
+        &cfg,
+        &|c| {
+            *seen.borrow_mut() = Some(c.account_name.clone());
+            Ok(())
+        },
+        &no_setup,
+        &reused,
+        &no_camera,
+        &fake_enter,
+        &main_sel(),
+    )
+    .unwrap();
+    assert_eq!(*seen.borrow(), Some(Some("Main".to_string())));
+}
+
+#[test]
+fn enter_runs_after_start_and_before_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installed_cfg(dir.path());
+    let r = running_fake(true);
+    let order = RefCell::new(Vec::new());
+    // `launch` a eu lieu si `monkey` a déjà été appelé.
+    let launched = |r: &FakeRunner| {
+        r.calls()
+            .iter()
+            .any(|(_, a)| a.iter().any(|s| s == "monkey"))
+    };
+    run_all_with(
+        &r,
+        &cfg,
+        &|_| {
+            if launched(&r) {
+                order.borrow_mut().push("launch");
+            }
+            order.borrow_mut().push("window");
+            Ok(())
+        },
+        &no_setup,
+        &|_, _| {
+            order.borrow_mut().push("start");
+            Ok(None)
+        },
+        &no_camera,
+        &|_, _, sel| {
+            assert_eq!(sel, &main_sel());
+            assert!(!launched(&r), "enter avant launch");
+            order.borrow_mut().push("enter");
+            Ok(main_account())
+        },
+        &main_sel(),
+    )
+    .unwrap();
+    assert_eq!(*order.borrow(), ["start", "enter", "launch", "window"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn enter_error_stops_emulator_and_releases_camera() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installed_cfg(dir.path());
+    let r = Rc::new(running_fake(true));
+    let order = Rc::new(RefCell::new(Vec::new()));
+    let (o1, o2, o3) = (Rc::clone(&order), Rc::clone(&order), Rc::clone(&order));
+    let r2 = Rc::clone(&r);
+    let err = run_all_with(
+        &*r,
+        &cfg,
+        &|_| panic!("la fenêtre ne doit pas s'ouvrir"),
+        &no_setup,
+        &move |rr, c| {
+            o1.borrow_mut().push("start".to_string());
+            started(rr, c)
+        },
+        &move |_, _| {
+            let (o, r) = (Rc::clone(&o2), Rc::clone(&r2));
+            Some(ActiveCamera::new(
+                "webcam1".to_string(),
+                Box::new(move || {
+                    if kill_calls(&r) == 1 {
+                        o.borrow_mut().push("emu kill".to_string());
+                    }
+                    o.borrow_mut().push("release".to_string());
+                }),
+            ))
+        },
+        &move |_, _, _| {
+            o3.borrow_mut().push("enter".to_string());
+            Err(anyhow::anyhow!("compte introuvable"))
+        },
+        &main_sel(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("compte introuvable"), "{err:#}");
+    assert_eq!(*order.borrow(), ["start", "enter", "emu kill", "release"]);
+    assert!(
+        !r.calls()
+            .iter()
+            .any(|(_, a)| a.iter().any(|s| s == "monkey")),
+        "Riot Mobile ne doit pas être lancé"
+    );
 }

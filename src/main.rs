@@ -6,6 +6,7 @@ use riotdroid::camera;
 use riotdroid::config::{default_config_path, Config};
 use riotdroid::doctor::{run_doctor, Check};
 use riotdroid::emulator;
+use riotdroid::menu::{self, select_named};
 use riotdroid::run_all;
 use riotdroid::runner::SystemRunner;
 use riotdroid::setup::run_setup;
@@ -21,6 +22,10 @@ use std::path::{Path, PathBuf};
     about = "Riot Mobile sur PC via l'émulateur Android officiel"
 )]
 struct Cli {
+    /// Ouvre directement ce compte Riot, sans menu (c'est ce qu'utilisent les
+    /// raccourcis des comptes)
+    #[arg(long = "compte", value_name = "NOM")]
+    compte: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -239,9 +244,17 @@ fn stop() -> i32 {
     }
 }
 
-/// Démarre tout, affiche Riot Mobile, puis éteint l'émulateur qu'on a démarré.
-fn run() -> i32 {
+/// Choisit le compte (`account`, sinon menu de la console), démarre tout,
+/// affiche Riot Mobile, puis éteint l'émulateur qu'on a démarré.
+fn run(account: Option<&str>) -> i32 {
     let result = Config::load_or_default(&default_config_path()).and_then(|cfg| {
+        // Registre lu et compte choisi avant le démarrage de l'émulateur : un
+        // compte inconnu ou un registre illisible n'allume rien.
+        let reg = Registry::load(&registry_path()?)?;
+        let sel = match account {
+            Some(name) => select_named(&reg, name)?,
+            None => menu::choose(&reg, &mut std::io::stdin().lock(), &mut std::io::stdout())?,
+        };
         // Ctrl+C ou fermeture de la console : arrête notre appareil virtuel (sans
         // effet s'il ne tourne pas, ni si adb n'est pas encore installé), ferme
         // l'instance OBS de RiotDroid, puis quitte avec le code habituel 130.
@@ -257,7 +270,7 @@ fn run() -> i32 {
         }) {
             eprintln!("Ctrl+C ne pourra pas arrêter l'émulateur : {e}");
         }
-        run_all(&SystemRunner, &cfg, &run_window)
+        run_all(&SystemRunner, &cfg, &run_window, &sel)
     });
     match result {
         Ok(()) => 0,
@@ -296,8 +309,14 @@ fn wait_for_enter() {
 }
 
 fn main() {
-    let double_click = std::env::args_os().len() <= 1;
     let cli = Cli::parse();
+    // Double-clic ou raccourci du bureau (sans commande) : la console reste
+    // ouverte à la fin pour qu'on puisse lire un éventuel message d'erreur.
+    let double_click = cli.command.is_none();
+    if cli.compte.is_some() && !matches!(cli.command, None | Some(Command::Run)) {
+        eprintln!("✘ L'option --compte ne sert qu'au lancement : `riotdroid --compte <nom>`.");
+        std::process::exit(2);
+    }
     let code = match cli.command.unwrap_or(Command::Run) {
         Command::Doctor => doctor(),
         Command::Setup => setup(),
@@ -311,7 +330,7 @@ fn main() {
         } => remove_account(&nom),
         Command::Start => start(),
         Command::Stop => stop(),
-        Command::Run => run(),
+        Command::Run => run(cli.compte.as_deref()),
         Command::Install { fichier } => install(&fichier),
     };
     if double_click {

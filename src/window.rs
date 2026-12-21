@@ -24,6 +24,15 @@ use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowId};
 
 const TITLE: &str = "RiotDroid — Riot Mobile";
+
+/// Titre de la fenêtre : « RiotDroid — <nom du compte> », ou le titre
+/// habituel sans compte.
+pub fn window_title(cfg: &Config) -> String {
+    match &cfg.account_name {
+        Some(name) => format!("RiotDroid — {name}"),
+        None => TITLE.to_string(),
+    }
+}
 const TITLE_LOST: &str = "RiotDroid — connexion perdue, reconnexion…";
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -150,7 +159,9 @@ pub fn run_window(cfg: &Config) -> anyhow::Result<()> {
     let shared = Arc::new(Shared::default());
     let (action_tx, action_rx) = mpsc::unbounded_channel::<Action>();
     let (stop_tx, stop_rx) = watch::channel(false);
+    let title = window_title(cfg);
     let link = Link {
+        title: title.clone(),
         port: cfg.grpc_port,
         flip: cfg.flip_frames,
         shared: Arc::clone(&shared),
@@ -172,6 +183,7 @@ pub fn run_window(cfg: &Config) -> anyhow::Result<()> {
         shared,
         actions: action_tx,
         error: None,
+        title,
     };
     let run_result = event_loop.run_app(&mut app);
     let window_error = app.error.take();
@@ -204,6 +216,8 @@ pub fn run_window(cfg: &Config) -> anyhow::Result<()> {
 
 /// Ce dont le thread gRPC a besoin pour parler à la fenêtre.
 struct Link {
+    /// Titre rendu à la fenêtre à chaque connexion (reconnexion comprise).
+    title: String,
     port: u16,
     flip: bool,
     shared: Arc<Shared>,
@@ -261,7 +275,7 @@ async fn session(
     }
     let mut stream = Box::pin(emu.frames(0).await?);
     // Boucle d'événements fermée : la fin de session vient du canal des actions.
-    let _ = link.proxy.send_event(UserEvent::Status(TITLE.to_string()));
+    let _ = link.proxy.send_event(UserEvent::Status(link.title.clone()));
     let mut input_emu = emu.clone();
 
     let frames = async {
@@ -312,6 +326,8 @@ struct WindowApp {
     actions: mpsc::UnboundedSender<Action>,
     /// Erreur fatale de la fenêtre, rendue par `run_window`.
     error: Option<anyhow::Error>,
+    /// Titre de la fenêtre (avec le nom du compte).
+    title: String,
 }
 
 impl WindowApp {
@@ -320,7 +336,7 @@ impl WindowApp {
         // d'estimation, corrigée ensuite si elle s'ouvre sur un autre écran.
         let (w, h) = size_for(event_loop.primary_monitor());
         let attrs = Window::default_attributes()
-            .with_title(TITLE)
+            .with_title(self.title.as_str())
             .with_inner_size(LogicalSize::new(w, h))
             .with_resizable(true);
         let window = Rc::new(

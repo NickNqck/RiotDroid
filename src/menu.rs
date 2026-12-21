@@ -86,3 +86,18 @@ pub fn choose(
         writeln!(out, "Choix invalide.")?;
     }
 }
+
+/// Compte demandé par `--compte <nom>` (casse ignorée) ; inconnu → erreur
+/// qui liste les comptes du registre.
+pub fn select_named(reg: &Registry, name: &str) -> anyhow::Result<Selection> {
+    if let Some(account) = reg.find(name) {
+        return Ok(Selection::Existing(account.clone()));
+    }
+    let known = if reg.accounts.is_empty() {
+        "Aucun compte.".to_string()
+    } else {
+        let names: Vec<&str> = reg.accounts.iter().map(|a| a.name.as_str()).collect();
+        format!("Comptes : {}.", names.join(", "))
+    };
+    bail!("Compte « {name} » inconnu. {known}")
+}

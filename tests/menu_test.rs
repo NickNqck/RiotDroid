@@ -1,5 +1,5 @@
 use riotdroid::accounts::{Account, Registry};
-use riotdroid::menu::{choose, Selection};
+use riotdroid::menu::{choose, select_named, Selection};
 use std::io::Cursor;
 
 fn reg(names: &[&str]) -> Registry {
@@ -84,4 +84,29 @@ fn closed_input_is_an_error() {
         let (res, _) = run(&r, input);
         assert_eq!(res.unwrap_err().to_string(), "Aucun compte choisi.");
     }
+}
+
+#[test]
+fn named_account_is_found_ignoring_case() {
+    let r = reg(&["Main", "Mon Smurf"]);
+    assert_eq!(
+        select_named(&r, "mon smurf").unwrap(),
+        Selection::Existing(Account {
+            name: "Mon Smurf".to_string(),
+            user: 11,
+        })
+    );
+}
+
+#[test]
+fn unknown_named_account_lists_accounts() {
+    let r = reg(&["A", "B"]);
+    let err = select_named(&r, "X").unwrap_err();
+    assert_eq!(err.to_string(), "Compte « X » inconnu. Comptes : A, B.");
+}
+
+#[test]
+fn unknown_named_account_without_accounts() {
+    let err = select_named(&Registry::default(), "X").unwrap_err();
+    assert_eq!(err.to_string(), "Compte « X » inconnu. Aucun compte.");
 }
