@@ -91,9 +91,9 @@ Seule la préparation d'Android ouvre une fenêtre noire où tu as quelque chose
 
 ### Ouvrir et changer de compte
 
-Clique sur « Ouvrir » (ou double-clique sur la ligne du compte). La ligne passe par « Démarrage… » puis « Ouverture… », et enfin « Ouvert ». Le démarrage d'Android peut prendre jusqu'à 180 s.
+Clique sur « Ouvrir » (ou double-clique sur la ligne du compte). La ligne affiche « Démarrage… », puis « Ouvert ». Le démarrage d'Android peut prendre jusqu'à 180 s.
 
-Pour changer de compte, clique sur « Ouvrir » à côté d'un autre : la fenêtre de Riot Mobile bascule dessus. Sur le compte ouvert, le bouton devient « Afficher » et ramène Riot Mobile au premier plan.
+Pour changer de compte, clique sur « Ouvrir » à côté d'un autre : la fenêtre de Riot Mobile bascule dessus, et sa ligne passe par « Ouverture… » avant « Ouvert ». Sur le compte ouvert, le bouton devient « Afficher » et ramène Riot Mobile au premier plan.
 
 ### Ajouter un compte
 
