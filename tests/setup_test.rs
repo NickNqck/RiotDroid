@@ -1251,3 +1251,129 @@ fn setup_offers_camera_once() {
         assert_eq!(attempts.get(), i32::from(installs), "{state:?}");
     }
 }
+
+/// Appareil incomplet (sans `riotdroid.ini`) ; `userdata` : nom du fichier de données.
+fn make_broken_avd(cfg: &Config, userdata: Option<&str>) {
+    std::fs::create_dir_all(avd_dir(cfg)).unwrap();
+    std::fs::write(avd_dir(cfg).join("config.ini"), "").unwrap();
+    if let Some(name) = userdata {
+        std::fs::write(avd_dir(cfg).join(name), "comptes").unwrap();
+    }
+}
+
+#[test]
+fn user_data_is_found_by_file_name_prefix() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = cfg_in(tmp.path());
+    assert!(!has_user_data(&cfg));
+    make_broken_avd(&cfg, Some("userdata.img"));
+    assert!(!has_user_data(&cfg));
+    for name in ["userdata-qemu.img", "userdata-qemu.img.qcow2"] {
+        let file = avd_dir(&cfg).join(name);
+        std::fs::write(&file, "").unwrap();
+        assert!(has_user_data(&cfg), "{name}");
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
+#[test]
+fn broken_device_with_data_is_kept_when_refused() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = cfg_in(tmp.path());
+    install_fake_tools(&cfg);
+    make_broken_avd(&cfg, Some("userdata-qemu.img.qcow2"));
+    let r = FakeRunner::new();
+    let asked = RefCell::new(Vec::new());
+    let no = |q: &str| {
+        asked.borrow_mut().push(q.to_string());
+        false
+    };
+    let doctor = || -> Vec<Check> { panic!("pas de diagnostic après un refus") };
+    let err = run_setup_with(
+        &r,
+        &cfg,
+        &doctor,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &no,
+        None,
+        &no_camera,
+    )
+    .unwrap_err();
+    assert_eq!(
+        format!("{err:#}"),
+        format!(
+            "Appareil Android gardé tel quel, avec les données de tes comptes. Il manque un de ses fichiers de réglages : ne relance pas l'installation sans avoir sauvegardé le dossier « {} ».",
+            avd_home(&cfg).display()
+        )
+    );
+    assert_eq!(*asked.borrow(), [RECREATE.to_string()]);
+    assert!(r.calls().is_empty());
+    assert_eq!(
+        std::fs::read_to_string(avd_dir(&cfg).join("userdata-qemu.img.qcow2")).unwrap(),
+        "comptes"
+    );
+}
+
+#[test]
+fn broken_device_with_data_is_recreated_when_accepted() {
+    assert_eq!(
+        RECREATE,
+        "L'appareil Android est incomplet, mais il contient encore les données de tes comptes. Le recréer les effacera toutes. Continuer ? (o/N)"
+    );
+    let tmp = TempDir::new().unwrap();
+    let cfg = cfg_in(tmp.path());
+    install_fake_tools(&cfg);
+    make_broken_avd(&cfg, Some("userdata-qemu.img.qcow2"));
+    let r = Recorder::new(&cfg, true);
+    program_full_install(&r.inner);
+    let asked = RefCell::new(Vec::new());
+    let accept = |q: &str| {
+        asked.borrow_mut().push(q.to_string());
+        true
+    };
+    run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &accept,
+        None,
+        &no_camera,
+    )
+    .unwrap();
+    assert_eq!(*asked.borrow(), [RECREATE.to_string()]);
+    assert!(r
+        .inner
+        .calls()
+        .iter()
+        .any(|(p, a)| p.to_string_lossy().contains("avdmanager")
+            && strs(a).contains(&"create".to_string())));
+}
+
+#[test]
+fn broken_device_without_data_is_recreated_silently() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = cfg_in(tmp.path());
+    install_fake_tools(&cfg);
+    make_broken_avd(&cfg, None);
+    let r = Recorder::new(&cfg, true);
+    program_full_install(&r.inner);
+    let never = |q: &str| -> bool { panic!("aucune question attendue : {q}") };
+    run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &never,
+        None,
+        &no_camera,
+    )
+    .unwrap();
+    assert!(avd_complete(&cfg));
+}

@@ -1,7 +1,8 @@
 //! `riotdroid setup` : outils du SDK, licences, paquets et appareil virtuel.
 
 use crate::avd::{
-    avd_complete, avd_dir, avd_home, patch_config_ini, uses_play_store, AVD_OVERRIDES,
+    avd_complete, avd_dir, avd_home, has_user_data, patch_config_ini, uses_play_store,
+    AVD_OVERRIDES,
 };
 use crate::camera_install::{self, InstallState};
 use crate::config::Config;
@@ -22,10 +23,20 @@ pub const OLD_SYSTEM_IMAGE: &str = "system-images;android-34;google_apis_playsto
 
 /// Question posée avant de recréer un appareil fait avec l'image Play Store.
 pub const MIGRATION: &str = "L'appareil virtuel utilise l'image avec Play Store, qui demande un compte Google. Il va être recréé sans Play Store : les données de l'émulateur seront effacées et l'ancienne image (~1,5 Go) supprimée. Continuer ? (o/N)";
+/// Question posée avant de recréer un appareil incomplet qui contient des données.
+pub const RECREATE: &str = "L'appareil Android est incomplet, mais il contient encore les données de tes comptes. Le recréer les effacera toutes. Continuer ? (o/N)";
 /// Question posée quand la caméra n'est pas installée ou pas à jour.
 const CAMERA_QUESTION: &str = "Installer la caméra RiotDroid (scan des QR codes) ? Windows demandera les droits administrateur. [o/N]";
 /// Erreur quand la migration est refusée.
 pub const REFUSED: &str = "Appareil virtuel gardé tel quel. RiotDroid ne peut pas l'utiliser sans compte Google : relance `riotdroid setup` pour le remplacer.";
+/// Erreur quand la recréation d'un appareil qui contient des données est refusée.
+fn kept(avd_home: &Path) -> String {
+    format!(
+        "Appareil Android gardé tel quel, avec les données de tes comptes. Il manque un de ses fichiers de réglages : ne relance pas l'installation sans avoir sauvegardé le dossier « {} ».",
+        avd_home.display()
+    )
+}
+
 const BASE_PACKAGES: [&str; 2] = ["platform-tools", "emulator"];
 
 /// Variables d'environnement des outils du SDK (l'appareil reste dans le dossier RiotDroid).
@@ -152,7 +163,8 @@ fn ask_console(question: &str) -> bool {
 /// `java_home` : JDK validé par le diagnostic, transmis comme `JAVA_HOME` à
 /// sdkmanager et avdmanager. `shortcut` crée le raccourci du bureau (son échec
 /// n'arrête pas l'installation). `confirm` pose une question oui/non (migration
-/// d'un appareil fait avec l'image Play Store). `camera` est l'état de la webcam
+/// d'un appareil fait avec l'image Play Store, recréation d'un appareil
+/// incomplet qui contient des données, caméra). `camera` est l'état de la webcam
 /// (`None` hors de Windows) et `install_camera` l'installe si on l'accepte (son
 /// échec n'arrête pas l'installation).
 #[allow(clippy::too_many_arguments)]
@@ -175,6 +187,11 @@ pub fn run_setup_with(
             bail!("{REFUSED}");
         }
         stop_if_installed(r, cfg)?;
+    }
+    // Appareil incomplet avec des données : recréé seulement avec l'accord de
+    // l'utilisateur. La question de migration annonce déjà leur effacement.
+    if !migrate && !avd_complete(cfg) && has_user_data(cfg) && !confirm(RECREATE) {
+        bail!("{}", kept(&avd_home(cfg)));
     }
 
     let failures: Vec<String> = doctor()

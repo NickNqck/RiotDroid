@@ -14,7 +14,7 @@ pub const PS_HYPERVISOR: &str = "(Get-CimInstance Win32_ComputerSystem).Hypervis
 const MIN_JAVA: u32 = 17;
 const MIN_FREE_BYTES: u64 = 15 * 1024 * 1024 * 1024;
 
-const FIX_SVM: &str = "Active « SVM Mode » dans le BIOS de ta carte MSI (touche Suppr au démarrage → OC → Advanced CPU Configuration → SVM Mode : Enabled), puis redémarre.";
+const FIX_SVM: &str = "Active la virtualisation dans le BIOS de ton PC (« SVM Mode » sur AMD, « Intel VT-x » sur Intel), puis redémarre.";
 pub const FIX_HYPERVISOR: &str = "Lance en administrateur : `dism /online /enable-feature /featurename:HypervisorPlatform /all` puis redémarre.";
 const FIX_JAVA: &str =
     "Installe Java 17 ou plus récent et ajoute-le au PATH (ou définis JAVA_HOME).";

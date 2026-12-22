@@ -32,6 +32,20 @@ pub fn avd_complete(cfg: &Config) -> bool {
             .is_file()
 }
 
+/// Vrai si l'appareil contient des données (dont les comptes) : un fichier dont
+/// le nom commence par `userdata-qemu.img` dans le dossier `.avd`.
+pub fn has_user_data(cfg: &Config) -> bool {
+    let Ok(entries) = std::fs::read_dir(avd_dir(cfg)) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        e.file_name()
+            .to_string_lossy()
+            .starts_with("userdata-qemu.img")
+            && e.path().is_file()
+    })
+}
+
 /// Vrai si l'appareil a été fait avec l'image Play Store (`google_apis_playstore`
 /// dans `image.sysdir.1`, ou `PlayStore.enabled=yes` dans `config.ini`).
 /// Sans `config.ini`, faux.

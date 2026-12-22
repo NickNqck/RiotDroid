@@ -113,7 +113,8 @@ fn svm_off_gives_bios_fix() {
     let checks = run_doctor_with(&r, &cfg(), None, None);
     let f = fails(&checks);
     assert!(
-        f.iter().any(|(_, fix)| fix.contains("SVM Mode")),
+        f.iter()
+            .any(|(_, fix)| fix.contains("SVM Mode") && fix.contains("Intel VT-x")),
         "{checks:?}"
     );
 }

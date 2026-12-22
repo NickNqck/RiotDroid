@@ -1,0 +1,12 @@
+# Ne jamais modifier : contrat de compatibilité.
+[[compte]]
+nom = "Test"
+utilisateur = 10
+
+[[compte]]
+nom = "Élise Main"
+utilisateur = 11
+
+[[compte]]
+nom = "smurf_2-b"
+utilisateur = 12
