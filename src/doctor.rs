@@ -1,5 +1,6 @@
 //! Diagnostic de la machine (`riotdroid doctor`) : virtualisation, Java, disque.
 
+use crate::camera_install::{self, InstallState};
 use crate::config::Config;
 use crate::runner::{CommandRunner, Output};
 use crate::sdk::SdkPaths;
@@ -17,6 +18,7 @@ const FIX_SVM: &str = "Active « SVM Mode » dans le BIOS de ta carte MSI (touch
 pub const FIX_HYPERVISOR: &str = "Lance en administrateur : `dism /online /enable-feature /featurename:HypervisorPlatform /all` puis redémarre.";
 const FIX_JAVA: &str =
     "Installe Java 17 ou plus récent et ajoute-le au PATH (ou définis JAVA_HOME).";
+const FIX_CAMERA: &str = "riotdroid camera installer";
 const FIX_DISK: &str = "Libère au moins 15 Go sur le disque qui contient le SDK, ou change `sdk_dir` dans config.toml.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,11 +233,26 @@ fn check_disk(r: &dyn CommandRunner, cfg: &Config) -> Check {
     }
 }
 
-/// Comme `run_doctor`, avec `JAVA_HOME` fourni (testable sans toucher l'environnement).
+/// La caméra est facultative : un avertissement au plus.
+fn check_camera(state: InstallState) -> Check {
+    let what = match state {
+        InstallState::Ready => return Check::Ok("Caméra RiotDroid installée.".to_string()),
+        InstallState::Missing => "La caméra RiotDroid n'est pas installée.",
+        InstallState::Outdated => "La caméra RiotDroid n'est pas à jour.",
+    };
+    Check::Warn {
+        what: what.to_string(),
+        fix: FIX_CAMERA.to_string(),
+    }
+}
+
+/// Comme `run_doctor`, avec `JAVA_HOME` et l'état de la caméra fournis (testable
+/// sans toucher la machine). `camera` vaut `None` hors de Windows.
 pub fn run_doctor_with(
     r: &dyn CommandRunner,
     cfg: &Config,
     java_home: Option<PathBuf>,
+    camera: Option<InstallState>,
 ) -> Vec<Check> {
     let firmware = ps_bool(r, PS_FIRMWARE);
     let hypervisor = ps_bool(r, PS_HYPERVISOR);
@@ -271,6 +288,9 @@ pub fn run_doctor_with(
     });
     checks.push(check_java(r, java_home.as_deref()).0);
     checks.push(check_disk(r, cfg));
+    if let Some(state) = camera.filter(|_| cfg.camera) {
+        checks.push(check_camera(state));
+    }
     checks
 }
 
@@ -278,5 +298,6 @@ pub fn run_doctor(r: &dyn CommandRunner, cfg: &Config) -> Vec<Check> {
     let java_home = std::env::var_os("JAVA_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
-    run_doctor_with(r, cfg, java_home)
+    let camera = camera_install::install_dir().map(|dir| camera_install::state(&dir));
+    run_doctor_with(r, cfg, java_home, camera)
 }

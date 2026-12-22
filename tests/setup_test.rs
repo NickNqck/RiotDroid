@@ -1,4 +1,5 @@
 use riotdroid::avd::*;
+use riotdroid::camera_install::InstallState;
 use riotdroid::config::Config;
 use riotdroid::doctor::Check;
 use riotdroid::runner::CommandRunner;
@@ -61,6 +62,10 @@ fn yes(_: &str) -> bool {
 
 fn no_fetch(_: &Config) -> anyhow::Result<()> {
     panic!("fetch_tools ne doit pas être appelé");
+}
+
+fn no_camera(_: &dyn CommandRunner) -> anyhow::Result<()> {
+    panic!("la caméra ne doit pas être installée");
 }
 
 const LIST_ALL: &str = "Installed packages:\n  Path | Version | Description | Location\n  ------- | ------- | ------- | -------\n  emulator | 34.2.16 | Android Emulator | emulator\n  platform-tools | 35.0.2 | Platform-Tools | platform-tools\n  system-images;android-34;google_apis;x86_64 | 12 | Google APIs Intel x86_64 Atom System Image | system-images/android-34/google_apis/x86_64\n";
@@ -166,7 +171,18 @@ fn doctor_failure_stops_setup() {
             },
         ]
     };
-    let err = run_setup_with(&r, &cfg, &doctor, &no_fetch, None, &ok_shortcut, &yes).unwrap_err();
+    let err = run_setup_with(
+        &r,
+        &cfg,
+        &doctor,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap_err();
     let msg = format!("{err:#}");
     assert!(msg.contains("Java manquant") && msg.contains("Disque plein"));
     assert!(r.calls().is_empty());
@@ -195,7 +211,18 @@ fn warning_does_not_stop_setup() {
             },
         ]
     };
-    run_setup_with(&r, &cfg, &doctor, &no_fetch, None, &ok_shortcut, &yes).unwrap();
+    run_setup_with(
+        &r,
+        &cfg,
+        &doctor,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -217,7 +244,18 @@ fn absent_tools_trigger_fetch() {
         install_fake_tools(c);
         Ok(())
     };
-    run_setup_with(&r, &cfg, &healthy, &fetch, None, &ok_shortcut, &yes).unwrap();
+    run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap();
     assert_eq!(fetched.get(), 1);
 }
 
@@ -235,7 +273,18 @@ fn present_tools_skip_fetch() {
         out(0, LIST_ALL, ""),
     );
     accel_ok(&r);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
+    run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -252,7 +301,18 @@ fn setup_never_auto_accepts_licenses() {
         out(0, LIST_ALL, ""),
     );
     accel_ok(&r);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
+    run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap();
     // run_interactive est enregistré comme run(), donc on vérifie par la liste
     // d'appels : l'appel --licenses existe, et aucun stdin n'a été fourni.
     let calls = r.calls();
@@ -331,7 +391,18 @@ fn licenses_use_inherited_stdio_runner() {
         out(0, LIST_ALL, ""),
     );
     accel_ok(&s.inner);
-    run_setup_with(&s, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
+    run_setup_with(
+        &s,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap();
     assert_eq!(s.interactive.get(), 1);
 }
 
@@ -342,7 +413,18 @@ fn refused_licenses_stop_setup() {
     install_fake_tools(&cfg);
     let r = FakeRunner::new();
     r.expect("sdkmanager.bat", &["--licenses"], out(1, "", ""));
-    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap_err();
+    let err = run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap_err();
     assert_eq!(
         format!("{err:#}"),
         "sdkmanager a échoué ou les licences n'ont pas été acceptées (code 1). Installation arrêtée."
@@ -370,7 +452,18 @@ fn installs_only_missing_packages_with_separate_args() {
     );
     accel_ok(&r);
     r.expect("sdkmanager.bat", &["platform-tools"], out(0, "", ""));
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
+    run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap();
     let calls = r.calls();
     let install = calls
         .iter()
@@ -404,7 +497,18 @@ fn failed_install_reports_exit_code() {
         &["platform-tools"],
         out(1, "", "réseau coupé"),
     );
-    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap_err();
+    let err = run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap_err();
     let msg = format!("{err:#}");
     assert_eq!(msg, "L'installation des paquets a échoué (code 1).");
 }
@@ -429,7 +533,18 @@ fn missing_config_ini_after_create_is_an_error() {
         .join("avd")
         .join("riotdroid.avd")
         .join("config.ini");
-    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap_err();
+    let err = run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap_err();
     assert!(format!("{err:#}").contains("config.ini"));
     assert_eq!(r.stdin_calls(), vec!["no\n".to_string()]);
     let calls = r.calls();
@@ -473,7 +588,18 @@ fn failed_avdmanager_reports_stderr() {
         &["create", "avd"],
         out(1, "", "paquet absent"),
     );
-    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap_err();
+    let err = run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap_err();
     assert!(format!("{err:#}").contains("paquet absent"));
 }
 
@@ -491,7 +617,18 @@ fn existing_avd_gets_patched_and_not_recreated() {
         out(0, LIST_ALL, ""),
     );
     accel_ok(&r);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
+    run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap();
     let text = std::fs::read_to_string(
         cfg.sdk_dir
             .join("avd")
@@ -524,11 +661,33 @@ fn second_setup_is_noop() {
         out(0, LIST_ALL, ""),
     );
     accel_ok(&r);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
+    run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap();
     let ini = cfg.sdk_dir.join("avd/riotdroid.avd/config.ini");
     let first = std::fs::read_to_string(&ini).unwrap();
     let before = r.calls().len();
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
+    run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap();
     assert_eq!(std::fs::read_to_string(&ini).unwrap(), first);
     // Aucun appel d'installation ni avdmanager : seulement --licenses,
     // --list_installed et la vérification de l'accélération.
@@ -652,7 +811,18 @@ fn creates_avd_with_no_on_stdin_and_patches_config() {
     install_fake_tools(&cfg);
     let r = Recorder::new(&cfg, true);
     program_full_install(&r.inner);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
+    run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap();
     assert_eq!(r.inner.stdin_calls(), vec!["no\n".to_string()]);
     let text = std::fs::read_to_string(avd_dir(&cfg).join("config.ini")).unwrap();
     assert_eq!(
@@ -669,7 +839,18 @@ fn packages_are_installed_with_visible_progress() {
     install_fake_tools(&cfg);
     let r = Recorder::new(&cfg, true);
     program_full_install(&r.inner);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
+    run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap();
     let interactive = r.interactive.borrow();
     assert!(
         interactive
@@ -692,7 +873,18 @@ fn incomplete_avd_is_recreated_with_force() {
     assert!(!avd_complete(&cfg));
     let r = Recorder::new(&cfg, true);
     program_full_install(&r.inner);
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
+    run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap();
     let calls = r.inner.calls();
     let args = calls
         .iter()
@@ -735,7 +927,18 @@ fn unusable_acceleration_after_install_stops_setup() {
         &["-accel-check"],
         out(1, "accel:\n7\nWHPX is not installed\naccel\n", ""),
     );
-    let err = run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap_err();
+    let err = run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap_err();
     let msg = format!("{err:#}");
     assert!(msg.contains(riotdroid::doctor::FIX_HYPERVISOR), "{msg}");
     assert!(!r
@@ -752,7 +955,18 @@ fn validated_java_home_is_given_to_sdk_tools() {
     let r = Recorder::new(&cfg, true);
     program_full_install(&r.inner);
     let jdk = Path::new("/jdk 21/é");
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, Some(jdk), &ok_shortcut, &yes).unwrap();
+    run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        Some(jdk),
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap();
     for arg in ["--licenses", "--list_installed", "platform-tools", "create"] {
         let env = r.env_of(arg);
         let java_home = env.iter().find(|(k, _)| k == "JAVA_HOME");
@@ -795,14 +1009,20 @@ fn setup_creates_shortcut_and_survives_its_failure() {
         calls.set(calls.get() + 1);
         Ok(std::path::PathBuf::from("C:\\Bureau\\RiotDroid.lnk"))
     };
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &shortcut, &yes).unwrap();
+    run_setup_with(
+        &r, &cfg, &healthy, &no_fetch, None, &shortcut, &yes, None, &no_camera,
+    )
+    .unwrap();
     assert_eq!(calls.get(), 1);
 
     let failing = |_: &dyn CommandRunner| {
         calls.set(calls.get() + 1);
         Err(anyhow::anyhow!("Accès refusé"))
     };
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &failing, &yes).unwrap();
+    run_setup_with(
+        &r, &cfg, &healthy, &no_fetch, None, &failing, &yes, None, &no_camera,
+    )
+    .unwrap();
     assert_eq!(calls.get(), 2);
 }
 
@@ -866,7 +1086,18 @@ fn refused_migration_touches_nothing() {
         false
     };
     let doctor = || -> Vec<Check> { panic!("pas de diagnostic après un refus") };
-    let err = run_setup_with(&r, &cfg, &doctor, &no_fetch, None, &ok_shortcut, &no).unwrap_err();
+    let err = run_setup_with(
+        &r,
+        &cfg,
+        &doctor,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &no,
+        None,
+        &no_camera,
+    )
+    .unwrap_err();
     assert_eq!(format!("{err:#}"), REFUSED);
     assert_eq!(*asked.borrow(), [MIGRATION.to_string()]);
     assert!(r.calls().is_empty());
@@ -907,7 +1138,18 @@ fn accepted_migration_recreates_and_uninstalls_old_image() {
     make_avd(&cfg, OLD_INI);
     let r = Recorder::new(&cfg, true);
     program_migration(&cfg, &r.inner, out(0, "", ""));
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
+    run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap();
     let calls: Vec<Vec<String>> = r.inner.calls().iter().map(|(_, a)| strs(a)).collect();
     let pos = |pred: &dyn Fn(&Vec<String>) -> bool| {
         calls
@@ -945,6 +1187,67 @@ fn failed_uninstall_of_old_image_is_only_a_warning() {
     make_avd(&cfg, OLD_INI);
     let r = Recorder::new(&cfg, true);
     program_migration(&cfg, &r.inner, out(1, "", "fichier verrouillé"));
-    run_setup_with(&r, &cfg, &healthy, &no_fetch, None, &ok_shortcut, &yes).unwrap();
+    run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap();
     assert!(avd_complete(&cfg) && !uses_play_store(&cfg));
+}
+
+#[test]
+fn setup_offers_camera_once() {
+    const QUESTION: &str = "Installer la caméra RiotDroid (scan des QR codes) ? Windows demandera les droits administrateur. [o/N]";
+    // (caméra activée, état, réponse, question posée, installation tentée)
+    let cases = [
+        (true, Some(InstallState::Missing), false, true, false),
+        (true, Some(InstallState::Missing), true, true, true),
+        (true, Some(InstallState::Outdated), true, true, true),
+        (true, Some(InstallState::Ready), true, false, false),
+        (true, None, true, false, false),
+        (false, Some(InstallState::Missing), true, false, false),
+    ];
+    for (camera, state, answer, asks, installs) in cases {
+        let tmp = TempDir::new().unwrap();
+        let cfg = Config {
+            camera,
+            ..cfg_in(tmp.path())
+        };
+        install_fake_tools(&cfg);
+        let r = Recorder::new(&cfg, true);
+        program_full_install(&r.inner);
+        let asked = RefCell::new(Vec::new());
+        let confirm = |q: &str| {
+            asked.borrow_mut().push(q.to_string());
+            answer
+        };
+        let attempts = Cell::new(0);
+        // L'installation échoue : l'installation de RiotDroid réussit quand même.
+        let install = |_: &dyn CommandRunner| -> anyhow::Result<()> {
+            attempts.set(attempts.get() + 1);
+            anyhow::bail!("Installation refusée ou impossible.")
+        };
+        run_setup_with(
+            &r,
+            &cfg,
+            &healthy,
+            &no_fetch,
+            None,
+            &ok_shortcut,
+            &confirm,
+            state,
+            &install,
+        )
+        .unwrap();
+        let expected: Vec<String> = asks.then(|| QUESTION.to_string()).into_iter().collect();
+        assert_eq!(*asked.borrow(), expected, "{state:?}");
+        assert_eq!(attempts.get(), i32::from(installs), "{state:?}");
+    }
 }

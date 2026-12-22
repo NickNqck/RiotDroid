@@ -1,3 +1,4 @@
+use riotdroid::camera_install::InstallState;
 use riotdroid::config::Config;
 use riotdroid::doctor::*;
 use riotdroid::runner::{FakeRunner, Output};
@@ -95,7 +96,7 @@ fn all_good_gives_no_fail() {
         Some("openjdk version \"21.0.5\""),
         50 * GIB,
     );
-    let checks = run_doctor_with(&r, &cfg(), None);
+    let checks = run_doctor_with(&r, &cfg(), None, None);
     assert!(fails(&checks).is_empty(), "{checks:?}");
 }
 
@@ -109,7 +110,7 @@ fn svm_off_gives_bios_fix() {
         Some("openjdk version \"21.0.5\""),
         50 * GIB,
     );
-    let checks = run_doctor_with(&r, &cfg(), None);
+    let checks = run_doctor_with(&r, &cfg(), None, None);
     let f = fails(&checks);
     assert!(
         f.iter().any(|(_, fix)| fix.contains("SVM Mode")),
@@ -127,7 +128,7 @@ fn hypervisor_running_counts_as_virtualization_ok() {
         Some("openjdk version \"21.0.5\""),
         50 * GIB,
     );
-    let checks = run_doctor_with(&r, &cfg(), None);
+    let checks = run_doctor_with(&r, &cfg(), None, None);
     assert!(fails(&checks).is_empty(), "{checks:?}");
 }
 
@@ -141,7 +142,7 @@ fn svm_on_but_no_windows_hypervisor_gives_dism_fix() {
         Some("openjdk version \"21.0.5\""),
         50 * GIB,
     );
-    let checks = run_doctor_with(&r, &cfg(), None);
+    let checks = run_doctor_with(&r, &cfg(), None, None);
     let f = fails(&checks);
     assert_eq!(f.len(), 1, "{checks:?}");
     assert!(f[0].1.contains("HypervisorPlatform"));
@@ -157,7 +158,7 @@ fn java_8_only_fails() {
         Some("java version \"1.8.0_421\""),
         50 * GIB,
     );
-    let checks = run_doctor_with(&r, &cfg(), None);
+    let checks = run_doctor_with(&r, &cfg(), None, None);
     let f = fails(&checks);
     assert_eq!(f.len(), 1, "{checks:?}");
     assert!(f[0].1.contains("Java 17"));
@@ -167,7 +168,7 @@ fn java_8_only_fails() {
 fn java_missing_does_not_panic() {
     let r = FakeRunner::new(); // java non programmé → Err
     healthy(&r, "True", "True", None, 50 * GIB);
-    let checks = run_doctor_with(&r, &cfg(), None);
+    let checks = run_doctor_with(&r, &cfg(), None, None);
     let f = fails(&checks);
     assert_eq!(f.len(), 1, "{checks:?}");
     assert!(f[0].1.contains("Java 17"));
@@ -183,7 +184,7 @@ fn java_home_is_tried_first_then_path() {
         Some("openjdk version \"17.0.2\""),
         50 * GIB,
     );
-    let checks = run_doctor_with(&r, &cfg(), Some(PathBuf::from("/opt/jdk")));
+    let checks = run_doctor_with(&r, &cfg(), Some(PathBuf::from("/opt/jdk")), None);
     assert!(fails(&checks).is_empty(), "{checks:?}");
     let first_java = r
         .calls()
@@ -203,7 +204,7 @@ fn low_disk_fails_with_disk_fix() {
         Some("openjdk version \"21.0.5\""),
         14 * GIB,
     );
-    let checks = run_doctor_with(&r, &cfg(), None);
+    let checks = run_doctor_with(&r, &cfg(), None, None);
     let f = fails(&checks);
     assert_eq!(f.len(), 1, "{checks:?}");
     assert!(f[0].1.contains("Libère au moins 15 Go"));
@@ -219,7 +220,7 @@ fn exactly_15_gib_is_enough() {
         Some("openjdk version \"21.0.5\""),
         15 * GIB,
     );
-    assert!(fails(&run_doctor_with(&r, &cfg(), None)).is_empty());
+    assert!(fails(&run_doctor_with(&r, &cfg(), None, None)).is_empty());
 }
 
 #[test]
@@ -236,7 +237,7 @@ fn disk_powershell_failure_gives_disk_fail() {
             stderr: "openjdk version \"21.0.5\"".into(),
         },
     );
-    let checks = run_doctor_with(&r, &cfg(), None);
+    let checks = run_doctor_with(&r, &cfg(), None, None);
     let f = fails(&checks);
     assert_eq!(f.len(), 1, "{checks:?}");
     assert!(f[0].1.contains("Libère au moins 15 Go"));
@@ -252,7 +253,7 @@ fn powershell_args_are_passed_one_by_one() {
         Some("openjdk version \"21.0.5\""),
         50 * GIB,
     );
-    run_doctor_with(&r, &cfg(), None);
+    run_doctor_with(&r, &cfg(), None, None);
     let calls = r.calls();
     let ps = calls
         .iter()
@@ -319,7 +320,7 @@ fn installed_emulator_runs_accel_check_ok() {
         ok("accel:\n0\nWHPX(10.0.22631) is installed and usable.\naccel\n"),
     );
     healthy_c(&r);
-    let checks = run_doctor_with(&r, &c, None);
+    let checks = run_doctor_with(&r, &c, None, None);
     assert!(fails(&checks).is_empty(), "{checks:?}");
     assert!(r
         .calls()
@@ -348,7 +349,7 @@ fn installed_emulator_without_usable_accel_fails_with_dism_fix() {
         },
     );
     healthy_c(&r);
-    let checks = run_doctor_with(&r, &c, None);
+    let checks = run_doctor_with(&r, &c, None, None);
     let f = fails(&checks);
     assert_eq!(f.len(), 1, "{checks:?}");
     assert!(f[0].1.contains("HypervisorPlatform"));
@@ -364,7 +365,7 @@ fn without_emulator_hypervisor_check_is_provisional() {
         Some("openjdk version \"21.0.5\""),
         50 * GIB,
     );
-    let checks = run_doctor_with(&r, &cfg(), None);
+    let checks = run_doctor_with(&r, &cfg(), None, None);
     assert!(
         checks.iter().any(|c| matches!(c, Check::Ok(t)
             if t.contains(" (provisoire, vérifié après l'installation)"))),
@@ -424,7 +425,7 @@ fn find_java_home_skips_too_old_java_home_and_uses_path_jdk() {
     );
     // Le diagnostic valide aussi ce Java 21, sans échec.
     healthy(&r, "True", "True", None, 50 * GIB);
-    let checks = run_doctor_with(&r, &cfg(), Some(PathBuf::from("/opt/jdk8")));
+    let checks = run_doctor_with(&r, &cfg(), Some(PathBuf::from("/opt/jdk8")), None);
     assert!(fails(&checks).is_empty(), "{checks:?}");
 }
 
@@ -452,4 +453,50 @@ fn java_is_asked_for_its_properties() {
     find_java_home(&r, None);
     let (_, args) = &r.calls()[0];
     assert_eq!(args, &["-XshowSettings:properties", "-version"]);
+}
+
+#[test]
+fn doctor_reports_missing_and_outdated_camera() {
+    let camera_checks = |cfg: &Config, state: Option<InstallState>| -> Vec<Check> {
+        let r = FakeRunner::new();
+        healthy(
+            &r,
+            "True",
+            "True",
+            Some("openjdk version \"21.0.5\""),
+            50 * GIB,
+        );
+        run_doctor_with(&r, cfg, None, state)
+            .into_iter()
+            .filter(|c| match c {
+                Check::Ok(t) | Check::Fail { what: t, .. } | Check::Warn { what: t, .. } => {
+                    t.to_lowercase().contains("caméra")
+                }
+            })
+            .collect()
+    };
+    let warn = |what: &str| {
+        vec![Check::Warn {
+            what: what.to_string(),
+            fix: "riotdroid camera installer".to_string(),
+        }]
+    };
+    assert_eq!(
+        camera_checks(&cfg(), Some(InstallState::Missing)),
+        warn("La caméra RiotDroid n'est pas installée.")
+    );
+    assert_eq!(
+        camera_checks(&cfg(), Some(InstallState::Outdated)),
+        warn("La caméra RiotDroid n'est pas à jour.")
+    );
+    assert_eq!(
+        camera_checks(&cfg(), Some(InstallState::Ready)),
+        [Check::Ok("Caméra RiotDroid installée.".to_string())]
+    );
+    assert!(camera_checks(&cfg(), None).is_empty());
+    let off = Config {
+        camera: false,
+        ..cfg()
+    };
+    assert!(camera_checks(&off, Some(InstallState::Missing)).is_empty());
 }

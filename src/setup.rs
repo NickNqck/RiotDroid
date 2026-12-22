@@ -3,6 +3,7 @@
 use crate::avd::{
     avd_complete, avd_dir, avd_home, patch_config_ini, uses_play_store, AVD_OVERRIDES,
 };
+use crate::camera_install::{self, InstallState};
 use crate::config::Config;
 use crate::doctor::{accel_usable, find_java_home, run_doctor, Check, FIX_HYPERVISOR};
 use crate::download::download_verified;
@@ -21,6 +22,8 @@ pub const OLD_SYSTEM_IMAGE: &str = "system-images;android-34;google_apis_playsto
 
 /// Question posée avant de recréer un appareil fait avec l'image Play Store.
 pub const MIGRATION: &str = "L'appareil virtuel utilise l'image avec Play Store, qui demande un compte Google. Il va être recréé sans Play Store : les données de l'émulateur seront effacées et l'ancienne image (~1,5 Go) supprimée. Continuer ? (o/N)";
+/// Question posée quand la caméra n'est pas installée ou pas à jour.
+const CAMERA_QUESTION: &str = "Installer la caméra RiotDroid (scan des QR codes) ? Windows demandera les droits administrateur. [o/N]";
 /// Erreur quand la migration est refusée.
 pub const REFUSED: &str = "Appareil virtuel gardé tel quel. RiotDroid ne peut pas l'utiliser sans compte Google : relance `riotdroid setup` pour le remplacer.";
 const BASE_PACKAGES: [&str; 2] = ["platform-tools", "emulator"];
@@ -118,6 +121,7 @@ pub fn run_setup(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from);
     let java_home = find_java_home(r, java_home_env);
+    let camera_dir = camera_install::install_dir();
     run_setup_with(
         r,
         cfg,
@@ -126,6 +130,11 @@ pub fn run_setup(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
         java_home.as_deref(),
         &|r| create_shortcut(r, &std::env::current_exe()?, None),
         &ask_console,
+        camera_dir.as_deref().map(camera_install::state),
+        &|r| match &camera_dir {
+            Some(dir) => camera_install::request_install(r, &std::env::current_exe()?, dir),
+            None => Ok(()),
+        },
     )
 }
 
@@ -143,7 +152,10 @@ fn ask_console(question: &str) -> bool {
 /// `java_home` : JDK validé par le diagnostic, transmis comme `JAVA_HOME` à
 /// sdkmanager et avdmanager. `shortcut` crée le raccourci du bureau (son échec
 /// n'arrête pas l'installation). `confirm` pose une question oui/non (migration
-/// d'un appareil fait avec l'image Play Store).
+/// d'un appareil fait avec l'image Play Store). `camera` est l'état de la webcam
+/// (`None` hors de Windows) et `install_camera` l'installe si on l'accepte (son
+/// échec n'arrête pas l'installation).
+#[allow(clippy::too_many_arguments)]
 pub fn run_setup_with(
     r: &dyn CommandRunner,
     cfg: &Config,
@@ -152,6 +164,8 @@ pub fn run_setup_with(
     java_home: Option<&Path>,
     shortcut: &dyn Fn(&dyn CommandRunner) -> anyhow::Result<PathBuf>,
     confirm: &dyn Fn(&str) -> bool,
+    camera: Option<InstallState>,
+    install_camera: &dyn Fn(&dyn CommandRunner) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     // Appareil fait avec l'image Play Store : recréé seulement avec l'accord de
     // l'utilisateur ; un refus ne touche à rien.
@@ -268,6 +282,13 @@ pub fn run_setup_with(
     match shortcut(r) {
         Ok(lnk) => println!("Raccourci créé : {}", lnk.display()),
         Err(e) => eprintln!("Raccourci non créé : {e:#}"),
+    }
+    let wanted = cfg.camera && camera.is_some_and(|s| s != InstallState::Ready);
+    if wanted && confirm(CAMERA_QUESTION) {
+        match install_camera(r) {
+            Ok(()) => println!("Caméra RiotDroid installée."),
+            Err(e) => eprintln!("⚠ Caméra non installée : {e:#}"),
+        }
     }
     println!("Installation terminée.");
     Ok(())

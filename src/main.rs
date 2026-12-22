@@ -3,6 +3,7 @@ use riotdroid::account_ops;
 use riotdroid::accounts::{accounts_path, Registry};
 use riotdroid::apk;
 use riotdroid::camera;
+use riotdroid::camera_install;
 use riotdroid::config::{default_config_path, Config};
 use riotdroid::doctor::{run_doctor, Check};
 use riotdroid::emulator;
@@ -42,6 +43,11 @@ enum Command {
         #[arg(long = "compte")]
         compte: Option<String>,
     },
+    /// Installe ou retire la webcam « RiotDroid Camera »
+    Camera {
+        #[command(subcommand)]
+        action: CameraAction,
+    },
     /// Liste les comptes Riot
     Comptes,
     /// Ajoute ou supprime un compte Riot
@@ -59,6 +65,22 @@ enum Command {
     Install {
         /// Fichier téléchargé (.apk, .xapk ou .apkm)
         fichier: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum CameraAction {
+    /// Installe la webcam (demande les droits administrateur)
+    Installer {
+        /// Partie administrateur, lancée par RiotDroid lui-même
+        #[arg(long, hide = true)]
+        eleve: bool,
+    },
+    /// Retire la webcam (demande les droits administrateur)
+    Desinstaller {
+        /// Partie administrateur, lancée par RiotDroid lui-même
+        #[arg(long, hide = true)]
+        eleve: bool,
     },
 }
 
@@ -144,6 +166,41 @@ fn shortcut(account: Option<&str>) -> i32 {
         println!("Raccourci créé : {}", lnk.display());
         Ok(())
     })())
+}
+
+/// Installe ou retire la webcam : relance RiotDroid en administrateur, qui fait
+/// le travail (`eleve`).
+fn camera_command(action: CameraAction) -> i32 {
+    let (install, elevated) = match action {
+        CameraAction::Installer { eleve } => (true, eleve),
+        CameraAction::Desinstaller { eleve } => (false, eleve),
+    };
+    let code = exit_code((|| {
+        let dir = camera_install::install_dir()
+            .ok_or_else(|| anyhow::anyhow!("La caméra n'est disponible que sous Windows."))?;
+        match (install, elevated) {
+            (true, true) => camera_install::install_files(&SystemRunner, &dir),
+            (false, true) => camera_install::uninstall_files(&SystemRunner, &dir),
+            (true, false) => {
+                camera_install::request_install(&SystemRunner, &std::env::current_exe()?, &dir)?;
+                println!("Caméra RiotDroid installée.");
+                Ok(())
+            }
+            (false, false) => {
+                camera_install::request_uninstall(&SystemRunner, &std::env::current_exe()?, &dir)?;
+                println!("Caméra RiotDroid retirée.");
+                if camera_install::pending_removal(&dir) {
+                    println!("Des fichiers encore utilisés par Windows seront supprimés au prochain redémarrage.");
+                }
+                Ok(())
+            }
+        }
+    })());
+    // La fenêtre administrateur se ferme à la fin : l'erreur doit rester lisible.
+    if elevated && code != 0 {
+        wait_for_enter();
+    }
+    code
 }
 
 /// Affiche les comptes du registre.
@@ -321,6 +378,7 @@ fn main() {
         Command::Doctor => doctor(),
         Command::Setup => setup(),
         Command::Shortcut { compte } => shortcut(compte.as_deref()),
+        Command::Camera { action } => camera_command(action),
         Command::Comptes => list_accounts(),
         Command::Compte {
             action: CompteAction::Ajouter { nom },
