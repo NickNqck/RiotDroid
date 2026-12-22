@@ -434,7 +434,11 @@ fn expect_switch_ok(r: &FakeRunner, id: u32) {
     );
     r.expect("adb.exe", &["switch-user"], out(0, ""));
     r.expect("adb.exe", &["get-current-user"], out(0, &format!("{id}\n")));
-    r.expect("adb.exe", &["getprop"], out(0, "true\n"));
+    r.expect(
+        "adb.exe",
+        &["get-started-user-state"],
+        out(0, "RUNNING_UNLOCKED\n"),
+    );
 }
 
 #[test]

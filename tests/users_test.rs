@@ -323,8 +323,8 @@ fn switch_waits_then_stops_other_accounts() {
         .expect("adb.exe", &["switch-user", "10"], out(0, ""));
     r.inner.expect(
         "adb.exe",
-        &["getprop", "sys.user.10.ce_available"],
-        out(0, "true\r\n"),
+        &["am", "get-started-user-state", "10"],
+        out(0, "RUNNING_UNLOCKED\r\n"),
     );
     r.inner.expect(
         "adb.exe",
@@ -352,12 +352,16 @@ fn switch_waits_then_stops_other_accounts() {
 fn switch_times_out() {
     let r = SeqRunner::new(&["0"]);
     r.inner.expect("adb.exe", &["switch-user"], out(0, ""));
-    r.inner.expect("adb.exe", &["getprop"], out(0, "false\n"));
+    r.inner.expect(
+        "adb.exe",
+        &["get-started-user-state"],
+        out(0, "RUNNING_LOCKED\n"),
+    );
     let start = std::time::Instant::now();
     let e = switch_to(&r, &cfg(), 10, Duration::from_secs(0))
         .unwrap_err()
         .to_string();
-    assert_eq!(e, "Le compte n'a pas démarré dans l'émulateur en 0 s.");
+    assert_eq!(e, "Le compte n'a pas démarré dans l'émulateur en 0 s (utilisateur ouvert : 0, état : RUNNING_LOCKED).");
     assert!(start.elapsed() < Duration::from_millis(500));
     assert!(!shell_lines(&r.inner)
         .iter()
@@ -433,7 +437,11 @@ fn failed_stop_does_not_block_switch() {
     let r = SeqRunner::new(&["10"]);
     r.inner
         .expect("adb.exe", &["switch-user", "10"], out(0, ""));
-    r.inner.expect("adb.exe", &["getprop"], out(0, "true\n"));
+    r.inner.expect(
+        "adb.exe",
+        &["get-started-user-state"],
+        out(0, "RUNNING_UNLOCKED\n"),
+    );
     r.inner.expect(
         "adb.exe",
         &["pm", "list", "users"],

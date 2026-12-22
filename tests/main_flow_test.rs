@@ -553,7 +553,7 @@ fn camera_success_only_when_the_emulator_started_with_it() {
     assert_eq!(
         ready_text(true, true),
         Some(
-            "Caméra : pose la souris sur le QR code, le cadre vert montre ce que voit Riot Mobile."
+            "Caméra prête : un cadre vert suivra la souris dès que Riot Mobile ouvrira la caméra."
         )
     );
     assert_eq!(ready_text(true, false), None);

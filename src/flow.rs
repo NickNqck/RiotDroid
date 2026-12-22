@@ -31,7 +31,7 @@ const REUSE_WARNING: &str =
     "La caméra sera active au prochain démarrage de l'émulateur (`riotdroid stop` puis relance).";
 
 const CAMERA_READY: &str =
-    "Caméra : pose la souris sur le QR code, le cadre vert montre ce que voit Riot Mobile.";
+    "Caméra prête : un cadre vert suivra la souris dès que Riot Mobile ouvrira la caméra.";
 
 /// Message de succès, seulement si l'émulateur vient d'être démarré (`started`)
 /// avec la caméra.

@@ -220,7 +220,7 @@ pub fn list(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<Vec<AndroidUs
     Ok(parse_users(&o.stdout))
 }
 
-/// Bascule sur l'utilisateur `id`, attend que son stockage soit déverrouillé
+/// Bascule sur l'utilisateur `id`, attend qu'Android l'ait ouvert et déverrouillé
 /// (`timeout` au plus), puis arrête les autres comptes encore en marche.
 pub fn switch_to(
     r: &dyn CommandRunner,
@@ -230,19 +230,25 @@ pub fn switch_to(
 ) -> anyhow::Result<()> {
     let user = id.to_string();
     shell_ok(r, cfg, &["am", "switch-user", &user])?;
-    let prop = format!("sys.user.{id}.ce_available");
+    // Dernières réponses lues, pour le message d'erreur.
+    let mut current = String::new();
+    let mut state = String::new();
+    // Pas `sys.user.<id>.ce_available` : Android 14 ne la pose que pour
+    // l'utilisateur 0, jamais pour un compte.
     let ready = wait_until(timeout, || {
-        let current = shell(r, cfg, &["am", "get-current-user"])
-            .map(|o| o.status == 0 && o.stdout.trim() == user)
-            .unwrap_or(false);
-        current
-            && shell(r, cfg, &["getprop", &prop])
-                .map(|o| o.status == 0 && o.stdout.trim() == "true")
-                .unwrap_or(false)
+        let read = |args: &[&str]| match shell(r, cfg, args) {
+            // Un avertissement d'adb sur stderr ne doit pas masquer la réponse.
+            Ok(o) if !o.stdout.trim().is_empty() => o.stdout.trim().to_string(),
+            Ok(o) => both(&o),
+            Err(e) => format!("{e:#}"),
+        };
+        current = read(&["am", "get-current-user"]);
+        state = read(&["am", "get-started-user-state", &user]);
+        current == user && state == "RUNNING_UNLOCKED"
     });
     if !ready {
         bail!(
-            "Le compte n'a pas démarré dans l'émulateur en {} s.",
+            "Le compte n'a pas démarré dans l'émulateur en {} s (utilisateur ouvert : {current}, état : {state}).",
             timeout.as_secs()
         );
     }
