@@ -1,7 +1,7 @@
 use riotdroid::accounts::Account;
 use riotdroid::camera::ActiveCamera;
 use riotdroid::config::Config;
-use riotdroid::flow::{needs_setup, reuse_warning, run_all_with};
+use riotdroid::flow::{needs_setup, ready_text, reuse_warning, run_all_with};
 use riotdroid::menu::Selection;
 use riotdroid::runner::{CommandRunner, FakeRunner, Output};
 use std::cell::{Cell, RefCell};
@@ -546,6 +546,19 @@ fn camera_released_on_start_error() {
     .unwrap_err();
     assert!(err.to_string().contains("démarrage raté"));
     assert_eq!(released.borrow().as_ref().unwrap().get(), Some(0));
+}
+
+#[test]
+fn camera_success_only_when_the_emulator_started_with_it() {
+    assert_eq!(
+        ready_text(true, true),
+        Some(
+            "Caméra : pose la souris sur le QR code, le cadre vert montre ce que voit Riot Mobile."
+        )
+    );
+    assert_eq!(ready_text(true, false), None);
+    assert_eq!(ready_text(false, true), None);
+    assert_eq!(ready_text(false, false), None);
 }
 
 #[test]

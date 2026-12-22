@@ -30,6 +30,15 @@ pub type EnterFn<'a> =
 const REUSE_WARNING: &str =
     "La caméra sera active au prochain démarrage de l'émulateur (`riotdroid stop` puis relance).";
 
+const CAMERA_READY: &str =
+    "Caméra : pose la souris sur le QR code, le cadre vert montre ce que voit Riot Mobile.";
+
+/// Message de succès, seulement si l'émulateur vient d'être démarré (`started`)
+/// avec la caméra.
+pub fn ready_text(camera_active: bool, started: bool) -> Option<&'static str> {
+    (camera_active && started).then_some(CAMERA_READY)
+}
+
 /// Avertissement quand la caméra est active mais que l'émulateur, réutilisé
 /// (`started` faux), a démarré sans elle.
 pub fn reuse_warning(camera_active: bool, started: bool) -> Option<&'static str> {
@@ -102,6 +111,9 @@ pub fn run_all_with(
         None => cfg,
     };
     let child = start(r, start_cfg)?;
+    if let Some(text) = ready_text(camera.is_some(), child.is_some()) {
+        println!("{text}");
+    }
     if let Some(text) = reuse_warning(camera.is_some(), child.is_some()) {
         eprintln!("⚠ {text}");
         // L'émulateur réutilisé n'a pas la caméra : elle ne servirait

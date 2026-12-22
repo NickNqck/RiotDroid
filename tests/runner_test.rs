@@ -163,3 +163,52 @@ fn spawn_piped_redirects_input_and_output() {
     child.wait().unwrap();
     assert_eq!(text, "PRET\n");
 }
+
+#[cfg(unix)]
+fn within(script: &str, millis: u64) -> (Option<Output>, std::time::Duration) {
+    let args = [OsStr::new("-c"), OsStr::new(script)];
+    let start = std::time::Instant::now();
+    let out = SystemRunner
+        .run_within(
+            Path::new("sh"),
+            &args,
+            &[],
+            std::time::Duration::from_millis(millis),
+        )
+        .unwrap();
+    (out, start.elapsed())
+}
+
+#[cfg(unix)]
+#[test]
+fn run_within_gives_the_output() {
+    let (out, _) = within("echo ok; exit 3", 5000);
+    let out = out.expect("terminé à temps");
+    assert_eq!((out.status, out.stdout.as_str()), (3, "ok\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn run_within_kills_a_hanging_process() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let pid = tmp.path().join("pid");
+    let script = format!("echo $$ > '{}'; exec sleep 30", pid.display());
+    let (out, elapsed) = within(&script, 500);
+    assert_eq!(out, None);
+    assert!(elapsed < std::time::Duration::from_secs(5));
+    let pid = std::fs::read_to_string(pid).unwrap();
+    assert!(!Path::new("/proc").join(pid.trim()).exists());
+}
+
+/// Un processus laissé derrière garde la sortie ouverte : personne ne l'attend.
+#[cfg(unix)]
+#[test]
+fn run_within_does_not_wait_for_a_grandchild() {
+    let (out, elapsed) = within("sleep 20 & echo ok", 5000);
+    assert_eq!(out.expect("terminé à temps").stdout, "ok\n");
+    assert!(elapsed < std::time::Duration::from_secs(5));
+
+    let (out, elapsed) = within("sleep 20 & sleep 30", 500);
+    assert_eq!(out, None);
+    assert!(elapsed < std::time::Duration::from_secs(5));
+}

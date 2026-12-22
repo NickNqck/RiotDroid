@@ -4,7 +4,7 @@
 use crate::camera_install::{self, InstallState, HELPER_NAME};
 use crate::config::Config;
 use crate::emulator::wait_or_kill_within;
-use crate::runner::CommandRunner;
+use crate::runner::{CommandRunner, Output};
 use crate::sdk::SdkPaths;
 use crate::setup::{env_refs, sdk_env};
 use std::ffi::{OsStr, OsString};
@@ -22,8 +22,6 @@ const MISSING_WARNING: &str =
 const OUTDATED_WARNING: &str = "Caméra à mettre à jour : relance « riotdroid camera installer ».";
 const NOT_SEEN_WARNING: &str =
     "La webcam RiotDroid n'apparaît pas dans l'émulateur. Relance « riotdroid camera installer ».";
-const READY_TEXT: &str =
-    "Caméra : pose la souris sur le QR code, le cadre vert montre ce que voit Riot Mobile.";
 
 const HELPER_STOPPED: &str = "L'assistant de la caméra s'est arrêté.";
 const HELPER_SILENT: &str = "L'assistant de la caméra ne répond pas.";
@@ -33,6 +31,8 @@ const READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Recherche de la webcam dans l'émulateur : durée et intervalle.
 const DETECT_TIMEOUT: Duration = Duration::from_secs(5);
 const DETECT_INTERVAL: Duration = Duration::from_millis(500);
+/// Durée laissée à l'émulateur pour lister les webcams.
+const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Délai laissé à l'assistant pour s'arrêter avant d'être tué.
 const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
@@ -64,11 +64,46 @@ pub fn find_riotdroid_webcam(list: &[(String, String)]) -> Option<String> {
 
 /// Interroge l'émulateur et renvoie la webcam de RiotDroid s'il la voit.
 pub fn detect_webcam(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<Option<String>> {
+    Ok(list_webcams(r, cfg)?.and_then(|out| riotdroid_in(&out)))
+}
+
+/// Sortie de `emulator -webcam-list` ; `None` s'il s'est figé.
+fn list_webcams(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<Option<Output>> {
     let paths = SdkPaths::new(&cfg.sdk_dir);
     let env_owned = sdk_env(cfg);
     let env = env_refs(&env_owned);
-    let out = r.run(&paths.emulator, &[OsStr::new("-webcam-list")], &env)?;
-    Ok(find_riotdroid_webcam(&parse_webcam_list(&out.stdout)))
+    let args = [OsStr::new("-webcam-list")];
+    r.run_within(&paths.emulator, &args, &env, LIST_TIMEOUT)
+}
+
+fn riotdroid_in(out: &Output) -> Option<String> {
+    find_riotdroid_webcam(&parse_webcam_list(&out.stdout))
+}
+
+/// Cherche la webcam de RiotDroid dans l'émulateur, pendant 5 s au plus ; une
+/// liste figée fait abandonner aussitôt. L'erreur est l'avertissement à
+/// afficher.
+pub fn wait_webcam(
+    r: &dyn CommandRunner,
+    cfg: &Config,
+    sleep: &dyn Fn(Duration),
+    now: &dyn Fn() -> Instant,
+) -> Result<String, String> {
+    let deadline = now() + DETECT_TIMEOUT;
+    loop {
+        let failure = match list_webcams(r, cfg) {
+            Ok(Some(out)) => match riotdroid_in(&out) {
+                Some(webcam) => return Ok(webcam),
+                None => NOT_SEEN_WARNING.to_string(),
+            },
+            Ok(None) => return Err(NOT_SEEN_WARNING.to_string()),
+            Err(e) => format!("Impossible de demander ses webcams à l'émulateur : {e:#}"),
+        };
+        if now() >= deadline {
+            return Err(failure);
+        }
+        sleep(DETECT_INTERVAL);
+    }
 }
 
 /// Fermeture de la caméra active, accessible au gestionnaire Ctrl+C qui quitte
@@ -190,10 +225,7 @@ pub fn prepare_camera_with(
         }
     };
     match start_camera(r, cfg, &dir.join(HELPER_NAME), sleep, now) {
-        Ok(webcam) => {
-            println!("{READY_TEXT}");
-            Some(ActiveCamera::new(webcam, Box::new(release_active_camera)))
-        }
+        Ok(webcam) => Some(ActiveCamera::new(webcam, Box::new(release_active_camera))),
         Err(text) => {
             warn(&text);
             release_active_camera();
@@ -220,15 +252,5 @@ fn start_camera(
     register_active_camera(Box::new(move || close_helper(child, CLOSE_WAIT)));
     let out = out.ok_or(HELPER_SILENT)?;
     wait_ready(out, READY_TIMEOUT)?;
-    let deadline = now() + DETECT_TIMEOUT;
-    loop {
-        // Une erreur de l'émulateur vaut « pas encore vue ».
-        if let Ok(Some(webcam)) = detect_webcam(r, cfg) {
-            return Ok(webcam);
-        }
-        if now() >= deadline {
-            return Err(NOT_SEEN_WARNING.to_string());
-        }
-        sleep(DETECT_INTERVAL);
-    }
+    wait_webcam(r, cfg, sleep, now)
 }

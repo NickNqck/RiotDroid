@@ -2,10 +2,10 @@
 //! de la caméra est globale au programme.
 #![cfg(unix)]
 
-use riotdroid::camera::prepare_camera_with;
+use riotdroid::camera::{prepare_camera_with, wait_webcam};
 use riotdroid::camera_install::{DLL_NAME, HELPER_NAME};
 use riotdroid::config::Config;
-use riotdroid::runner::{CommandRunner, Output};
+use riotdroid::runner::{CommandRunner, Output, SystemRunner};
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 struct Helper {
     script: &'static str,
     hidden: Cell<u32>,
+    /// La liste des webcams se fige.
+    hangs: bool,
+    listings: Cell<u32>,
     spawned: RefCell<Vec<(PathBuf, Vec<String>)>>,
     pid: Cell<u32>,
 }
@@ -25,6 +28,8 @@ impl Helper {
         Self {
             script,
             hidden: Cell::new(hidden),
+            hangs: false,
+            listings: Cell::new(0),
             spawned: RefCell::default(),
             pid: Cell::new(0),
         }
@@ -48,6 +53,23 @@ impl CommandRunner for Helper {
             stdout: list.to_string(),
             stderr: String::new(),
         })
+    }
+
+    fn run_within(
+        &self,
+        program: &Path,
+        args: &[&OsStr],
+        env: &[(&str, &OsStr)],
+        timeout: Duration,
+    ) -> anyhow::Result<Option<Output>> {
+        self.listings.set(self.listings.get() + 1);
+        assert_eq!(timeout, Duration::from_secs(10));
+        if !self.hangs {
+            return self.run(program, args, env).map(Some);
+        }
+        // Un vrai processus figé, avec un délai raccourci.
+        let args = [OsStr::new("-c"), OsStr::new("sleep 30")];
+        SystemRunner.run_within(Path::new("sh"), &args, &[], Duration::from_millis(200))
     }
 
     fn run_with_stdin(
@@ -141,4 +163,17 @@ fn helper_lives_exactly_as_long_as_the_camera() {
     assert!(prepare(&r).is_none());
     assert_eq!(waited.get(), Duration::ZERO);
     assert!(!r.alive());
+
+    // Liste figée : abandon au premier essai, assistant fermé.
+    let mut r = Helper::new("echo PRET; exec cat >/dev/null", 0);
+    r.hangs = true;
+    let began = Instant::now();
+    assert!(prepare(&r).is_none());
+    assert!(began.elapsed() < Duration::from_secs(5));
+    assert_eq!(r.listings.get(), 1);
+    assert!(!r.alive());
+    assert_eq!(
+        wait_webcam(&r, &cfg, &sleep, &now),
+        Err("La webcam RiotDroid n'apparaît pas dans l'émulateur. Relance « riotdroid camera installer ».".to_string())
+    );
 }

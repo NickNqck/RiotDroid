@@ -4,10 +4,11 @@
 
 use anyhow::{anyhow, Context};
 use std::ffi::{OsStr, OsString};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
@@ -24,6 +25,18 @@ pub trait CommandRunner {
         args: &[&OsStr],
         env: &[(&str, &OsStr)],
     ) -> anyhow::Result<Output>;
+
+    /// Comme `run`, mais le programme est tué s'il tourne encore après
+    /// `timeout` : `None`. Seule la sortie standard est gardée.
+    fn run_within(
+        &self,
+        program: &Path,
+        args: &[&OsStr],
+        env: &[(&str, &OsStr)],
+        _timeout: Duration,
+    ) -> anyhow::Result<Option<Output>> {
+        self.run(program, args, env).map(Some)
+    }
 
     /// Comme `run`, avec `stdin` écrit sur l'entrée standard du processus.
     fn run_with_stdin(
@@ -108,6 +121,54 @@ impl CommandRunner for SystemRunner {
             .output()
             .with_context(|| format!("Impossible de lancer {}", program.display()))?;
         Ok(to_output(o))
+    }
+
+    fn run_within(
+        &self,
+        program: &Path,
+        args: &[&OsStr],
+        env: &[(&str, &OsStr)],
+        timeout: Duration,
+    ) -> anyhow::Result<Option<Output>> {
+        // Un fichier et non un tube : un processus laissé par le programme ne
+        // peut pas faire attendre la lecture.
+        let mut file = tempfile::tempfile().context("Fichier temporaire impossible à créer")?;
+        let mut cmd = build(program, args, env);
+        no_window(&mut cmd);
+        let mut child = cmd
+            .stdin(Stdio::null())
+            .stdout(
+                file.try_clone()
+                    .context("Fichier temporaire inutilisable")?,
+            )
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| format!("Impossible de lancer {}", program.display()))?;
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            if let Some(status) = child
+                .try_wait()
+                .with_context(|| format!("Échec d'attente de {}", program.display()))?
+            {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                // Il vient peut-être de finir : rien à signaler alors.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let mut stdout = Vec::new();
+        file.seek(SeekFrom::Start(0))
+            .and_then(|_| file.read_to_end(&mut stdout))
+            .context("Fichier temporaire illisible")?;
+        Ok(Some(Output {
+            status: status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::new(),
+        }))
     }
 
     fn run_with_stdin(

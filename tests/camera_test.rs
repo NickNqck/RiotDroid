@@ -219,3 +219,21 @@ fn close_helper_closes_stdin_first() {
     assert!(start.elapsed() < Duration::from_secs(5));
     assert!(!process.exists());
 }
+
+/// L'émulateur ne se lance pas : la cause est donnée, sans conseiller de
+/// réinstaller la caméra.
+#[test]
+fn listing_error_gives_its_cause() {
+    let r = FakeRunner::new();
+    let start = Instant::now();
+    let waited = std::cell::Cell::new(Duration::ZERO);
+    let sleep = |d: Duration| waited.set(waited.get() + d);
+    let now = || start + waited.get();
+    let text = wait_webcam(&r, &Config::default(), &sleep, &now).unwrap_err();
+    assert!(
+        text.starts_with("Impossible de demander ses webcams à l'émulateur : Appel non programmé"),
+        "{text}"
+    );
+    assert!(!text.contains("camera installer"), "{text}");
+    assert_eq!(waited.get(), Duration::from_secs(5));
+}
