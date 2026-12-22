@@ -504,7 +504,14 @@ impl ApplicationHandler<UserEvent> for WindowApp {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                // Windows ne la détruit qu'à la fin du programme : cachée tout de suite, elle ne
+                // reste pas figée à l'écran pendant l'arrêt de l'émulateur.
+                if let Some(w) = &self.window {
+                    w.set_visible(false);
+                }
+                event_loop.exit();
+            }
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.redraw() {
                     self.fail(event_loop, e);

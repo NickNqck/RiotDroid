@@ -394,7 +394,8 @@ fn main() {
         Command::Run => run(cli.compte.as_deref()),
         Command::Install { fichier } => install(&fichier),
     };
-    if double_click {
+    // Fermeture normale : rien à lire, la console se ferme toute seule.
+    if double_click && code != 0 {
         wait_for_enter();
     }
     std::process::exit(code);
