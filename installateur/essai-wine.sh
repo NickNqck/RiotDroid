@@ -6,6 +6,8 @@
 # Sans argument, compile d'abord l'exe pour x86_64-pc-windows-gnu (CARGO_TARGET_DIR
 # et RUSTFLAGS sont respectés). WINE et WINESERVER désignent un autre Wine.
 #
+# L'essai 6 compile aussi deux exes de debug, avec le même CARGO_TARGET_DIR.
+#
 # Wine n'a pas de vrai PowerShell : les raccourcis et la commande « riotdroid » ne
 # sont pas essayés ici, ni la fenêtre de l'installateur, ni ses messages.
 set -euo pipefail
@@ -43,8 +45,10 @@ w() { "${propre[@]}" timeout 300 "$wine_bin" "$@"; }
 attendre_wine() { "${propre[@]}" timeout 300 "$wineserver_bin" -w; }
 
 ouvert=
+serveur=
 nettoyer() {
     exec 9>&- || true
+    [ -z "$serveur" ] || kill "$serveur" 2>/dev/null || true
     [ -z "$ouvert" ] || kill "$ouvert" 2>/dev/null || true
     "${propre[@]}" "$wineserver_bin" -k 2>/dev/null || true
     rm -rf -- "$tmp"
@@ -196,4 +200,69 @@ code=$(code_de "$installateur" /S)
 [ "$code" != 0 ] || echec "l'installation rend 0 alors qu'un fichier n'a pas été copié"
 w reg query "$cle" >/dev/null 2>&1 && echec "la clé de désinstallation a été écrite"
 
-echo "Les 5 essais passent."
+echo "Essai 6 : « riotdroid maj » remplace le programme en cours"
+# L'exe publié ignore l'adresse de remplacement ; seuls les exes de debug la lisent.
+grep -qa RIOTDROID_RELEASES "$exe" && echec "l'exe publié connaît RIOTDROID_RELEASES"
+IFS=. read -r majeur mineur _ <<<"$version"
+nouvelle=$majeur.$((mineur + 1)).0
+
+# Compile un riotdroid.exe de debug depuis le dossier $1 et le copie vers $2.
+compiler_debug() {
+    local cible=${CARGO_TARGET_DIR:-$racine/target}
+    # Sans symboles : avec eux, l'exe dépasse la taille acceptée d'une mise à jour.
+    (cd "$1" && CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols \
+        cargo build --locked --target x86_64-pc-windows-gnu)
+    cp -- "$cible/x86_64-pc-windows-gnu/debug/riotdroid.exe" "$2"
+}
+cible=$(cd "$racine" && realpath -m -- "${CARGO_TARGET_DIR:-$racine/target}")
+# La nouvelle version vient d'une copie des sources dont seul le numéro change.
+mkdir "$tmp/sources"
+cp -R "$racine"/{Cargo.toml,Cargo.lock,build.rs,src,assets,native,proto} "$tmp/sources"
+sed -i "0,/^version = \"$version\"/s//version = \"$nouvelle\"/" "$tmp/sources/Cargo.toml"
+sed -i "/^name = \"riotdroid\"$/{n;s/.*/version = \"$nouvelle\"/}" "$tmp/sources/Cargo.lock"
+CARGO_TARGET_DIR=$cible compiler_debug "$racine" "$tmp/ancien.exe"
+CARGO_TARGET_DIR=$cible compiler_debug "$tmp/sources" "$tmp/nouveau.exe"
+"$racine/installateur/construire.sh" "$tmp/ancien.exe" "$version" "$tmp/debug"
+"$racine/installateur/construire.sh" "$tmp/nouveau.exe" "$nouvelle" "$tmp/publie"
+mkdir -p "$tmp/serveur/latest/download" "$tmp/serveur/download/v$nouvelle"
+cp "$tmp/publie/version.toml" "$tmp/serveur/latest/download/"
+cp "$tmp/publie/riotdroid.exe" "$tmp/serveur/download/v$nouvelle/"
+
+# Port 0 : le serveur en choisit un libre et l'annonce.
+python3 -I -u -m http.server 0 --bind 127.0.0.1 --directory "$tmp/serveur" \
+    >"$tmp/serveur.log" 2>&1 &
+serveur=$!
+port=
+for _ in $(seq 100); do
+    port=$(sed -n 's/^Serving HTTP on .* port \([0-9]*\) .*/\1/p' "$tmp/serveur.log")
+    [ -n "$port" ] && break
+    sleep 0.2
+done
+[ -n "$port" ] || echec "le serveur local n'a pas démarré"
+
+rm -rf -- "$programme"
+code=$(code_de "$tmp/debug/RiotDroid-Installateur.exe" /S)
+[ "$code" = 0 ] || echec "l'installation de la version de debug rend le code $code"
+[ "$(valeur DisplayVersion)" = "$version" ] || echec "DisplayVersion n'est pas $version"
+avant=$(donnees)
+comptes=$(sha256sum < "$appdata/RiotDroid/comptes.toml")
+# Lancée depuis le fichier même qu'elle remplace.
+code=0
+"${propre[@]}" "RIOTDROID_RELEASES=http://127.0.0.1:$port" timeout 300 "$wine_bin" \
+    "$programme/riotdroid.exe" maj >"$tmp/maj.log" 2>&1 || code=$?
+attendre_wine
+[ "$code" = 0 ] || { cat "$tmp/maj.log" >&2; echec "« riotdroid maj » rend le code $code"; }
+affichee=$(w "$programme/riotdroid.exe" --version 2>/dev/null | tr -d '\r')
+[ "$affichee" = "riotdroid $nouvelle" ] || echec "--version rend « $affichee »"
+cmp -s "$tmp/nouveau.exe" "$programme/riotdroid.exe" || echec "riotdroid.exe n'est pas le nouveau"
+cmp -s "$tmp/ancien.exe" "$programme/riotdroid.ancien.exe" || echec "l'ancien exe n'est pas gardé"
+[ "$(sha256sum < "$appdata/RiotDroid/comptes.toml")" = "$comptes" ] \
+    || echec "comptes.toml a changé"
+cmp -s "$appdata/RiotDroid/comptes.toml" "$appdata/RiotDroid/sauvegardes/$version/comptes.toml" \
+    || echec "la sauvegarde des comptes manque"
+# La mise à jour n'ajoute que la sauvegarde et son verrou.
+[ "$(donnees | grep -v -e /sauvegardes/ -e '/maj\.lock$')" = "$avant" ] \
+    || echec "les données ont changé"
+[ "$(valeur DisplayVersion)" = "$nouvelle" ] || echec "DisplayVersion n'est pas $nouvelle"
+
+echo "Les 6 essais passent."

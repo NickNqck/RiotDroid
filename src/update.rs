@@ -6,7 +6,7 @@
 //! sous le nom `riotdroid.ancien.exe`.
 
 use crate::accounts::Registry;
-use crate::camera_install::{system32, system_program};
+use crate::camera_install::{system32, system_program, InstallState};
 use crate::download::{download_verified_with, Corrupted, Limits};
 use crate::installation::installed_dir;
 use crate::instance::lock;
@@ -26,6 +26,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub const RELEASES: &str = "https://github.com/NickNqck/RiotDroid/releases";
+
+/// Adresse des versions publiées. Les builds de debug seulement peuvent la
+/// remplacer par `RIOTDROID_RELEASES`, pour les essais avec un serveur local.
+pub fn releases() -> String {
+    // Absent des builds publiés, et non seulement désactivé.
+    #[cfg(debug_assertions)]
+    if let Ok(url) = std::env::var("RIOTDROID_RELEASES") {
+        return url;
+    }
+    RELEASES.to_string()
+}
 
 const EXE_NAME: &str = "riotdroid.exe";
 const NEW_NAME: &str = "riotdroid.nouveau.exe";
@@ -195,6 +206,95 @@ pub fn skip(config_dir: &Path, v: Version) -> anyhow::Result<()> {
     fs::create_dir_all(config_dir)
         .and_then(|()| fs::write(&path, text))
         .with_context(|| format!("Impossible d'enregistrer {}", path.display()))
+}
+
+/// Suite à donner au lancement.
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    /// Ouvrir RiotDroid avec ce programme.
+    Continue,
+    /// La mise à jour est posée : relancer RiotDroid.
+    Relaunch,
+    /// `NotRestored` : ne rien ouvrir, l'instruction vient d'être affichée.
+    Stop,
+}
+
+/// Cherche une mise à jour au lancement et la propose. Sans réponse du serveur,
+/// rien n'est dit.
+pub fn at_launch(
+    current: Version,
+    fetch: &dyn Fn() -> anyhow::Result<Latest>,
+    config_dir: &Path,
+    ask: &dyn Fn(&str) -> bool,
+    apply: &dyn Fn(&Latest) -> anyhow::Result<()>,
+    say: &dyn Fn(&str),
+) -> Outcome {
+    let Ok(latest) = fetch() else {
+        return Outcome::Continue;
+    };
+    let version = latest.version;
+    let remind = || {
+        say(&format!(
+            "RiotDroid {version} est disponible : « riotdroid maj » pour l'installer."
+        ))
+    };
+    match offer(current, version, skipped(config_dir)) {
+        Offer::Nothing => {}
+        Offer::Remind => remind(),
+        Offer::Ask => {
+            let question = format!(
+                "RiotDroid {version} est disponible (tu as la {current}). L'installer \
+                 maintenant ? (O/n)"
+            );
+            if !ask(&question) {
+                if let Err(e) = skip(config_dir, version) {
+                    say(&format!("⚠ {e:#}"));
+                }
+                remind();
+                return Outcome::Continue;
+            }
+            match apply(&latest) {
+                Ok(()) => return Outcome::Relaunch,
+                Err(e) if e.is::<NotRestored>() => {
+                    say(&format!("✘ {e}"));
+                    return Outcome::Stop;
+                }
+                Err(e) => {
+                    let cause = format!("{e:#}");
+                    say(&format!(
+                        "⚠ Mise à jour impossible : {}. RiotDroid {current} continue.",
+                        cause.trim_end_matches('.')
+                    ));
+                }
+            }
+        }
+    }
+    Outcome::Continue
+}
+
+/// Réponse à une question « (O/n) » : Entrée, « o » ou « oui ». `line` est la
+/// ligne lue avec son retour ; vide, l'entrée est finie : c'est non.
+pub fn is_yes(line: &str) -> bool {
+    !line.is_empty() && matches!(line.trim().to_lowercase().as_str(), "" | "o" | "oui")
+}
+
+/// Propose de mettre à jour la caméra si celle qui est installée a changé. Un
+/// refus ou un échec laisse le lancement continuer.
+pub fn offer_camera(
+    state: Option<InstallState>,
+    ask: &dyn Fn(&str) -> bool,
+    install: &dyn Fn() -> anyhow::Result<()>,
+    say: &dyn Fn(&str),
+) {
+    const QUESTION: &str = "La caméra RiotDroid a changé. La mettre à jour ? Windows demandera \
+                            les droits administrateur. (O/n)";
+    if state != Some(InstallState::Outdated) || !ask(QUESTION) {
+        return;
+    }
+    match install() {
+        Ok(()) => say("Caméra RiotDroid mise à jour."),
+        Err(e) => say(&format!("⚠ Caméra non mise à jour : {e:#}")),
+    }
 }
 
 /// L'échange a échoué et l'ancien programme n'a pas pu retrouver son nom : il n'y

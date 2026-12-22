@@ -1,3 +1,4 @@
+use anyhow::{bail, Context};
 use clap::{Parser, Subcommand};
 use directories::BaseDirs;
 use riotdroid::account_ops;
@@ -9,9 +10,9 @@ use riotdroid::config::{default_config_path, Config};
 use riotdroid::doctor::{run_doctor, Check};
 use riotdroid::emulator;
 use riotdroid::installation::{
-    after_install, before_uninstall, unreadable_config_warning, After, DataDirs,
+    after_install, before_uninstall, installed_dir, unreadable_config_warning, After, DataDirs,
 };
-use riotdroid::instance::{instance_path, join, Role};
+use riotdroid::instance::{instance_path, is_open, join, Role};
 use riotdroid::menu::{self, select_named, Selection};
 use riotdroid::prerequis::Ready;
 use riotdroid::run_all;
@@ -19,10 +20,19 @@ use riotdroid::runner::SystemRunner;
 use riotdroid::setup::run_setup;
 use riotdroid::shortcut::{create_shortcut, remove_shortcut};
 use riotdroid::switch::open_account;
+use riotdroid::update::{self, Outcome};
 use riotdroid::window::{run_window, OpenAccount};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
+
+/// Posée sur le RiotDroid relancé après une mise à jour : il ne cherche pas.
+const UPDATED_VAR: &str = "RIOTDROID_MAJ";
+/// Attente maximale de la recherche au lancement.
+const LAUNCH_SEARCH: Duration = Duration::from_secs(3);
+/// Attente maximale de la recherche demandée par `riotdroid maj`.
+const COMMAND_SEARCH: Duration = Duration::from_secs(15);
 
 #[derive(Parser)]
 #[command(
@@ -60,6 +70,8 @@ enum Command {
         #[command(subcommand)]
         action: CameraAction,
     },
+    /// Cherche et installe une mise à jour
+    Maj,
     /// Liste les comptes Riot
     Comptes,
     /// Ajoute ou supprime un compte Riot
@@ -394,10 +406,121 @@ fn stop() -> i32 {
     }
 }
 
+/// Dossier de `comptes.toml`, `config.toml` et `maj.toml`.
+fn config_dir() -> Option<PathBuf> {
+    default_config_path().parent().map(Path::to_path_buf)
+}
+
+/// Vrai si un RiotDroid est ouvert.
+fn riotdroid_open() -> bool {
+    instance_path().is_some_and(|path| is_open(&path))
+}
+
+/// Pose une question « (O/n) » dans le terminal.
+fn ask_yes(question: &str) -> bool {
+    print!("{question} ");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).is_ok() && update::is_yes(&line)
+}
+
+fn say(line: &str) {
+    println!("{line}");
+}
+
+/// Avant d'ouvrir RiotDroid : propose la nouvelle version, puis la caméra si
+/// elle a changé. Rend le code de sortie s'il ne faut rien ouvrir ; après une
+/// mise à jour, relance RiotDroid et ne revient pas.
+fn before_run() -> Option<i32> {
+    // Lu avant la mise à jour : ensuite, ce programme a changé de nom.
+    let exe = std::env::current_exe().ok()?;
+    update::clean_old(&exe);
+    // Une configuration illisible est signalée par le lancement lui-même.
+    let cfg = Config::load_or_default(&default_config_path()).ok()?;
+    if !std::io::stdin().is_terminal() || riotdroid_open() {
+        return None;
+    }
+    let config_dir = config_dir()?;
+    if cfg.maj && installed_dir(&exe).is_some() && std::env::var_os(UPDATED_VAR).is_none() {
+        let base = update::releases();
+        let outcome = update::at_launch(
+            update::current(),
+            &|| update::fetch_latest(&base, LAUNCH_SEARCH),
+            &config_dir,
+            &ask_yes,
+            &|latest| update::apply(&SystemRunner, &base, &exe, &config_dir, latest),
+            &say,
+        );
+        match outcome {
+            Outcome::Continue => {}
+            Outcome::Stop => return Some(1),
+            Outcome::Relaunch => match relaunch(&exe) {
+                // Sorti ici : le RiotDroid relancé a déjà tout affiché, et
+                // attendu Entrée s'il le fallait.
+                Ok(code) => std::process::exit(code),
+                Err(e) => return Some(exit_code(Err(e))),
+            },
+        }
+    }
+    let camera_dir = camera_install::install_dir().filter(|_| cfg.camera);
+    if let Some(dir) = camera_dir {
+        update::offer_camera(
+            Some(camera_install::state(&dir)),
+            &ask_yes,
+            &|| camera_install::request_install(&SystemRunner, &exe, &dir),
+            &say,
+        );
+    }
+    None
+}
+
+/// Lance le nouveau `exe` avec les mêmes arguments, dans ce terminal, et rend
+/// son code de sortie.
+fn relaunch(exe: &Path) -> anyhow::Result<i32> {
+    // Ctrl+C arrive aux deux : au nouveau d'agir, celui-ci ne fait qu'attendre.
+    let _ = ctrlc::set_handler(|| {});
+    let status = std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .env(UPDATED_VAR, "1")
+        .status()
+        .context("RiotDroid est à jour, mais n'a pas pu être relancé : ouvre-le de nouveau")?;
+    Ok(status.code().unwrap_or(1))
+}
+
+/// `riotdroid maj` : cherche et installe, même une version refusée.
+fn update_command() -> i32 {
+    exit_code((|| {
+        let exe = std::env::current_exe()?;
+        if installed_dir(&exe).is_none() {
+            bail!(
+                "Cette copie n'a pas été posée par l'installateur : elle ne se met pas à jour \
+                 toute seule."
+            );
+        }
+        if riotdroid_open() {
+            bail!("Ferme RiotDroid, puis relance « riotdroid maj ».");
+        }
+        let config_dir =
+            config_dir().ok_or_else(|| anyhow::anyhow!("Dossier de configuration introuvable."))?;
+        let base = update::releases();
+        let latest = update::fetch_latest(&base, COMMAND_SEARCH)?;
+        if latest.version <= update::current() {
+            println!("RiotDroid est à jour ({}).", update::current());
+            return Ok(());
+        }
+        update::apply(&SystemRunner, &base, &exe, &config_dir, &latest)?;
+        println!("RiotDroid {} est installé.", latest.version);
+        Ok(())
+    })())
+}
+
 /// Choisit le compte (`account`, sinon menu de la console). Si un RiotDroid est
 /// déjà ouvert, il le lui transmet ; sinon il démarre tout, affiche Riot Mobile,
 /// puis éteint l'émulateur qu'on a démarré.
 fn run(account: Option<&str>, double_click: bool) -> i32 {
+    if let Some(code) = before_run() {
+        return code;
+    }
     let result = Config::load_or_default(&default_config_path()).and_then(|cfg| {
         // Registre lu et compte choisi avant le démarrage de l'émulateur : un
         // compte inconnu ou un registre illisible n'allume rien.
@@ -527,6 +650,7 @@ fn main() {
         Command::Setup { attendre } => setup(attendre),
         Command::Shortcut { compte } => shortcut(compte.as_deref()),
         Command::Camera { action } => camera_command(action),
+        Command::Maj => update_command(),
         Command::Comptes => list_accounts(),
         Command::Compte {
             action: CompteAction::Ajouter { nom },

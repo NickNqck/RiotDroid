@@ -1,7 +1,10 @@
+use anyhow::anyhow;
+use riotdroid::camera_install::InstallState;
 use riotdroid::instance::Instance;
 use riotdroid::runner::{CommandRunner, FakeRunner, Output, SystemRunner};
 use riotdroid::update::*;
 use sha2::{Digest, Sha256};
+use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -681,4 +684,205 @@ fn real_program_passes_the_accounts_check() {
         assert_eq!(list.stdout.contains("Élise"), with_accounts);
         pc.apply(&new_exe("riotdroid 1.1.0\n", list)).unwrap();
     }
+}
+
+// --- Au lancement -----------------------------------------------------------
+
+const QUESTION: &str =
+    "RiotDroid 1.1.0 est disponible (tu as la 1.0.0). L'installer maintenant ? (O/n)";
+const REMINDER: &str = "RiotDroid 1.1.0 est disponible : « riotdroid maj » pour l'installer.";
+
+/// Ce qui s'est passé pendant `at_launch`, avec la 1.1.0 publiée.
+struct Launch {
+    outcome: Outcome,
+    asked: Vec<String>,
+    said: Vec<String>,
+    applied: Vec<Version>,
+}
+
+fn launch(
+    config: &Path,
+    yes: bool,
+    fetched: anyhow::Result<Latest>,
+    apply: impl Fn() -> anyhow::Result<()>,
+) -> Launch {
+    let fetched = RefCell::new(Some(fetched));
+    let (asked, said, applied) = <(RefCell<Vec<_>>, RefCell<Vec<_>>, RefCell<Vec<_>>)>::default();
+    let outcome = at_launch(
+        v("1.0.0"),
+        &|| fetched.borrow_mut().take().unwrap(),
+        config,
+        &|question| {
+            asked.borrow_mut().push(question.to_string());
+            yes
+        },
+        &|latest| {
+            applied.borrow_mut().push(latest.version);
+            apply()
+        },
+        &|line| said.borrow_mut().push(line.to_string()),
+    );
+    Launch {
+        outcome,
+        asked: asked.into_inner(),
+        said: said.into_inner(),
+        applied: applied.into_inner(),
+    }
+}
+
+#[test]
+fn launch_offline_says_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let l = launch(tmp.path(), true, Err(anyhow!("pas de réseau")), || Ok(()));
+    assert_eq!(l.outcome, Outcome::Continue);
+    assert!(l.said.is_empty() && l.asked.is_empty() && l.applied.is_empty());
+}
+
+#[test]
+fn launch_without_a_newer_version_says_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let l = launch(tmp.path(), true, Ok(latest(v("1.0.0"))), || Ok(()));
+    assert_eq!(l.outcome, Outcome::Continue);
+    assert!(l.said.is_empty() && l.asked.is_empty() && l.applied.is_empty());
+}
+
+#[test]
+fn launch_accepts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let l = launch(tmp.path(), true, Ok(latest(v("1.1.0"))), || Ok(()));
+    assert_eq!(l.asked, [QUESTION]);
+    assert_eq!(l.applied, [v("1.1.0")]);
+    assert_eq!(l.outcome, Outcome::Relaunch);
+    assert_eq!(skipped(tmp.path()), None);
+}
+
+#[test]
+fn launch_refuses_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = launch(tmp.path(), false, Ok(latest(v("1.1.0"))), || Ok(()));
+    assert_eq!(first.outcome, Outcome::Continue);
+    assert_eq!(first.asked, [QUESTION]);
+    assert_eq!(first.said, [REMINDER]);
+    assert!(first.applied.is_empty());
+    assert_eq!(skipped(tmp.path()), Some(v("1.1.0")));
+
+    let next = launch(tmp.path(), true, Ok(latest(v("1.1.0"))), || Ok(()));
+    assert_eq!(next.outcome, Outcome::Continue);
+    assert!(next.asked.is_empty() && next.applied.is_empty());
+    assert_eq!(next.said, [REMINDER]);
+}
+
+#[test]
+fn launch_failed_update_continues() {
+    // Avec ou sans point final dans la cause, jamais « .. ».
+    for cause in ["disque plein", "Une mise à jour est déjà en cours."] {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = launch(tmp.path(), true, Ok(latest(v("1.1.0"))), || {
+            Err(anyhow!(cause))
+        });
+        assert_eq!(l.outcome, Outcome::Continue);
+        let cause = cause.trim_end_matches('.');
+        assert_eq!(
+            l.said,
+            [format!(
+                "⚠ Mise à jour impossible : {cause}. RiotDroid 1.0.0 continue."
+            )]
+        );
+        assert_eq!(skipped(tmp.path()), None);
+    }
+}
+
+#[test]
+fn launch_stops_when_the_program_is_gone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let error = NotRestored {
+        dir: PathBuf::from("dossier"),
+    };
+    let expected = format!("✘ {error}");
+    let l = launch(tmp.path(), true, Ok(latest(v("1.1.0"))), || {
+        Err(NotRestored {
+            dir: PathBuf::from("dossier"),
+        }
+        .into())
+    });
+    assert_eq!(l.outcome, Outcome::Stop);
+    assert_eq!(l.said, [expected]);
+}
+
+#[test]
+fn only_enter_or_yes_accepts() {
+    for yes in ["\n", "\r\n", "o\n", "O\r\n", " oui \n"] {
+        assert!(is_yes(yes), "{yes:?}");
+    }
+    // Ligne vide sans retour : l'entrée est finie.
+    for no in ["", "n\n", "non\n", "y\n", "?\n"] {
+        assert!(!is_yes(no), "{no:?}");
+    }
+}
+
+#[test]
+fn changed_camera_is_offered() {
+    const ASK: &str = "La caméra RiotDroid a changé. La mettre à jour ? Windows demandera les \
+                       droits administrateur. (O/n)";
+    let run = |state, yes: bool, fails: bool| {
+        let (asked, installed, said) =
+            <(RefCell<Vec<String>>, Cell<u32>, RefCell<Vec<String>>)>::default();
+        offer_camera(
+            state,
+            &|q| {
+                asked.borrow_mut().push(q.to_string());
+                yes
+            },
+            &|| {
+                installed.set(installed.get() + 1);
+                if fails {
+                    Err(anyhow!("refusé"))
+                } else {
+                    Ok(())
+                }
+            },
+            &|line| said.borrow_mut().push(line.to_string()),
+        );
+        (asked.into_inner(), installed.get(), said.into_inner())
+    };
+    for state in [None, Some(InstallState::Missing), Some(InstallState::Ready)] {
+        assert_eq!(run(state, true, false), (vec![], 0, vec![]));
+    }
+    let outdated = Some(InstallState::Outdated);
+    let asked = vec![ASK.to_string()];
+    assert_eq!(run(outdated, false, false), (asked.clone(), 0, vec![]));
+    assert_eq!(
+        run(outdated, true, false),
+        (
+            asked.clone(),
+            1,
+            vec!["Caméra RiotDroid mise à jour.".to_string()]
+        )
+    );
+    assert_eq!(
+        run(outdated, true, true),
+        (
+            asked,
+            1,
+            vec!["⚠ Caméra non mise à jour : refusé".to_string()]
+        )
+    );
+}
+
+/// `maj` hors d'une copie installée : le dire, sans rien chercher.
+#[test]
+fn update_command_needs_the_installed_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = tmp.path().join("riotdroid.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_riotdroid"), &exe).unwrap();
+    let out = SystemRunner.run(&exe, &[OsStr::new("maj")], &[]).unwrap();
+    assert_eq!(out.status, 1);
+    assert!(
+        out.stderr.contains(
+            "Cette copie n'a pas été posée par l'installateur : elle ne se met pas à jour \
+             toute seule."
+        ),
+        "{}",
+        out.stderr
+    );
 }
