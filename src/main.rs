@@ -7,7 +7,7 @@ use riotdroid::camera_install;
 use riotdroid::config::{default_config_path, Config};
 use riotdroid::doctor::{run_doctor, Check};
 use riotdroid::emulator;
-use riotdroid::instance::{hand_over, instance_path, Handover, Instance};
+use riotdroid::instance::{instance_path, join, Role};
 use riotdroid::menu::{self, select_named, Selection};
 use riotdroid::run_all;
 use riotdroid::runner::SystemRunner;
@@ -319,19 +319,19 @@ fn run(account: Option<&str>) -> i32 {
         };
         let instance_file = instance_path()
             .ok_or_else(|| anyhow::anyhow!("Dossier de configuration introuvable."))?;
-        if hand_over(&instance_file, &sel, &|text| println!("{text}"))? == Handover::Accepted {
-            let name = match &sel {
-                Selection::Existing(account) => &account.name,
-                Selection::New(name) => name,
-            };
-            println!("RiotDroid est déjà ouvert : « {name} » s'y ouvre.");
-            return Ok(());
-        }
         // Gardée jusqu'à la fin, donc jusqu'après l'arrêt de l'émulateur : un
         // compte lancé pendant la fermeture attend au lieu de démarrer trop tôt.
-        let instance = match Instance::start(&instance_file) {
-            Ok(instance) => Some(instance),
-            Err(e) => {
+        let instance = match join(&instance_file, &sel, &|text| println!("{text}"))? {
+            Role::Handed => {
+                let name = match &sel {
+                    Selection::Existing(account) => &account.name,
+                    Selection::New(name) => name,
+                };
+                println!("RiotDroid est déjà ouvert : « {name} » s'y ouvre.");
+                return Ok(());
+            }
+            Role::First(instance) => Some(instance),
+            Role::Alone(e) => {
                 eprintln!("⚠ Changement de compte indisponible : {e:#}");
                 None
             }
@@ -353,6 +353,7 @@ fn run(account: Option<&str>) -> i32 {
         // garanti (`riotdroid stop` arrête alors l'émulateur).
         let handler_cfg = cfg.clone();
         let handler_closing = closing.clone();
+        let handler_claim = instance.as_ref().map(|i| i.claim());
         if let Err(e) = ctrlc::set_handler(move || {
             handler_closing();
             if let Err(e) = emulator::stop_if_installed(&SystemRunner, &handler_cfg) {
@@ -361,6 +362,11 @@ fn run(account: Option<&str>) -> i32 {
             // `exit` ne détruit pas la caméra : elle est fermée ici, comme à la
             // fermeture normale.
             camera::release_active_camera();
+            // `exit` ne détruit pas non plus l'instance : son fichier est retiré
+            // ici. Le verrou, lui, est rendu par Windows.
+            if let Some(claim) = &handler_claim {
+                claim.remove_file();
+            }
             std::process::exit(130);
         }) {
             eprintln!("Ctrl+C ne pourra pas arrêter l'émulateur : {e}");

@@ -18,15 +18,13 @@ pub struct Title {
 }
 
 impl Title {
-    /// Titre à afficher : changement en cours, sinon avis, connexion perdue,
-    /// échec, puis compte ouvert.
+    /// Titre à afficher : changement en cours, sinon avis, échec, connexion
+    /// perdue, puis compte ouvert.
     pub fn text(&self) -> String {
         if let Some(name) = &self.switching {
             format!("RiotDroid — ouverture de « {name} »…")
         } else if let Some(notice) = &self.notice {
             notice.clone()
-        } else if self.lost {
-            "RiotDroid — connexion perdue, reconnexion…".to_string()
         } else if let Some(error) = &self.error {
             // L'erreur d'adb peut tenir sur plusieurs lignes, pas le titre.
             let lines: Vec<&str> = error
@@ -34,6 +32,8 @@ impl Title {
                 .filter(|l| !l.is_empty())
                 .collect();
             format!("RiotDroid — {}", lines.join(" "))
+        } else if self.lost {
+            "RiotDroid — connexion perdue : si ça dure, ferme la fenêtre puis relance".to_string()
         } else if let Some(name) = &self.account {
             format!("RiotDroid — {name}")
         } else {

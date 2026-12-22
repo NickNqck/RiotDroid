@@ -22,7 +22,10 @@ fn title_texts() {
         lost: true,
         ..Title::default()
     };
-    assert_eq!(t.text(), "RiotDroid — connexion perdue, reconnexion…");
+    assert_eq!(
+        t.text(),
+        "RiotDroid — connexion perdue : si ça dure, ferme la fenêtre puis relance"
+    );
     let t = Title {
         error: some("Échec."),
         ..Title::default()
@@ -48,17 +51,24 @@ fn title_priorities() {
     t.switching = None;
     assert_eq!(t.text(), "Avis");
     t.notice = None;
-    assert_eq!(t.text(), "RiotDroid — connexion perdue, reconnexion…");
-    t.lost = false;
+    // L'échec d'un changement n'est pas caché par la coupure.
     assert_eq!(t.text(), "RiotDroid — Échec.");
     t.error = None;
+    assert_eq!(
+        t.text(),
+        "RiotDroid — connexion perdue : si ça dure, ferme la fenêtre puis relance"
+    );
+    t.lost = false;
     assert_eq!(t.text(), "RiotDroid — Test");
 
     // Coupure pendant un changement : au retour, le nouveau compte reste.
     t.apply(&SwitchEvent::Started("Test2".to_string()));
     t.lost = true;
     t.apply(&SwitchEvent::Opened("Test2".to_string()));
-    assert_eq!(t.text(), "RiotDroid — connexion perdue, reconnexion…");
+    assert_eq!(
+        t.text(),
+        "RiotDroid — connexion perdue : si ça dure, ferme la fenêtre puis relance"
+    );
     t.lost = false;
     assert_eq!(t.text(), "RiotDroid — Test2");
 }

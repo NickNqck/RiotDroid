@@ -7,6 +7,7 @@ use crate::config::Config;
 use crate::menu::{resolve, Selection};
 use crate::runner::CommandRunner;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Ce que la fenêtre doit savoir d'une demande.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,9 +39,12 @@ pub fn open_account(
 
 /// Suit les demandes une à une jusqu'à ce que `next` rende `None`. `current`
 /// est le compte ouvert au départ ; après un échec, plus aucun ne l'est.
+/// `lost` est posé quand la connexion à l'émulateur est perdue : redemander le
+/// compte courant le rouvre alors, jusqu'à la prochaine ouverture réussie.
 pub fn run_requests(
     next: &dyn Fn() -> Option<Selection>,
     mut current: Option<String>,
+    lost: &AtomicBool,
     open: &dyn Fn(&Selection) -> anyhow::Result<Account>,
     notify: &dyn Fn(SwitchEvent),
 ) {
@@ -49,10 +53,10 @@ pub fn run_requests(
             Selection::Existing(account) => &account.name,
             Selection::New(name) => name,
         };
-        if current
+        let same = current
             .as_ref()
-            .is_some_and(|c| c.to_lowercase() == name.to_lowercase())
-        {
+            .is_some_and(|c| c.to_lowercase() == name.to_lowercase());
+        if same && !lost.load(Ordering::SeqCst) {
             notify(SwitchEvent::Focus);
             continue;
         }
@@ -60,6 +64,7 @@ pub fn run_requests(
         match open(&sel) {
             Ok(account) => {
                 current = Some(account.name.clone());
+                lost.store(false, Ordering::SeqCst);
                 notify(SwitchEvent::Opened(account.name));
             }
             Err(e) => {

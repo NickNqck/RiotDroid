@@ -238,3 +238,122 @@ fn listens_on_loopback_only() {
     assert_eq!(token(&path).len(), 32);
     assert!(token(&path).chars().all(|c| c.is_ascii_hexdigit()));
 }
+
+/// Programme muet : accepte les connexions, les garde et ne répond jamais.
+fn silent_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let _held: Vec<_> = listener.incoming().collect();
+    });
+    port
+}
+
+/// Lance un RiotDroid après `delay` ; il reste ouvert jusqu'à la fin du test.
+fn launch(path: &Path, name: &str, delay: Duration) -> thread::JoinHandle<Role> {
+    let (path, sel) = (path.to_path_buf(), existing(name));
+    thread::spawn(move || {
+        thread::sleep(delay);
+        join(&path, &sel, &|_| {}).unwrap()
+    })
+}
+
+/// La seule instance parmi les rôles obtenus ; les autres ont transmis.
+fn only_instance(roles: Vec<Role>) -> Instance {
+    let count = roles.len();
+    let mut instances: Vec<Instance> = roles
+        .into_iter()
+        .filter_map(|role| match role {
+            Role::First(instance) => Some(instance),
+            Role::Handed => None,
+            Role::Alone(e) => panic!("{e:#}"),
+        })
+        .collect();
+    assert_eq!(instances.len(), 1, "{count} lancements");
+    instances.pop().unwrap()
+}
+
+#[test]
+fn two_launches_on_a_silent_stale_port_make_one_instance() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = file_for_port(dir.path(), silent_port());
+    let a = launch(&path, "Un", Duration::ZERO);
+    let b = launch(&path, "Deux", Duration::from_millis(400));
+    let instance = only_instance(vec![a.join().unwrap(), b.join().unwrap()]);
+    assert_eq!(instance.inbox.next(), Some(arrived("Deux")));
+}
+
+#[test]
+fn simultaneous_launches_make_one_instance() {
+    for _ in 0..5 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = file_for_port(dir.path(), silent_port());
+        let launches: Vec<_> = (0..4)
+            .map(|_| launch(&path, "Test2", Duration::ZERO))
+            .collect();
+        only_instance(launches.into_iter().map(|l| l.join().unwrap()).collect());
+    }
+}
+
+/// Sous Windows, un fichier ouvert en lecture ne peut pas être remplacé tout de
+/// suite.
+#[test]
+fn start_succeeds_while_the_file_is_being_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = file_for_port(dir.path(), 1);
+    let reader = std::fs::File::open(&path).unwrap();
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        drop(reader);
+    });
+    Instance::start(&path).unwrap();
+    release.join().unwrap();
+}
+
+#[test]
+fn second_instance_cannot_start() {
+    let (_dir, path, instance) = start();
+    let before = std::fs::read_to_string(&path).unwrap();
+    assert!(Instance::start(&path).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    drop(instance);
+    Instance::start(&path).unwrap();
+}
+
+#[test]
+fn new_token_during_an_exchange_is_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let path = file_for_port(dir.path(), port);
+    let server = {
+        let path = path.clone();
+        thread::spawn(move || {
+            // Coupe sans répondre, après avoir remplacé le fichier.
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).unwrap();
+            std::fs::write(&path, format!("port = {port}\njeton = \"nouveau\"\n")).unwrap();
+            drop(stream);
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut request).unwrap();
+            stream.write_all(b"RIOTDROID OK\n").unwrap();
+        })
+    };
+    assert_eq!(send(&path, &existing("Test2")), Handover::Accepted);
+    server.join().unwrap();
+}
+
+#[test]
+fn claim_removes_only_its_own_file() {
+    let (dir, path, instance) = start();
+    let claim = instance.claim();
+    file_for_port(dir.path(), 1);
+    claim.remove_file();
+    assert!(path.exists());
+    drop(instance);
+    std::fs::remove_file(&path).unwrap();
+    let instance = Instance::start(&path).unwrap();
+    instance.claim().remove_file();
+    assert!(!path.exists());
+}

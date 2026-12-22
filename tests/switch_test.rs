@@ -6,6 +6,7 @@ use riotdroid::switch::*;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const PKG: &str = "com.riotgames.mobile.leagueconnect";
 
@@ -43,6 +44,7 @@ fn run(
     run_requests(
         &|| queue.borrow_mut().pop_front(),
         current.map(str::to_string),
+        &AtomicBool::new(false),
         &|sel| {
             let name = name_of(sel);
             opened.borrow_mut().push(name.clone());
@@ -91,6 +93,43 @@ fn failure_forgets_current_account() {
         ]
     );
     assert_eq!(opened, vec!["Test2", "Test"]);
+}
+
+#[test]
+fn same_account_is_reopened_after_a_lost_connection() {
+    let queue = RefCell::new(VecDeque::from(vec![existing("Test"), existing("Test")]));
+    let events = RefCell::new(Vec::new());
+    let lost = AtomicBool::new(true);
+    run_requests(
+        &|| queue.borrow_mut().pop_front(),
+        Some("Test".to_string()),
+        &lost,
+        &|sel| Ok(account(&name_of(sel))),
+        &|ev| events.borrow_mut().push(ev),
+    );
+    assert_eq!(
+        events.into_inner(),
+        vec![
+            SwitchEvent::Started("Test".to_string()),
+            SwitchEvent::Opened("Test".to_string()),
+            SwitchEvent::Focus,
+        ]
+    );
+    assert!(!lost.load(Ordering::SeqCst));
+}
+
+#[test]
+fn lost_connection_is_remembered_until_an_open_succeeds() {
+    let queue = RefCell::new(VecDeque::from(vec![existing("Test2")]));
+    let lost = AtomicBool::new(true);
+    run_requests(
+        &|| queue.borrow_mut().pop_front(),
+        Some("Test".to_string()),
+        &lost,
+        &|_| anyhow::bail!("émulateur arrêté"),
+        &|_| {},
+    );
+    assert!(lost.load(Ordering::SeqCst));
 }
 
 fn out(stdout: &str) -> Output {

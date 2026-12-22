@@ -146,7 +146,7 @@ Les premières versions de RiotDroid utilisaient l'image Android avec Play Store
 
 ## Limites des comptes
 
-- **Un seul compte affiché à la fois** : il n'y a qu'un Android, et ouvrir un compte arrête les autres. Si RiotDroid est déjà ouvert, lancer un compte (son raccourci, ou `riotdroid` puis ton choix au menu) fait passer la fenêtre existante sur ce compte, sans redémarrer l'émulateur ni la caméra. Le nouveau terminal affiche « RiotDroid est déjà ouvert » et se ferme. Pendant le changement, clics, clavier et collage sont ignorés ; s'il échoue, le titre dit pourquoi et relancer le compte réessaie.
+- **Un seul compte affiché à la fois** : il n'y a qu'un Android, et ouvrir un compte arrête les autres. Si RiotDroid est déjà ouvert, lancer un compte (son raccourci, ou `riotdroid` puis ton choix au menu) fait passer la fenêtre existante sur ce compte, sans redémarrer l'émulateur ni la caméra. Le nouveau terminal affiche « RiotDroid est déjà ouvert » ; il ne se ferme tout seul que s'il a été ouvert par un raccourci ou un double-clic. Pendant le changement, clics, clavier et collage sont ignorés ; s'il échoue, le titre dit pourquoi et relancer le compte réessaie.
 - **63 comptes** au plus.
 - Les données d'un compte supprimé sont **perdues** : il faudra se reconnecter à Riot Mobile si tu recrées le compte.
 - Un compte supprimé dans l'émulateur par un autre moyen que RiotDroid ne s'ouvre plus : RiotDroid explique comment le retirer (`riotdroid compte supprimer`) puis le recréer.
@@ -206,7 +206,8 @@ L'installation, le cadre et la connexion au client Riot par QR code fonctionnent
 - la position du cadre avec plusieurs écrans ou une mise à l'échelle (125 %, 150 %) ;
 - la disparition du cadre et de la webcam à la fermeture (fenêtre, Ctrl+C, console) ;
 - une autre webcam virtuelle active ;
-- le refus de la demande de droits et le retrait de la webcam.
+- le refus de la demande de droits et le retrait de la webcam ;
+- le changement de compte dans la fenêtre déjà ouverte.
 
 ### Tu avais utilisé la caméra avec OBS ?
 

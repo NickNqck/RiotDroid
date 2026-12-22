@@ -97,6 +97,9 @@ struct Shared {
     /// Vrai pendant un changement de compte. Posé par le thread des comptes
     /// avant qu'il touche à Android, pour arrêter aussi un collage en cours.
     switching: AtomicBool,
+    /// Vrai depuis une connexion perdue, jusqu'à la prochaine ouverture réussie
+    /// d'un compte.
+    lost: AtomicBool,
 }
 
 fn lock(m: &Mutex<Option<Frame>>) -> MutexGuard<'_, Option<Frame>> {
@@ -227,7 +230,7 @@ pub fn run_window(cfg: &Config, inbox: Option<Inbox>, open: OpenAccount) -> anyh
                         // Fenêtre déjà fermée : plus personne à prévenir.
                         let _ = proxy.send_event(UserEvent::Switch(event));
                     };
-                    run_requests(&|| inbox.next(), current, &*open, &notify);
+                    run_requests(&|| inbox.next(), current, &shared.lost, &*open, &notify);
                 })
                 .context("impossible de démarrer le thread des comptes")?;
             Some(thread)
@@ -313,6 +316,7 @@ async fn supervise(
             // Fenêtre fermée (canal des actions ou boucle d'événements terminés).
             return;
         }
+        link.shared.lost.store(true, Ordering::SeqCst);
         if link.proxy.send_event(UserEvent::Lost).is_err() {
             return;
         }
