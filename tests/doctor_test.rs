@@ -167,7 +167,7 @@ fn java_8_only_fails() {
     let checks = run_doctor_with(&r, &cfg(), None, None);
     let f = fails(&checks);
     assert_eq!(f.len(), 1, "{checks:?}");
-    assert!(f[0].1.contains("Java 17"));
+    assert!(f[0].1.contains("riotdroid setup"), "{checks:?}");
 }
 
 #[test]
@@ -177,7 +177,7 @@ fn java_missing_does_not_panic() {
     let checks = run_doctor_with(&r, &cfg(), None, None);
     let f = fails(&checks);
     assert_eq!(f.len(), 1, "{checks:?}");
-    assert!(f[0].1.contains("Java 17"));
+    assert!(f[0].1.contains("riotdroid setup"), "{checks:?}");
 }
 
 #[test]

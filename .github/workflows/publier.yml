@@ -1,0 +1,164 @@
+name: Publier
+
+# Une version par étiquette vX.Y.Z. Elle n'est visible qu'une fois complète et
+# essayée sur un vrai Windows.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  compiler:
+    name: Tests et riotdroid.exe
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: L'étiquette correspond à la version de Cargo.toml
+        run: |
+          $version = (cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_NAME -cne "v$version") {
+              throw "Étiquette $env:GITHUB_REF_NAME, mais Cargo.toml donne la version $version."
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+      - run: cargo test --locked
+      - name: Compiler
+        env:
+          # Bibliothèque C liée à l'exe : aucun Visual C++ à installer chez le joueur.
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked
+      - name: L'exe annonce la bonne version
+        run: |
+          $exe = 'target\release\riotdroid.exe'
+          $affichee = & $exe --version
+          if ($affichee -cne "riotdroid $env:VERSION") { throw "--version rend « $affichee »." }
+          $propriete = (Get-Item $exe).VersionInfo.ProductVersion
+          if ($propriete -cne $env:VERSION) { throw "Version du produit « $propriete » au lieu de $env:VERSION." }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: exe
+          path: target/release/riotdroid.exe
+          if-no-files-found: error
+
+  construire:
+    name: Installateur
+    needs: compiler
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Installer NSIS et mingw-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nsis gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+      - run: python3 tools/licences.py --verifier
+      - name: Les binaires de la webcam viennent des sources
+        run: |
+          sh native/camera/build.sh
+          git diff --exit-code native/camera/bin
+      - uses: actions/download-artifact@v8
+        with:
+          name: exe
+          path: ${{ runner.temp }}/exe
+      - name: Construire les fichiers publiés
+        run: |
+          installateur/construire.sh "$RUNNER_TEMP/exe/riotdroid.exe" "${GITHUB_REF_NAME#v}" installateur/sortie
+          # Les licences accompagnent aussi riotdroid.exe téléchargé seul.
+          cp LICENCES-TIERCES.txt installateur/sortie/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: publication
+          path: installateur/sortie/
+          if-no-files-found: error
+
+  essayer:
+    name: Installation sur un vrai Windows
+    needs: construire
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: publication
+          path: publication
+      - name: Installer, réinstaller, désinstaller
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $programme = Join-Path $env:LOCALAPPDATA 'Programs\RiotDroid'
+          $exe = Join-Path $programme 'riotdroid.exe'
+          $raccourci = Join-Path ([Environment]::GetFolderPath('Desktop')) 'RiotDroid.lnk'
+          $cle = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RiotDroid'
+
+          function Lancer($fichier) {
+              $p = Start-Process -FilePath $fichier -ArgumentList '/S' -Wait -PassThru
+              if ($p.ExitCode -ne 0) { throw "$fichier rend le code $($p.ExitCode)." }
+          }
+          function DansLePath {
+              ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $programme
+          }
+          function Verifier {
+              $affichee = & $exe --version
+              if ($affichee -cne "riotdroid $version") { throw "--version rend « $affichee »." }
+              if (-not (Test-Path $raccourci)) { throw "Le raccourci du bureau manque." }
+              if (-not (DansLePath)) { throw "La commande riotdroid n'est pas dans le Path." }
+              $inscrite = (Get-ItemProperty $cle).DisplayVersion
+              if ($inscrite -cne $version) { throw "DisplayVersion = « $inscrite »." }
+          }
+
+          Write-Output 'Installation'
+          Lancer 'publication\RiotDroid-Installateur.exe'
+          Verifier
+
+          Write-Output 'Aucune DLL Visual C++ requise'
+          $dumpbin = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
+              -latest -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (-not $dumpbin) { throw 'dumpbin introuvable.' }
+          $dll = & $dumpbin /dependents $exe
+          $dll
+          if (-not ($dll -match 'KERNEL32\.dll')) { throw 'dumpbin n''a pas listé les DLL.' }
+          if ($dll -match 'vcruntime') { throw 'riotdroid.exe demande vcruntime.' }
+
+          Write-Output 'Réinstallation'
+          Lancer 'publication\RiotDroid-Installateur.exe'
+          Verifier
+
+          Write-Output 'Désinstallation'
+          Lancer (Join-Path $programme 'Desinstaller.exe')
+          # Le désinstalleur se recopie ailleurs et peut finir après son lancement.
+          for ($i = 0; $i -lt 60 -and (Test-Path $programme); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path $programme) { throw 'Le dossier du programme est resté.' }
+          if (Test-Path $cle) { throw 'La clé de désinstallation est restée.' }
+          if (Test-Path $raccourci) { throw 'Le raccourci du bureau est resté.' }
+          if (DansLePath) { throw 'La commande riotdroid est restée dans le Path.' }
+
+  publier:
+    name: Version sur GitHub
+    needs: essayer
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: publication
+          path: publication
+      - name: Créer la version, puis la rendre visible
+        run: |
+          # Brouillon laissé par un essai précédent interrompu. Une version déjà
+          # visible n'est jamais remplacée : la création échoue.
+          if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "$GITHUB_REF_NAME" --yes
+          fi
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "RiotDroid ${GITHUB_REF_NAME#v}" \
+            --notes "Télécharge RiotDroid-Installateur.exe et lance-le. Une copie déjà installée propose la mise à jour toute seule." \
+            publication/RiotDroid-Installateur.exe \
+            publication/riotdroid.exe \
+            publication/version.toml \
+            publication/LICENCES-TIERCES.txt
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest

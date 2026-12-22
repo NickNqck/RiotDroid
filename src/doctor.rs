@@ -18,7 +18,7 @@ const MIN_FREE_BYTES: u64 = 15 * 1024 * 1024 * 1024;
 const FIX_SVM: &str = "Active la virtualisation dans le BIOS de ton PC (« SVM Mode » sur AMD, « Intel VT-x » sur Intel), puis redémarre.";
 pub const FIX_HYPERVISOR: &str = "Lance en administrateur : `dism /online /enable-feature /featurename:HypervisorPlatform /all` puis redémarre.";
 const FIX_JAVA: &str =
-    "Installe Java 17 ou plus récent et ajoute-le au PATH (ou définis JAVA_HOME).";
+    "Lance `riotdroid setup` : il télécharge le Java qu'il faut, sans toucher à celui du PC.";
 const FIX_CAMERA: &str = "riotdroid camera installer";
 const FIX_DISK: &str = "Libère au moins 15 Go sur le disque qui contient le SDK, ou change `sdk_dir` dans config.toml.";
 
