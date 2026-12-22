@@ -25,7 +25,10 @@ const INSTALL: &str = "Installer Riot Mobile…";
 /// Hauteur laissée à la liste quand le reste prend presque toute la fenêtre.
 const MIN_LIST: f32 = 48.0;
 /// Au-delà, le texte d'une erreur défile dans son encadré.
-const MAX_ERROR: f32 = 64.0;
+const MAX_ERROR: f32 = 48.0;
+/// Pendant une saisie, l'encadré n'en garde qu'une ligne : la place va à l'écran
+/// ouvert.
+const MAX_ERROR_WHILE_EDITING: f32 = 18.0;
 
 /// Le style de la fenêtre : toujours sombre.
 pub fn style(ctx: &Context) {
@@ -228,13 +231,35 @@ fn notice_box(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
     let Some(notice) = &model.notice else {
         return;
     };
-    error_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
+    let editing = model.screen != Screen::List;
+    let height = if editing {
+        MAX_ERROR_WHILE_EDITING
+    } else {
+        MAX_ERROR
+    };
+    let text = |ui: &mut Ui| {
         ScrollArea::vertical()
             .id_salt("erreur")
-            .max_height(MAX_ERROR)
+            .max_height(height)
+            .min_scrolled_height(height)
             .auto_shrink([false, true])
             .show(ui, |ui| ui.colored_label(RED, &notice.text));
+    };
+    error_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        // Pendant une saisie, « OK » passe à côté du texte pour gagner sa ligne.
+        if editing && notice.action.is_none() {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("OK").clicked() {
+                        events.push(Event::DismissNotice);
+                    }
+                    ui.with_layout(Layout::top_down(Align::Min), text);
+                });
+            });
+            return;
+        }
+        text(ui);
         ui.horizontal(|ui| {
             if ui.button("OK").clicked() {
                 events.push(Event::DismissNotice);
@@ -298,22 +323,39 @@ fn setup(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
     }
 }
 
-/// La liste, qui défile seule, puis l'ajout d'un compte juste dessous.
+/// La liste, qui défile seule, puis l'ajout d'un compte juste dessous. Si la
+/// fenêtre est trop petite pour l'écran ouvert, tout ce bloc défile en plus, et
+/// se place de lui-même sur cet écran.
 fn accounts(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
+    ScrollArea::vertical()
+        .id_salt("page")
+        .auto_shrink([false, false])
+        .show(ui, |ui| list_and_below(ui, model, events));
+}
+
+fn list_and_below(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
     let Ok(registry) = &model.facts.accounts else {
         return;
     };
+    let page = ui.clip_rect().height();
     ui.label(RichText::new("Tes comptes").heading());
 
-    // La place de ce qui suit la liste est celle qu'il a prise à l'image d'avant.
+    // Les hauteurs de ce qui suit la liste et de la confirmation sont celles
+    // qu'ils ont prises à l'image d'avant.
     let below_id = Id::unique("sous-la-liste");
     let below = ui.data(|data| data.get_temp::<f32>(below_id));
     let reserved = below.unwrap_or(ui.spacing().interact_size.y) + ui.spacing().item_spacing.y;
-    let height = (ui.available_height() - reserved).max(MIN_LIST);
-    ScrollArea::vertical()
+    let removing = matches!(model.screen, Screen::Removing { .. });
+    // La confirmation d'une suppression doit tenir entière dans la liste.
+    let min_list = match ui.data(|data| data.get_temp::<f32>(card_id())) {
+        Some(card) if removing => card.max(MIN_LIST),
+        _ => MIN_LIST,
+    };
+    let height = (ui.available_height() - reserved).max(min_list);
+    let list = ScrollArea::vertical()
         .id_salt("comptes")
         .max_height(height)
-        .min_scrolled_height(MIN_LIST)
+        .min_scrolled_height(min_list)
         .auto_shrink([false, true])
         .show(ui, |ui| {
             if registry.accounts.is_empty() {
@@ -342,11 +384,41 @@ fn accounts(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
             }
         }
     });
-    let drawn = drawn.response.rect.height();
-    if below != Some(drawn) {
-        ui.data_mut(|data| data.insert_temp(below_id, drawn));
+    let drawn = drawn.response.rect;
+    if below != Some(drawn.height()) {
+        ui.data_mut(|data| data.insert_temp(below_id, drawn.height()));
         ui.ctx().request_repaint();
     }
+
+    // On ne replace la page que si sa mise en place change : ensuite elle reste
+    // là où l'utilisateur l'a mise.
+    let target = match model.screen {
+        Screen::List => None,
+        Screen::Adding(_) => Some(drawn),
+        Screen::Removing { .. } => Some(list.inner_rect),
+    };
+    if let Some(target) = target {
+        if changed(ui, "page", (target.height(), page)) {
+            ui.scroll_to_rect(target, None);
+            ui.ctx().request_repaint();
+        }
+    } else {
+        ui.data_mut(|data| data.remove::<(f32, f32)>(Id::unique("page")));
+    }
+}
+
+fn card_id() -> Id {
+    Id::unique("confirmation")
+}
+
+/// Vrai si ces mesures diffèrent de celles de l'image d'avant.
+fn changed(ui: &Ui, key: &str, measures: (f32, f32)) -> bool {
+    let id = Id::unique(key);
+    let changed = ui.data(|data| data.get_temp::<(f32, f32)>(id)) != Some(measures);
+    if changed {
+        ui.data_mut(|data| data.insert_temp(id, measures));
+    }
+    changed
 }
 
 fn row(ui: &mut Ui, model: &Model, name: &str, events: &mut Vec<Event>) {
@@ -441,8 +513,12 @@ fn removal(ui: &mut Ui, model: &Model, name: &str, typed: &str, events: &mut Vec
             }
         });
     });
-    if opened {
+    let height = shown.response.rect.height();
+    ui.data_mut(|data| data.insert_temp(card_id(), height));
+    // La liste se règle sur la confirmation, puis se place dessus.
+    if changed(ui, "liste", (height, ui.clip_rect().height())) || opened {
         shown.response.scroll_to_me(None);
+        ui.ctx().request_repaint();
     }
 }
 

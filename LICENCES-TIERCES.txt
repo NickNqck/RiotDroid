@@ -4,7 +4,7 @@ Ce fichier est écrit par tools/licences.py : ne le modifie pas à la main.
 RiotDroid est sous licence MIT (fichier LICENSE). Ses programmes contiennent
 aussi les composants ci-dessous, chacun sous sa propre licence.
 
-Bibliothèques Rust liées à riotdroid.exe
+Bibliothèques Rust liées à riotdroid.exe et riotdroidw.exe
 
 - accesskit 0.25.2 (MIT OR Apache-2.0, aucun fichier de licence dans le paquet)
 - adler2 2.0.1 (0BSD OR MIT OR Apache-2.0)
@@ -253,9 +253,65 @@ Autres composants
 
 - emulator_controller.proto (Apache-2.0), du projet Android, copié sans modification.
   Copyright (C) 2018 The Android Open Source Project
-- bibliothèque standard de Rust (MIT OR Apache-2.0), liée à riotdroid.exe
+- bibliothèque standard de Rust (MIT OR Apache-2.0), liée à riotdroid.exe et riotdroidw.exe
 - mingw-w64, bibliothèque d'exécution (webcam)
 - GCC, libgcc et libstdc++ (webcam) : GPL-3.0 avec exception d'exécution
+
+==============================================================================
+Texte utilisé par :
+  accesskit 0.25.2 (LICENSE-MIT, repris de son dépôt)
+  adler2 2.0.1 (LICENSE-MIT)
+  anyhow 1.0.105 (LICENSE-MIT)
+  async-trait 0.1.92 (LICENSE-MIT)
+  atomic-waker 1.1.2 (LICENSE-MIT)
+  ctrlc 3.5.4 (LICENSE-MIT)
+  displaydoc 0.2.7 (LICENSE-MIT)
+  fastrand 2.5.0 (LICENSE-MIT)
+  itoa 1.0.19 (LICENSE-MIT)
+  once_cell 1.21.4 (LICENSE-MIT)
+  pin-project 1.2.0 (LICENSE-MIT)
+  pin-project-internal 1.2.0 (LICENSE-MIT)
+  pin-project-lite 0.2.19 (LICENSE-MIT)
+  proc-macro2 1.0.107 (LICENSE-MIT)
+  quote 1.0.47 (LICENSE-MIT)
+  rustc-hash 2.1.5 (LICENSE-MIT)
+  rustversion 1.0.23 (LICENSE-MIT)
+  serde 1.0.230 (LICENSE-MIT)
+  serde_core 1.0.230 (LICENSE-MIT)
+  serde_derive 1.0.230 (LICENSE-MIT)
+  smol_str 0.2.2 (LICENSE-MIT)
+  syn 2.0.119 (LICENSE-MIT)
+  syn 3.0.10 (LICENSE-MIT)
+  thiserror 1.0.69 (LICENSE-MIT)
+  thiserror 2.0.21 (LICENSE-MIT)
+  thiserror-impl 1.0.69 (LICENSE-MIT)
+  thiserror-impl 2.0.21 (LICENSE-MIT)
+  unicode-ident 1.0.27 (LICENSE-MIT)
+==============================================================================
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 Texte utilisé par :
@@ -484,61 +540,6 @@ limitations under the License.
 
 ==============================================================================
 Texte utilisé par :
-  adler2 2.0.1 (LICENSE-MIT)
-  anyhow 1.0.105 (LICENSE-MIT)
-  async-trait 0.1.92 (LICENSE-MIT)
-  atomic-waker 1.1.2 (LICENSE-MIT)
-  ctrlc 3.5.4 (LICENSE-MIT)
-  displaydoc 0.2.7 (LICENSE-MIT)
-  fastrand 2.5.0 (LICENSE-MIT)
-  itoa 1.0.19 (LICENSE-MIT)
-  once_cell 1.21.4 (LICENSE-MIT)
-  pin-project 1.2.0 (LICENSE-MIT)
-  pin-project-internal 1.2.0 (LICENSE-MIT)
-  pin-project-lite 0.2.19 (LICENSE-MIT)
-  proc-macro2 1.0.107 (LICENSE-MIT)
-  quote 1.0.47 (LICENSE-MIT)
-  rustc-hash 2.1.5 (LICENSE-MIT)
-  rustversion 1.0.23 (LICENSE-MIT)
-  serde 1.0.230 (LICENSE-MIT)
-  serde_core 1.0.230 (LICENSE-MIT)
-  serde_derive 1.0.230 (LICENSE-MIT)
-  smol_str 0.2.2 (LICENSE-MIT)
-  syn 2.0.119 (LICENSE-MIT)
-  syn 3.0.10 (LICENSE-MIT)
-  thiserror 1.0.69 (LICENSE-MIT)
-  thiserror 2.0.21 (LICENSE-MIT)
-  thiserror-impl 1.0.69 (LICENSE-MIT)
-  thiserror-impl 2.0.21 (LICENSE-MIT)
-  unicode-ident 1.0.27 (LICENSE-MIT)
-==============================================================================
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-==============================================================================
-Texte utilisé par :
   ahash 0.8.17 (LICENSE-APACHE)
   arrayvec 0.7.9 (LICENSE-APACHE)
   atomic-waker 1.1.2 (LICENSE-APACHE)
@@ -592,7 +593,7 @@ Texte utilisé par :
   url 2.5.9 (LICENSE-APACHE)
   uuid 1.29.3 (LICENSE-APACHE)
   emulator_controller.proto (Apache-2.0)
-  bibliothèque standard de Rust (MIT OR Apache-2.0), liée à riotdroid.exe
+  bibliothèque standard de Rust (MIT OR Apache-2.0), liée à riotdroid.exe et riotdroidw.exe
 ==============================================================================
 
                               Apache License
@@ -3568,6 +3569,40 @@ Copyright © 2017-2018 Arm Limited
 and labelled as such in comments in the individual source files. All
 have been licensed under extremely permissive terms.
 ------------------------------------------------------------------------------
+
+==============================================================================
+Texte utilisé par :
+  ecolor 0.38.1 (LICENSE-MIT, repris de son dépôt)
+  egui 0.38.1 (LICENSE-MIT, repris de son dépôt)
+  emath 0.38.1 (LICENSE-MIT, repris de son dépôt)
+  epaint 0.38.1 (LICENSE-MIT, repris de son dépôt)
+==============================================================================
+
+Copyright (c) 2018-2021 Emil Ernerfeldt <emil.ernerfeldt@gmail.com>
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 Texte utilisé par :
@@ -7249,6 +7284,33 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+==============================================================================
+Texte utilisé par :
+  profiling 1.0.18 (LICENSE-MIT, repris de son dépôt)
+==============================================================================
+
+MIT License
+
+Copyright (c) 2020 Philip Degarmo and other contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ==============================================================================
 Texte utilisé par :
@@ -11406,7 +11468,7 @@ Texte utilisé par :
 
 ==============================================================================
 Texte utilisé par :
-  bibliothèque standard de Rust (MIT OR Apache-2.0), liée à riotdroid.exe
+  bibliothèque standard de Rust (MIT OR Apache-2.0), liée à riotdroid.exe et riotdroidw.exe
 ==============================================================================
 
 Copyright (c) The Rust Project Contributors

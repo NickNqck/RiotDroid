@@ -28,6 +28,11 @@ fn third_parties_are_listed() {
         "egui",
         "SIL OPEN FONT LICENSE",
         "UBUNTU FONT LICENCE",
+        "Emil Ernerfeldt",
+        "Philip Degarmo and other contributors",
+        "egui 0.38.1 (LICENSE-MIT",
+        "accesskit 0.25.2 (LICENSE-MIT",
+        "liées à riotdroid.exe et riotdroidw.exe",
     ] {
         assert!(tiers.contains(nom), "{nom} absent");
     }

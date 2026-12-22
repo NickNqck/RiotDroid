@@ -355,6 +355,7 @@ fn fifteen_long_names_stay_reachable() {
     for fixed in [ADD, INSTALL, "Plus tard", "OK", "Installer"] {
         assert!(inside_window(&h, fixed), "{fixed}");
     }
+    assert_above_footer(&h, ADD);
 
     let last = format!("Ouvrir {}", names[14]);
     assert!(!inside_window(&h, &last));
@@ -370,6 +371,87 @@ fn fifteen_long_names_stay_reachable() {
     click(&mut h, ADD);
     for fixed in ["Nom du compte", "Créer et ouvrir", "Annuler", INSTALL] {
         assert!(inside_window(&h, fixed), "{fixed}");
+    }
+}
+
+/// Quinze comptes et tout ce qui est fixe à la fois, avec une erreur de cinq lignes.
+fn worst_case() -> (Model, Vec<String>) {
+    let names: Vec<String> = (1..=15)
+        .map(|i| format!("{}{i:02}", "W".repeat(30)))
+        .collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut model = Model::new(facts(&refs));
+    model.update = Some(Available {
+        version: Version(1, 1, 0),
+        quiet: false,
+    });
+    model.facts.camera = Some(InstallState::Missing);
+    let output = format!("✘ Une longue erreur.\n{}", "Détail.\n".repeat(4));
+    model.finished(&Request::Camera, 1, &output);
+    (model, names)
+}
+
+/// Le texte est entièrement visible entre l'encadré d'erreur et le bas fixe de
+/// la fenêtre (caméra et pied) : ni recouvert, ni coupé.
+fn assert_above_footer(h: &Harness<'_, App>, label: &str) {
+    let rect = h.get_by_label(label).rect();
+    let top = h.get_by_label("OK").rect().max.y;
+    let bottom = h
+        .get_by_label("La caméra (scan du QR code) n'est pas installée.")
+        .rect()
+        .min
+        .y
+        // La marge du haut du bas fixe : ce qui y passe est coupé.
+        - 6.0;
+    assert!(
+        rect.min.y >= top && rect.max.y <= bottom,
+        "{label} : {rect}, place libre de {top} à {bottom}"
+    );
+}
+
+#[test]
+fn add_form_stays_whole_in_the_worst_case() {
+    let (model, names) = worst_case();
+    let invalid = validate_name("a/b").unwrap_err().to_string();
+    let taken = format!("Le compte « {} » existe déjà.", names[0]);
+    for (name, error) in [("a/b", &invalid), (names[0].as_str(), &taken)] {
+        let (model_again, _) = worst_case();
+        let mut h = harness(model_again);
+        click(&mut h, ADD);
+        type_in_field(&mut h, name);
+        for label in [error.as_str(), "Créer et ouvrir", "Annuler"] {
+            assert_above_footer(&h, label);
+        }
+        // La saisie continue : l'erreur n'a pas fait perdre le focus.
+        assert!(h.get_by_role(Role::TextInput).is_focused());
+        click(&mut h, "Annuler");
+        assert_eq!(h.state().model.screen, Screen::List);
+    }
+    // Écran déjà ouvert avant le premier dessin.
+    let mut model = model;
+    model.handle(Event::StartAdding);
+    model.handle(Event::NameEdited("a/b".into()));
+    let h = harness(model);
+    for label in [invalid.as_str(), "Créer et ouvrir", "Annuler"] {
+        assert_above_footer(&h, label);
+    }
+}
+
+#[test]
+fn removal_stays_whole_in_the_worst_case() {
+    for index in [0, 7, 14] {
+        let (mut model, names) = worst_case();
+        model.handle(Event::StartRemoving(names[index].clone()));
+        let mut h = harness(model);
+        let question = format!(
+            "Supprimer « {} » et toutes ses données ? C'est définitif.",
+            names[index]
+        );
+        for label in [question.as_str(), "Supprimer", "Annuler"] {
+            assert_above_footer(&h, label);
+        }
+        click(&mut h, "Annuler");
+        assert_eq!(h.state().events, [Event::Cancel]);
     }
 }
 
