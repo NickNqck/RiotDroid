@@ -10,8 +10,8 @@
 #include <new>
 
 constexpr uint32_t kMagie = 0x31434452;  // "RDC1"
-constexpr uint32_t kVersion = 1;
-constexpr int kCoteMax = 720;
+constexpr uint32_t kVersion = 2;
+constexpr int kCoteMax = 360;
 constexpr size_t kTailleImage = kCoteMax * kCoteMax * 3 / 2;
 
 // Les dates sont en millisecondes, lues sur la même horloge par les deux côtés ; 0 = jamais.
@@ -21,7 +21,7 @@ struct Entete {
     std::atomic<uint32_t> cote;          // côté de l'image présente
     std::atomic<uint64_t> image_ms;      // date de l'image (assistant)
     std::atomic<uint64_t> demande_ms;    // dernière demande d'image (DLL)
-    std::atomic<uint32_t> cote_demande;  // 720 ou 480 (DLL)
+    std::atomic<uint32_t> cote_demande;  // un côté de kFormats (DLL)
     uint32_t reserve[7];
 };
 static_assert(sizeof(Entete) == 64, "l'en-tête fait 64 octets");

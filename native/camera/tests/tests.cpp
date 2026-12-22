@@ -87,28 +87,51 @@ static void image_motif() {
     VERIFIE(tous(dst.data() + 720 * 720, 720 * 360, 128));
 }
 
-static void composer_centre() {
+// L'émulateur, en portrait, ne garde que la partie gauche de l'image : hauteur x 3/4 si l'appli demande du
+// 4:3, hauteur x 9/16 si elle demande du 16:9. La zone entière doit tenir dans les deux cas.
+static void zone_dans_la_partie_gardee() {
+    int vus = 0;
+    for (const Format& f : kFormats) {
+        const int l = f.l, h = f.h, pas = l + 64;
+        VERIFIE(f.cote % 2 == 0 && f.x0 % 2 == 0 && f.cote <= kCoteMax);
+        VERIFIE(f.x0 >= 0 && f.x0 + f.cote <= h * 9 / 16);
+        Octets carre(f.cote * f.cote * 3 / 2, 235), dst(pas * h * 3 / 2, 7);
+        composer(carre.data(), f.cote, f.x0, dst.data(), pas, l, h);
+        int zone = 0, gardes = 0;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < l; x++)
+                if (dst[y * pas + x] == 235) { zone++; gardes += x < h * 9 / 16; }
+        VERIFIE(zone == f.cote * f.cote && gardes == zone);
+        vus++;
+    }
+    VERIFIE(vus == 3);
+    // Riot Mobile demande du 1280 x 960 et vise le centre des 720 pixels gardés.
+    VERIFIE(kFormats[0].l == 1280 && kFormats[0].h == 960 && 2 * kFormats[0].x0 + kFormats[0].cote == 720);
+}
+
+static void composer_place() {
     const int pas = 1344;
-    Octets carre(720 * 720 * 3 / 2, 235), dst(pas * 720 * 3 / 2, 7);
-    std::memset(&carre[720 * 720], 90, 720 * 360);
-    composer(carre.data(), 720, dst.data(), pas, 1280, 720);
+    Octets carre(360 * 360 * 3 / 2, 235), dst(pas * 960 * 3 / 2, 7);
+    std::memset(&carre[360 * 360], 90, 360 * 180);
+    composer(carre.data(), 360, 180, dst.data(), pas, 1280, 960);
     auto y = [&](int x, int l) { return dst[l * pas + x]; };
-    VERIFIE(y(279, 0) == 16 && y(280, 0) == 235 && y(999, 719) == 235 && y(1000, 0) == 16);
-    const uint8_t* uv = &dst[pas * 720];
-    VERIFIE(uv[279] == 128 && uv[280] == 90 && uv[359 * pas + 999] == 90 && uv[359 * pas + 1000] == 128);
+    VERIFIE(y(179, 300) == 16 && y(180, 300) == 235 && y(539, 659) == 235 && y(540, 300) == 16);
+    VERIFIE(y(180, 299) == 16 && y(180, 660) == 16);
+    const uint8_t* uv = &dst[pas * 960];
+    VERIFIE(uv[150 * pas + 179] == 128 && uv[150 * pas + 180] == 90 && uv[329 * pas + 539] == 90 && uv[330 * pas + 180] == 128);
     VERIFIE(y(1280, 0) == 7 && uv[1280] == 7);  // le remplissage des lignes n'est pas touché
 }
 
 static void composer_vide() {
     Octets dst(640 * 480 * 3 / 2, 7);
-    composer(nullptr, 480, dst.data(), 640, 640, 480);
+    composer(nullptr, 180, 90, dst.data(), 640, 640, 480);
     VERIFIE(tous(dst.data(), 640 * 480, 16));
     VERIFIE(tous(dst.data() + 640 * 480, 640 * 240, 128));
 }
 
 static void composer_trop_grand() {
     Octets carre(720 * 720 * 3 / 2, 235), dst(640 * 480 * 3 / 2, 7);
-    composer(carre.data(), 720, dst.data(), 640, 640, 480);
+    composer(carre.data(), 720, 0, dst.data(), 640, 640, 480);
     VERIFIE(tous(dst.data(), 640 * 480, 16));
     VERIFIE(tous(dst.data() + 640 * 480, 640 * 240, 128));
 }
@@ -142,113 +165,113 @@ static bool lit(Fichier& f, int cote, uint64_t maintenant, size_t taille = kTail
 
 static void lecture_normale() {
     static_assert(sizeof(Entete) == 64, "l'en-tête fait 64 octets");
-    Fichier f = fichier_avec_image(720);
-    Octets src = motif(720), dst(kTailleImage, 0);
-    VERIFIE(lire_image(f.base(), kTailleFichier, 720, 1500, dst.data()));
+    Fichier f = fichier_avec_image(360);
+    Octets src = motif(360), dst(kTailleImage, 0);
+    VERIFIE(lire_image(f.base(), kTailleFichier, 360, 1500, dst.data()));
     VERIFIE(std::memcmp(dst.data(), src.data(), kTailleImage) == 0);
-    VERIFIE(lit(f, 720, 3000));  // 2 s pile : encore récente
-    VERIFIE(lit(f, 720, 990));   // écrite juste après la prise d'heure du lecteur
+    VERIFIE(lit(f, 360, 3000));  // 2 s pile : encore récente
+    VERIFIE(lit(f, 360, 990));   // écrite juste après la prise d'heure du lecteur
 }
-static void lecture_480() {
-    Fichier f = fichier_avec_image(480);
-    Octets src = motif(480), dst(src.size(), 0);  // tampon juste assez grand pour 480
-    VERIFIE(lire_image(f.base(), kTailleFichier, 480, 1500, dst.data()));
+static void lecture_petite() {
+    Fichier f = fichier_avec_image(180);
+    Octets src = motif(180), dst(src.size(), 0);  // tampon juste assez grand pour 180
+    VERIFIE(lire_image(f.base(), kTailleFichier, 180, 1500, dst.data()));
     VERIFIE(dst == src);
 }
 static void lecture_absente() {
     Fichier f;
-    VERIFIE(!lit(f, 720, 1500));  // fichier rempli de zéros
+    VERIFIE(!lit(f, 360, 1500));  // fichier rempli de zéros
     initialiser(f.base());
-    VERIFIE(!lit(f, 720, 1500));  // initialisé, sans image
+    VERIFIE(!lit(f, 360, 1500));  // initialisé, sans image
     uint8_t dst[1];
-    VERIFIE(!lire_image(nullptr, kTailleFichier, 720, 1500, dst));
+    VERIFIE(!lire_image(nullptr, kTailleFichier, 360, 1500, dst));
 }
 static void lecture_perimee() {
-    Fichier f = fichier_avec_image(720);
-    VERIFIE(!lit(f, 720, 3001));
+    Fichier f = fichier_avec_image(360);
+    VERIFIE(!lit(f, 360, 3001));
     f.entete()->image_ms.store(UINT64_MAX);
-    VERIFIE(!lit(f, 720, 1500));  // date absurde dans le futur
+    VERIFIE(!lit(f, 360, 1500));  // date absurde dans le futur
 }
 static void lecture_autre_cote() {
-    Fichier f = fichier_avec_image(720);
-    VERIFIE(!lit(f, 480, 1500));
+    Fichier f = fichier_avec_image(360);
+    VERIFIE(!lit(f, 180, 1500));
 }
 static void lecture_corrompue() {
     {
-        Fichier f = fichier_avec_image(720);
+        Fichier f = fichier_avec_image(360);
         f.entete()->magie = 0;
-        VERIFIE(!lit(f, 720, 1500));
+        VERIFIE(!lit(f, 360, 1500));
     }
     {
-        Fichier f = fichier_avec_image(720);
-        f.entete()->version = 2;
-        VERIFIE(!lit(f, 720, 1500));
+        Fichier f = fichier_avec_image(360);
+        f.entete()->version = kVersion + 1;
+        VERIFIE(!lit(f, 360, 1500));
     }
     {
-        Fichier f = fichier_avec_image(720);
-        VERIFIE(!lit(f, 720, 1500, kTailleFichier - 1));
+        Fichier f = fichier_avec_image(360);
+        VERIFIE(!lit(f, 360, 1500, kTailleFichier - 1));
     }
     {
         // Tampons réellement courts : l'analyseur d'adresses signale toute lecture au-delà.
-        Fichier f = fichier_avec_image(720);
+        Fichier f = fichier_avec_image(360);
         for (size_t taille : {size_t{0}, size_t{8}, sizeof(Entete), sizeof(Entete) + 100}) {
             Octets court(static_cast<const uint8_t*>(f.base()), static_cast<const uint8_t*>(f.base()) + taille);
             Octets dst(kTailleImage);
-            VERIFIE(!lire_image(court.data(), court.size(), 720, 1500, dst.data()));
+            VERIFIE(!lire_image(court.data(), court.size(), 360, 1500, dst.data()));
         }
     }
     {
-        Fichier f = fichier_avec_image(720);
+        Fichier f = fichier_avec_image(360);
         f.entete()->cote.store(100000);
-        VERIFIE(!lit(f, 720, 1500));
+        VERIFIE(!lit(f, 360, 1500));
     }
     {
         // Côté annoncé et demandé trop grands, ou impairs, ou nuls : rien n'est copié.
-        for (int cote : {722, 100000, 719, 0, -2}) {
-            Fichier f = fichier_avec_image(720);
+        for (int cote : {362, 100000, 359, 0, -2}) {
+            Fichier f = fichier_avec_image(360);
             f.entete()->cote.store(static_cast<uint32_t>(cote));
             uint8_t dst[1];
             VERIFIE(!lire_image(f.base(), kTailleFichier, cote, 1500, dst));
         }
     }
     {
-        Fichier f = fichier_avec_image(720);
+        Fichier f = fichier_avec_image(360);
         f.entete()->sequence.fetch_add(1);
-        VERIFIE(!lit(f, 720, 1500));
+        VERIFIE(!lit(f, 360, 1500));
     }
 }
 
 // Un assistant tué en pleine écriture laisse une séquence impaire : l'écriture suivante répare.
 static void lecture_apres_ecriture_interrompue() {
-    Fichier f = fichier_avec_image(720);
+    Fichier f = fichier_avec_image(360);
     f.entete()->sequence.store(UINT32_MAX);
-    ecrire_image(f.base(), motif(720).data(), 720, 2000);
+    ecrire_image(f.base(), motif(360).data(), 360, 2000);
     VERIFIE(f.entete()->sequence.load() % 2 == 0);
-    VERIFIE(lit(f, 720, 2000));
+    VERIFIE(lit(f, 360, 2000));
 }
 
 static void ecriture_refuse_cote_invalide() {
-    Fichier f = fichier_avec_image(480);
+    Fichier f = fichier_avec_image(180);
     const uint32_t avant = f.entete()->sequence.load();
     uint8_t src[1] = {0};
-    for (int cote : {0, -2, 719, 722, 100000}) ecrire_image(f.base(), src, cote, 2000);
-    VERIFIE(f.entete()->sequence.load() == avant && f.entete()->cote.load() == 480);
+    for (int cote : {0, -2, 359, 362, 100000}) ecrire_image(f.base(), src, cote, 2000);
+    VERIFIE(f.entete()->sequence.load() == avant && f.entete()->cote.load() == 180);
 }
 
 // Une lecture acceptée ne mélange jamais deux images.
 static void lecture_concurrente() {
     Fichier f;
     initialiser(f.base());
-    const Octets a(480 * 480 * 3 / 2, 1), b(480 * 480 * 3 / 2, 2);
-    ecrire_image(f.base(), a.data(), 480, 1000);
+    const Octets a(180 * 180 * 3 / 2, 1), b(180 * 180 * 3 / 2, 2);
+    ecrire_image(f.base(), a.data(), 180, 1000);
     std::atomic<bool> fini{false};
     std::thread ecrivain([&] {
-        for (int i = 0; !fini.load(); i++) ecrire_image(f.base(), (i % 2 ? a : b).data(), 480, 1000);
+        for (int i = 0; !fini.load(); i++) ecrire_image(f.base(), (i % 2 ? a : b).data(), 180, 1000);
     });
     Octets dst(a.size());
     bool coherent = true;
     for (int i = 0; i < 2000; i++)
-        if (lire_image(f.base(), kTailleFichier, 480, 1000, dst.data()))
+        if (lire_image(f.base(), kTailleFichier, 180, 1000, dst.data()))
             coherent = coherent && (dst == a || dst == b);
     fini = true;
     ecrivain.join();
@@ -259,8 +282,8 @@ static void demande_delai() {
     Fichier f;
     initialiser(f.base());
     VERIFIE(!demande_active(f.base(), 500));  // aucune demande, même juste après le démarrage de Windows
-    demander(f.base(), 480, 1000);
-    VERIFIE(f.entete()->cote_demande.load() == 480);
+    demander(f.base(), 180, 1000);
+    VERIFIE(f.entete()->cote_demande.load() == 180);
     VERIFIE(demande_active(f.base(), 1999) && !demande_active(f.base(), 2000) && !demande_active(f.base(), 2001));
     VERIFIE(demande_active(f.base(), 990));
     f.entete()->demande_ms.store(UINT64_MAX);
@@ -277,11 +300,12 @@ int main() {
     image_blanche();
     image_couleurs();
     image_motif();
-    composer_centre();
+    zone_dans_la_partie_gardee();
+    composer_place();
     composer_vide();
     composer_trop_grand();
     lecture_normale();
-    lecture_480();
+    lecture_petite();
     lecture_absente();
     lecture_perimee();
     lecture_autre_cote();

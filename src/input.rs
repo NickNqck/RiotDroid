@@ -2,7 +2,7 @@
 //!
 //! Toutes les coordonnées de fenêtre sont **physiques** (pixels réels, comme winit).
 
-use winit::keyboard::NamedKey;
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 /// Rectangle de la fenêtre occupé par l'image de l'appareil.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -16,9 +16,55 @@ pub struct Viewport {
 /// Action à envoyer à l'émulateur.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
-    Touch { x: i32, y: i32, pressed: bool },
+    Touch {
+        x: i32,
+        y: i32,
+        pressed: bool,
+    },
     Text(String),
+    /// Texte collé, envoyé caractère par caractère.
+    Paste(String),
     Key(&'static str),
+}
+
+/// Longueur maximale d'un texte collé, en caractères.
+pub const MAX_PASTE: usize = 2000;
+
+/// Vrai pour Ctrl+V, Maj+Inser et la touche « Coller ». AltGr (Ctrl + Alt sous Windows) n'en est pas un.
+pub fn is_paste(key: &Key, mods: ModifiersState) -> bool {
+    match key {
+        Key::Character(c) => mods == ModifiersState::CONTROL && c.eq_ignore_ascii_case("v"),
+        Key::Named(NamedKey::Insert) => mods == ModifiersState::SHIFT,
+        Key::Named(NamedKey::Paste) => true,
+        _ => false,
+    }
+}
+
+/// Texte du presse-papiers prêt à être tapé dans Android, ou la raison du refus.
+///
+/// Le presse-papiers de l'émulateur n'atteint que l'utilisateur Android 0, jamais un compte : le
+/// texte est donc tapé au clavier. L'émulateur perd en silence ce qui n'est pas de l'ASCII
+/// imprimable : mieux vaut refuser que coller un mot de passe amputé.
+pub fn paste_text(clipboard: &str) -> Result<String, String> {
+    let text = clipboard
+        .trim_end_matches(['\r', '\n'])
+        .replace("\r\n", " ")
+        .replace(['\r', '\n', '\t'], " ");
+    if text.is_empty() {
+        return Err("Presse-papiers vide.".to_string());
+    }
+    if text.chars().count() > MAX_PASTE {
+        return Err(format!(
+            "Collage impossible : texte trop long ({MAX_PASTE} caractères au plus)."
+        ));
+    }
+    match text.chars().find(|c| !(' '..='~').contains(c)) {
+        Some(c) => Err(format!(
+            "Collage impossible : « {} » ne peut pas être envoyé à Android.",
+            c.escape_debug()
+        )),
+        None => Ok(text),
+    }
 }
 
 /// Plus grand rectangle centré aux proportions de l'image (bandes noires autour).

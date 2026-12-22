@@ -253,3 +253,45 @@ fn release_if_touching_lifts_finger_at_last_point_once() {
     assert_eq!(st.release_if_touching(), None);
     assert_eq!(st.on_mouse_button(false), None);
 }
+
+#[test]
+fn paste_shortcuts() {
+    use winit::keyboard::{Key, ModifiersState as M};
+    let v = Key::Character("v".into());
+    assert!(is_paste(&v, M::CONTROL));
+    assert!(is_paste(&Key::Character("V".into()), M::CONTROL));
+    assert!(is_paste(&Key::Named(NamedKey::Insert), M::SHIFT));
+    assert!(is_paste(&Key::Named(NamedKey::Paste), M::empty()));
+    assert!(!is_paste(&v, M::empty()));
+    // AltGr = Ctrl + Alt sous Windows.
+    assert!(!is_paste(&v, M::CONTROL | M::ALT));
+    assert!(!is_paste(&Key::Character("c".into()), M::CONTROL));
+    assert!(!is_paste(&Key::Named(NamedKey::Insert), M::empty()));
+}
+
+#[test]
+fn paste_keeps_ascii_and_drops_final_newline() {
+    assert_eq!(
+        paste_text("Mot2Passe!@#~ x\r\n").unwrap(),
+        "Mot2Passe!@#~ x"
+    );
+    // Un retour à la ligne au milieu validerait le formulaire : il devient une espace.
+    assert_eq!(paste_text("a\r\nb\tc\nd").unwrap(), "a b c d");
+}
+
+#[test]
+fn paste_refuses_what_android_would_lose() {
+    // Rien plutôt qu'un mot de passe amputé, et le message ne le répète jamais.
+    let e = paste_text("secreté").unwrap_err();
+    assert_eq!(
+        e,
+        "Collage impossible : « é » ne peut pas être envoyé à Android."
+    );
+    assert!(paste_text("a\u{7}b").is_err());
+    assert_eq!(paste_text("\n").unwrap_err(), "Presse-papiers vide.");
+    assert_eq!(
+        paste_text(&"a".repeat(MAX_PASTE + 1)).unwrap_err(),
+        "Collage impossible : texte trop long (2000 caractères au plus)."
+    );
+    assert_eq!(paste_text(&"a".repeat(MAX_PASTE)).unwrap().len(), MAX_PASTE);
+}

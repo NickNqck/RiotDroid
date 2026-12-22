@@ -78,6 +78,7 @@ Si Riot Mobile n'est pas installé, RiotDroid s'arrête avec : « Riot Mobile n'
 - Clic maintenu et déplacement : glisser.
 - Molette : défilement.
 - Clavier : saisie de texte.
+- Ctrl+V (ou Maj+Inser) : coller du texte copié dans Windows, par exemple un mot de passe. Le texte est tapé dans le champ sélectionné, sans passer par le presse-papiers d'Android. Seuls les lettres sans accent, chiffres et symboles courants sont acceptés (2000 caractères au plus) : sinon rien n'est collé et le titre de la fenêtre dit pourquoi.
 - Échap : retour Android.
 
 ### Fermeture
@@ -153,8 +154,6 @@ Les premières versions de RiotDroid utilisaient l'image Android avec Play Store
 ## Caméra = écran du PC
 
 Pour scanner un QR code (connexion au client Riot sur PC, par exemple), Riot Mobile utilise comme caméra la zone de ton écran **autour de la souris**, délimitée par un cadre vert. RiotDroid a sa propre webcam, « RiotDroid Camera », qui marche pour tous les comptes. Elle demande **Windows 11**.
-
-Elle n'est pas encore essayée sur un vrai Windows : voir [à la fin de cette section](#pas-encore-essayé-sur-un-vrai-windows).
 
 ### Installation
 

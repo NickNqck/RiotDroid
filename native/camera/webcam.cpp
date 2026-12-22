@@ -19,11 +19,6 @@ constexpr LONGLONG kSeconde = 10000000;  // unité de temps de Media Foundation 
 constexpr UINT32 kImagesParSeconde = 30;
 constexpr LONGLONG kPeriode = kSeconde / kImagesParSeconde;
 
-// Types proposés, le premier par défaut. La zone est un carré de la hauteur de l'image.
-struct Format {
-    UINT32 l, h;
-};
-constexpr Format kFormats[] = {{1280, 720}, {640, 480}};
 constexpr DWORD kNbFormats = sizeof kFormats / sizeof kFormats[0];
 
 struct Verrou {
@@ -101,7 +96,7 @@ static const Format* format_du_type(IMFMediaTypeHandler* gestionnaire) {
     type->Release();
     if (!lu || sous_type != MFVideoFormat_NV12) return nullptr;
     for (const Format& f : kFormats)
-        if (f.l == l && f.h == h) return &f;
+        if (static_cast<UINT32>(f.l) == l && static_cast<UINT32>(f.h) == h) return &f;
     return nullptr;
 }
 
@@ -539,8 +534,7 @@ class Flux final : public IMFMediaStream2, public IKsControl {
     HRESULT creer_image(Lecteur* lecteur, IMFSample** sortie) {
         const Format* choisi = format_du_type(m_type);
         const Format f = choisi ? *choisi : kFormats[0];
-        const int cote = static_cast<int>(f.h);
-        const uint8_t* carre = lecteur ? lecteur->image(cote) : nullptr;
+        const uint8_t* carre = lecteur ? lecteur->image(f.cote) : nullptr;
 
         // Tampon 2D, comme ceux d'une vraie caméra.
         IMFMediaBuffer* tampon = nullptr;
@@ -553,7 +547,7 @@ class Flux final : public IMFMediaStream2, public IKsControl {
             LONG pas = 0;
             hr = tampon2d->Lock2D(&debut, &pas);
             if (SUCCEEDED(hr)) {
-                if (pas >= static_cast<LONG>(f.l)) composer(carre, cote, debut, pas, static_cast<int>(f.l), cote);
+                if (pas >= static_cast<LONG>(f.l)) composer(carre, f.cote, f.x0, debut, pas, f.l, f.h);
                 else hr = E_UNEXPECTED;
                 tampon2d->Unlock2D();
             }

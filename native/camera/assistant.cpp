@@ -443,8 +443,8 @@ static void filmer(void* base, int cote_zone, Cadre& cadre, Capture& capture, st
     }
     const uint8_t* pixels = capture.prendre(zone);
     if (!pixels) return;
-    // Le fichier peut contenir n'importe quoi : seules ces deux tailles existent.
-    const int cote = static_cast<Entete*>(base)->cote_demande.load() == 480 ? 480 : 720;
+    // Le fichier peut contenir n'importe quoi : seules les tailles de kFormats existent.
+    const int cote = static_cast<Entete*>(base)->cote_demande.load() == 180 ? 180 : 360;
     bgra_vers_nv12(pixels, zone.l * 4, zone.l, nv12.data(), cote);
     ecrire_image(base, nv12.data(), cote, GetTickCount64());
 }

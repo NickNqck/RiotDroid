@@ -6,7 +6,7 @@
 
 use crate::config::Config;
 use crate::grpc::{flip_rows, Emu, Frame};
-use crate::input::{fit, Action, InputState, Viewport};
+use crate::input::{fit, is_paste, paste_text, Action, InputState, Viewport};
 use anyhow::{anyhow, bail, Context as _};
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -19,7 +19,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
-use winit::keyboard::Key;
+use winit::keyboard::{Key, ModifiersState};
 use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowId};
 
@@ -38,6 +38,8 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 /// Délai laissé au thread gRPC pour envoyer les dernières actions avant l'arrêt forcé.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
+/// Pause entre deux caractères collés, pour ne pas saturer le clavier d'Android.
+const PASTE_DELAY: Duration = Duration::from_millis(5);
 /// Taille de la fenêtre sans écran connu (pixels logiques).
 const FALLBACK_SIZE: (f64, f64) = (540.0, 1200.0);
 
@@ -184,6 +186,8 @@ pub fn run_window(cfg: &Config) -> anyhow::Result<()> {
         actions: action_tx,
         error: None,
         title,
+        mods: ModifiersState::empty(),
+        notice: false,
     };
     let run_result = event_loop.run_app(&mut app);
     let window_error = app.error.take();
@@ -305,6 +309,12 @@ async fn session(
                     input_emu.touch(x, y, pressed).await?
                 }
                 Action::Text(s) => input_emu.text(&s).await?,
+                Action::Paste(s) => {
+                    for c in s.chars() {
+                        input_emu.text(c.encode_utf8(&mut [0; 4])).await?;
+                        tokio::time::sleep(PASTE_DELAY).await;
+                    }
+                }
                 Action::Key(k) => input_emu.key(k).await?,
             }
         }
@@ -328,6 +338,22 @@ struct WindowApp {
     error: Option<anyhow::Error>,
     /// Titre de la fenêtre (avec le nom du compte).
     title: String,
+    /// Touches Ctrl, Maj, Alt enfoncées.
+    mods: ModifiersState,
+    /// Vrai tant que le titre affiche pourquoi un collage a été refusé.
+    notice: bool,
+}
+
+/// Texte du presse-papiers de Windows.
+#[cfg(windows)]
+fn read_clipboard() -> Result<String, String> {
+    clipboard_win::get_clipboard_string()
+        .map_err(|_| "Le presse-papiers ne contient pas de texte.".to_string())
+}
+
+#[cfg(not(windows))]
+fn read_clipboard() -> Result<String, String> {
+    Err("Le collage ne marche que sous Windows.".to_string())
 }
 
 impl WindowApp {
@@ -364,6 +390,31 @@ impl WindowApp {
         if let Some(a) = action {
             // Le thread gRPC peut être en train de se reconnecter : l'action est alors perdue.
             let _ = self.actions.send(a);
+        }
+    }
+
+    /// Colle le presse-papiers, ou affiche dans le titre pourquoi c'est impossible.
+    fn paste(&mut self) {
+        match read_clipboard().and_then(|t| paste_text(&t)) {
+            Ok(text) => {
+                self.clear_notice();
+                self.send(Some(Action::Paste(text)));
+            }
+            Err(reason) => {
+                self.notice = true;
+                if let Some(w) = &self.window {
+                    w.set_title(&reason);
+                }
+            }
+        }
+    }
+
+    /// Remet le titre habituel après un collage refusé.
+    fn clear_notice(&mut self) {
+        if std::mem::take(&mut self.notice) {
+            if let Some(w) = &self.window {
+                w.set_title(&self.title);
+            }
         }
     }
 
@@ -478,6 +529,7 @@ impl ApplicationHandler<UserEvent> for WindowApp {
                 button: MouseButton::Left,
                 ..
             } => {
+                self.clear_notice();
                 let a = self.input.on_mouse_button(state == ElementState::Pressed);
                 self.send(a);
             }
@@ -490,11 +542,19 @@ impl ApplicationHandler<UserEvent> for WindowApp {
                     self.send(Some(a));
                 }
             }
+            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
                 ..
             } if event.state == ElementState::Pressed => {
+                if is_paste(&event.logical_key, self.mods) {
+                    // Touche gardée enfoncée : un seul collage.
+                    if !event.repeat {
+                        self.paste();
+                    }
+                    return;
+                }
                 let named = match &event.logical_key {
                     Key::Named(n) => self.input.on_named_key(*n),
                     _ => None,

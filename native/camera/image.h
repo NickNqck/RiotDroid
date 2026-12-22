@@ -51,16 +51,27 @@ inline void bgra_vers_nv12(const uint8_t* bgra, int pas, int cote_src, uint8_t* 
     }
 }
 
-// Pose le carré NV12 de côté `cote` au centre d'une image l x h (dimensions paires) dont les lignes font
-// `pas` octets ; le reste est noir. Image toute noire si `carre` est null ou ne tient pas dans l'image.
-inline void composer(const uint8_t* carre, int cote, uint8_t* dst, int pas, int l, int h) {
+// Tailles d'image proposées, la première par défaut, et place du carré de la zone dans chacune : son côté et
+// son bord gauche (il est centré en hauteur).
+// En portrait, l'émulateur Android ne garde que la partie GAUCHE de l'image (crop_x = 0), pas le centre :
+// hauteur x 3/4 pour une demande 4:3, hauteur x 9/16 pour une demande 16:9. La zone tient entière dans les
+// deux, et au milieu de la partie 4:3, celle de Riot Mobile (1280 x 960).
+struct Format {
+    int l, h, cote, x0;
+};
+constexpr Format kFormats[] = {{1280, 960, 360, 180}, {1280, 720, 360, 22}, {640, 480, 180, 90}};
+
+// Pose le carré NV12 de côté `cote`, à x0 pixels (pair) de la gauche et centré en hauteur, dans une image
+// l x h (dimensions paires) dont les lignes font `pas` octets ; le reste est noir. Image toute noire si
+// `carre` est null ou ne tient pas dans l'image.
+inline void composer(const uint8_t* carre, int cote, int x0, uint8_t* dst, int pas, int l, int h) {
     uint8_t* uv = dst + static_cast<size_t>(pas) * h;
     for (int y = 0; y < h; y++) std::memset(dst + static_cast<size_t>(pas) * y, 16, l);
     for (int y = 0; y < h / 2; y++) std::memset(uv + static_cast<size_t>(pas) * y, 128, l);
-    if (!carre || cote <= 0 || cote > l || cote > h) return;
+    if (!carre || cote <= 0 || x0 < 0 || x0 % 2 != 0 || cote > l - x0 || cote > h) return;
 
-    // Décalages pairs, pour garder U et V à leur place.
-    const int x0 = ((l - cote) / 2) & ~1, y0 = ((h - cote) / 2) & ~1;
+    // Décalage pair, comme x0, pour garder U et V à leur place.
+    const int y0 = ((h - cote) / 2) & ~1;
     for (int y = 0; y < cote; y++)
         std::memcpy(dst + static_cast<size_t>(pas) * (y0 + y) + x0, carre + static_cast<size_t>(cote) * y, cote);
     const uint8_t* carre_uv = carre + static_cast<size_t>(cote) * cote;

@@ -25,6 +25,9 @@ tonic = "0.12"
 winit = "0.30"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
+[target.'cfg(windows)'.dependencies]
+clipboard-win = "5"
+
 [build-dependencies]
 embed-resource = "3"
 protoc-bin-vendored = "3"
