@@ -34,6 +34,9 @@ pub struct Hooks<'a> {
     pub starting: &'a dyn Fn(),
     /// Android est prêt : le compte à ouvrir ; `None` : tout éteindre.
     pub choose: &'a dyn Fn() -> Option<Selection>,
+    /// Le compte est ouvert : vrai si la fenêtre a été fermée entre-temps ;
+    /// Riot Mobile n'est alors pas lancé et tout s'éteint.
+    pub closed: &'a dyn Fn() -> bool,
     /// Riot Mobile est lancé : bloque jusqu'à la fermeture de la fenêtre.
     pub window: &'a dyn Fn(&Config) -> anyhow::Result<()>,
     /// Appelé dès que la fermeture est décidée, quelle qu'en soit la cause,
@@ -154,6 +157,9 @@ pub fn run_all_with(
     // Une erreur de l'ouverture du compte, du lancement ou de la fenêtre
     // l'emporte sur celle de l'arrêt (affichée seulement).
     let account = enter(r, cfg, &sel).inspect_err(|e| app::remember_refusal(cfg, e))?;
+    if (hooks.closed)() {
+        return Ok(Ready::Continue);
+    }
     let window_cfg = Config {
         account_name: Some(account.name),
         ..cfg.clone()

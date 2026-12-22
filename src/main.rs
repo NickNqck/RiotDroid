@@ -663,8 +663,9 @@ fn run(choice: Choice<'_>, double_click: bool) -> i32 {
                         screen.show(Step::Account(name.clone()));
                         Some(sel.clone())
                     },
+                    closed: &|| screen.closed(),
                     window: &|c| {
-                        // Fermée pendant l'ouverture du compte : rien à annoncer.
+                        // Fermée pendant le lancement : rien à annoncer.
                         if screen.closed() {
                             return Ok(());
                         }

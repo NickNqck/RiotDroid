@@ -1,7 +1,7 @@
 use riotdroid::accounts::Account;
 use riotdroid::camera::ActiveCamera;
 use riotdroid::config::Config;
-use riotdroid::flow::{needs_setup, ready_text, reuse_warning, run_all_with, Hooks};
+use riotdroid::flow::{needs_setup, ready_text, reuse_warning, run_all_with, Hooks, StartFn};
 use riotdroid::menu::Selection;
 use riotdroid::prerequis::Ready;
 use riotdroid::runner::{CommandRunner, FakeRunner, Output};
@@ -40,6 +40,14 @@ fn kill_calls(r: &FakeRunner) -> usize {
     r.calls()
         .iter()
         .filter(|(_, a)| a.iter().any(|s| s == "kill"))
+        .count()
+}
+
+/// Lancements de Riot Mobile.
+fn launch_calls(r: &FakeRunner) -> usize {
+    r.calls()
+        .iter()
+        .filter(|(_, a)| a.iter().any(|s| s == "monkey"))
         .count()
 }
 
@@ -112,6 +120,7 @@ fn hooks<'a>(
     Hooks {
         starting: &|| {},
         choose: &choose_main,
+        closed: &|| false,
         window,
         closing,
     }
@@ -821,6 +830,7 @@ fn no_choice_stops_android_without_entering() {
         &Hooks {
             starting: &|| {},
             choose: &|| None,
+            closed: &|| panic!("aucun compte n'a été ouvert"),
             window: &|_| panic!("pas de fenêtre"),
             closing: &|| closed.set(true),
         },
@@ -833,6 +843,55 @@ fn no_choice_stops_android_without_entering() {
     assert_eq!(ready, Ready::Continue);
     assert_eq!(kill_calls(&r), 1);
     assert!(closed.get());
+}
+
+/// Ferme la fenêtre pendant « Ouverture de… » et vérifie que Riot Mobile n'est
+/// pas lancé ; rend le nombre d'arrêts d'Android.
+fn close_while_entering(start: &StartFn<'_>) -> usize {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installed_cfg(dir.path());
+    let r = running_fake(true);
+    let window_closed = Cell::new(false);
+    let window_run = Cell::new(false);
+    let closing = Cell::new(false);
+    let ready = run_all_with(
+        &r,
+        &cfg,
+        &Hooks {
+            starting: &|| {},
+            choose: &choose_main,
+            closed: &|| window_closed.get(),
+            window: &|_| {
+                window_run.set(true);
+                Ok(())
+            },
+            closing: &|| closing.set(true),
+        },
+        &no_setup,
+        start,
+        &no_camera,
+        &|_, _, _| {
+            window_closed.set(true);
+            Ok(main_account())
+        },
+    )
+    .unwrap();
+    assert_eq!(launch_calls(&r), 0, "Riot Mobile ne doit pas être lancé");
+    assert!(!window_run.get(), "la fenêtre ne doit pas reprendre");
+    assert_eq!(ready, Ready::Continue);
+    assert!(closing.get());
+    kill_calls(&r)
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_while_entering_launches_nothing() {
+    assert_eq!(close_while_entering(&started), 1);
+}
+
+#[test]
+fn closing_while_entering_leaves_reused_android_running() {
+    assert_eq!(close_while_entering(&reused), 0);
 }
 
 #[test]
@@ -851,8 +910,14 @@ fn hooks_run_in_order() {
                 note("choose");
                 choose_main()
             },
+            closed: &|| {
+                note("closed");
+                assert_eq!(launch_calls(&r), 0, "vérifié avant le lancement");
+                false
+            },
             window: &|_| {
                 note("window");
+                assert_eq!(launch_calls(&r), 1, "Riot Mobile déjà lancé");
                 Ok(())
             },
             closing: &|| note("closing"),
@@ -875,7 +940,7 @@ fn hooks_run_in_order() {
     order.dedup();
     assert_eq!(
         order,
-        ["starting", "start", "choose", "enter", "window", "closing"]
+        ["starting", "start", "choose", "enter", "closed", "window", "closing"]
     );
 }
 
@@ -890,6 +955,7 @@ fn reboot_shows_nothing() {
         &Hooks {
             starting: &|| panic!("rien ne démarre"),
             choose: &|| panic!("pas de compte à choisir"),
+            closed: &|| panic!("pas de compte ouvert"),
             window: &|_| panic!("pas de fenêtre"),
             closing: &|| {},
         },
