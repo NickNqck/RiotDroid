@@ -7,14 +7,17 @@ use riotdroid::camera_install;
 use riotdroid::config::{default_config_path, Config};
 use riotdroid::doctor::{run_doctor, Check};
 use riotdroid::emulator;
-use riotdroid::menu::{self, select_named};
+use riotdroid::instance::{hand_over, instance_path, Handover, Instance};
+use riotdroid::menu::{self, select_named, Selection};
 use riotdroid::run_all;
 use riotdroid::runner::SystemRunner;
 use riotdroid::setup::run_setup;
 use riotdroid::shortcut::{create_shortcut, remove_shortcut};
-use riotdroid::window::run_window;
+use riotdroid::switch::open_account;
+use riotdroid::window::{run_window, OpenAccount};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Parser)]
 #[command(
@@ -301,16 +304,46 @@ fn stop() -> i32 {
     }
 }
 
-/// Choisit le compte (`account`, sinon menu de la console), démarre tout,
-/// affiche Riot Mobile, puis éteint l'émulateur qu'on a démarré.
+/// Choisit le compte (`account`, sinon menu de la console). Si un RiotDroid est
+/// déjà ouvert, il le lui transmet ; sinon il démarre tout, affiche Riot Mobile,
+/// puis éteint l'émulateur qu'on a démarré.
 fn run(account: Option<&str>) -> i32 {
     let result = Config::load_or_default(&default_config_path()).and_then(|cfg| {
         // Registre lu et compte choisi avant le démarrage de l'émulateur : un
         // compte inconnu ou un registre illisible n'allume rien.
-        let reg = Registry::load(&registry_path()?)?;
+        let reg_path = registry_path()?;
+        let reg = Registry::load(&reg_path)?;
         let sel = match account {
             Some(name) => select_named(&reg, name)?,
             None => menu::choose(&reg, &mut std::io::stdin().lock(), &mut std::io::stdout())?,
+        };
+        let instance_file = instance_path()
+            .ok_or_else(|| anyhow::anyhow!("Dossier de configuration introuvable."))?;
+        if hand_over(&instance_file, &sel, &|text| println!("{text}"))? == Handover::Accepted {
+            let name = match &sel {
+                Selection::Existing(account) => &account.name,
+                Selection::New(name) => name,
+            };
+            println!("RiotDroid est déjà ouvert : « {name} » s'y ouvre.");
+            return Ok(());
+        }
+        // Gardée jusqu'à la fin, donc jusqu'après l'arrêt de l'émulateur : un
+        // compte lancé pendant la fermeture attend au lieu de démarrer trop tôt.
+        let instance = match Instance::start(&instance_file) {
+            Ok(instance) => Some(instance),
+            Err(e) => {
+                eprintln!("⚠ Changement de compte indisponible : {e:#}");
+                None
+            }
+        };
+        let inbox = instance.as_ref().map(|i| i.inbox.clone());
+        let closing = {
+            let inbox = inbox.clone();
+            move || {
+                if let Some(inbox) = &inbox {
+                    inbox.close();
+                }
+            }
         };
         // Ctrl+C : arrête notre appareil virtuel (sans effet s'il ne tourne pas,
         // ni si adb n'est pas encore installé), ferme la caméra (l'assistant,
@@ -319,7 +352,9 @@ fn run(account: Option<&str>) -> i32 {
         // mais Windows peut couper le processus avant la fin : rien n'est
         // garanti (`riotdroid stop` arrête alors l'émulateur).
         let handler_cfg = cfg.clone();
+        let handler_closing = closing.clone();
         if let Err(e) = ctrlc::set_handler(move || {
+            handler_closing();
             if let Err(e) = emulator::stop_if_installed(&SystemRunner, &handler_cfg) {
                 eprintln!("✘ Arrêt de l'émulateur impossible : {e:#}");
             }
@@ -330,7 +365,14 @@ fn run(account: Option<&str>) -> i32 {
         }) {
             eprintln!("Ctrl+C ne pourra pas arrêter l'émulateur : {e}");
         }
-        run_all(&SystemRunner, &cfg, &run_window, &sel)
+        let open_cfg = cfg.clone();
+        let open: OpenAccount = Arc::new(move |sel: &Selection| {
+            let shortcut =
+                |n: &str| create_shortcut(&SystemRunner, &std::env::current_exe()?, Some(n));
+            open_account(&SystemRunner, &open_cfg, &reg_path, sel, &shortcut)
+        });
+        let window = |c: &Config| run_window(c, inbox.clone(), open.clone());
+        run_all(&SystemRunner, &cfg, &window, &sel, &closing)
     });
     match result {
         Ok(()) => 0,

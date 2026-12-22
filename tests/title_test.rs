@@ -92,3 +92,15 @@ fn apply_events() {
     assert_eq!(t.error, some("Raté."));
     assert_eq!(t.account, None);
 }
+
+#[test]
+fn error_stays_on_one_line() {
+    let t = Title {
+        error: some("adb a échoué :\r\nerror: closed\n\nDeux  espaces\n"),
+        ..Title::default()
+    };
+    assert_eq!(
+        t.text(),
+        "RiotDroid — adb a échoué : error: closed Deux  espaces"
+    );
+}

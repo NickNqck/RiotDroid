@@ -146,7 +146,7 @@ Les premières versions de RiotDroid utilisaient l'image Android avec Play Store
 
 ## Limites des comptes
 
-- **Un seul compte à la fois** : ouvrir un compte arrête les autres. Pas deux comptes affichés en même temps.
+- **Un seul compte affiché à la fois** : il n'y a qu'un Android, et ouvrir un compte arrête les autres. Si RiotDroid est déjà ouvert, lancer un compte (son raccourci, ou `riotdroid` puis ton choix au menu) fait passer la fenêtre existante sur ce compte, sans redémarrer l'émulateur ni la caméra. Le nouveau terminal affiche « RiotDroid est déjà ouvert » et se ferme. Pendant le changement, clics, clavier et collage sont ignorés ; s'il échoue, le titre dit pourquoi et relancer le compte réessaie.
 - **63 comptes** au plus.
 - Les données d'un compte supprimé sont **perdues** : il faudra se reconnecter à Riot Mobile si tu recrées le compte.
 - Un compte supprimé dans l'émulateur par un autre moyen que RiotDroid ne s'ouvre plus : RiotDroid explique comment le retirer (`riotdroid compte supprimer`) puis le recréer.
@@ -196,7 +196,6 @@ camera = false
 ### À savoir
 
 - Si un émulateur `riotdroid` tournait déjà (lancé par `riotdroid start`, par exemple), il est réutilisé **sans la caméra** : elle sera active au prochain démarrage (`riotdroid stop` puis relance).
-- **Un seul RiotDroid à la fois** peut utiliser la caméra : un second s'ouvre sans elle.
 - Si Riot Mobile annonce une position inconnue et refuse la connexion, ferme complètement le client Riot et RiotDroid, rouvre-les et scanne un nouveau QR code. Cette position vient des serveurs de Riot, pas du GPS de l'émulateur.
 - Si la webcam n'est pas installée ou ne démarre pas, RiotDroid s'ouvre quand même, sans caméra, avec un message `⚠` qui dit ce qui ne va pas.
 
@@ -206,7 +205,7 @@ L'installation, le cadre et la connexion au client Riot par QR code fonctionnent
 
 - la position du cadre avec plusieurs écrans ou une mise à l'échelle (125 %, 150 %) ;
 - la disparition du cadre et de la webcam à la fermeture (fenêtre, Ctrl+C, console) ;
-- un second RiotDroid lancé en même temps, ou une autre webcam virtuelle active ;
+- une autre webcam virtuelle active ;
 - le refus de la demande de droits et le retrait de la webcam.
 
 ### Tu avais utilisé la caméra avec OBS ?

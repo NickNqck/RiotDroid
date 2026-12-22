@@ -157,6 +157,7 @@ fn missing_app_stops_emulator_without_window() {
         &no_camera,
         &fake_enter,
         &main_sel(),
+        &|| {},
     )
     .unwrap_err();
     assert_eq!(format!("{err:#}"), riotdroid::app::NOT_INSTALLED);
@@ -178,6 +179,7 @@ fn window_error_still_stops_emulator() {
         &no_camera,
         &fake_enter,
         &main_sel(),
+        &|| {},
     )
     .unwrap_err();
     assert!(err.to_string().contains("fenêtre cassée"));
@@ -199,6 +201,7 @@ fn window_ok_stops_emulator_we_started() {
         &no_camera,
         &fake_enter,
         &main_sel(),
+        &|| {},
     )
     .unwrap();
     assert_eq!(kill_calls(&r), 1);
@@ -239,6 +242,7 @@ fn launch_error_still_stops_emulator() {
         &no_camera,
         &fake_enter,
         &main_sel(),
+        &|| {},
     )
     .unwrap_err();
     assert!(err.to_string().contains("pm list packages"), "{err:#}");
@@ -267,6 +271,7 @@ fn stop_error_does_not_hide_window_error() {
         &no_camera,
         &fake_enter,
         &main_sel(),
+        &|| {},
     )
     .unwrap_err();
     assert!(err.to_string().contains("fenêtre cassée"));
@@ -286,6 +291,7 @@ fn reused_emulator_is_left_running() {
         &no_camera,
         &fake_enter,
         &main_sel(),
+        &|| {},
     )
     .unwrap();
     assert_eq!(kill_calls(&r), 0);
@@ -316,6 +322,7 @@ fn missing_avd_triggers_setup_before_start() {
         &no_camera,
         &fake_enter,
         &main_sel(),
+        &|| {},
     )
     .unwrap();
     assert_eq!(*order.borrow(), ["setup", "start", "window"]);
@@ -338,6 +345,7 @@ fn setup_error_stops_everything() {
         &|_, _| panic!("pas de caméra"),
         &fake_enter,
         &main_sel(),
+        &|| {},
     )
     .unwrap_err();
     assert!(err.to_string().contains("setup raté"));
@@ -359,6 +367,7 @@ fn window_panic_still_stops_emulator() {
             &no_camera,
             &fake_enter,
             &main_sel(),
+            &|| {},
         )
     }));
     assert!(res.is_err());
@@ -404,6 +413,7 @@ fn webcam_reaches_emulator_start() {
         },
         &fake_enter,
         &main_sel(),
+        &|| {},
     )
     .unwrap();
     assert_eq!(*seen_webcam.borrow(), Some(Some("webcam1".to_string())));
@@ -435,6 +445,7 @@ fn no_camera_starts_like_v1() {
         },
         &fake_enter,
         &main_sel(),
+        &|| {},
     )
     .unwrap();
     assert_eq!(*order.borrow(), ["camera", "start", "window"]);
@@ -466,6 +477,7 @@ fn camera_is_prepared_after_setup() {
         },
         &fake_enter,
         &main_sel(),
+        &|| {},
     )
     .unwrap();
     assert_eq!(*order.borrow(), ["setup", "camera", "start"]);
@@ -491,6 +503,7 @@ fn camera_released_after_emulator_stop() {
         },
         &fake_enter,
         &main_sel(),
+        &|| {},
     )
     .unwrap();
     // Libérée une fois l'émulateur arrêté (`emu kill` déjà envoyé).
@@ -517,6 +530,7 @@ fn camera_released_on_window_error() {
         },
         &fake_enter,
         &main_sel(),
+        &|| {},
     )
     .unwrap_err();
     assert!(err.to_string().contains("fenêtre cassée"));
@@ -542,6 +556,7 @@ fn camera_released_on_start_error() {
         },
         &fake_enter,
         &main_sel(),
+        &|| {},
     )
     .unwrap_err();
     assert!(err.to_string().contains("démarrage raté"));
@@ -584,6 +599,7 @@ fn reused_emulator_with_camera_is_reported() {
         },
         &fake_enter,
         &main_sel(),
+        &|| {},
     )
     .unwrap();
     assert_eq!(kill_calls(&r), 0);
@@ -615,6 +631,7 @@ fn account_title_reaches_window() {
         &no_camera,
         &fake_enter,
         &main_sel(),
+        &|| {},
     )
     .unwrap();
     assert_eq!(*seen.borrow(), Some(Some("Main".to_string())));
@@ -655,6 +672,7 @@ fn enter_runs_after_start_and_before_launch() {
             Ok(main_account())
         },
         &main_sel(),
+        &|| {},
     )
     .unwrap();
     assert_eq!(*order.borrow(), ["start", "enter", "launch", "window"]);
@@ -695,6 +713,7 @@ fn enter_error_stops_emulator_and_releases_camera() {
             Err(anyhow::anyhow!("compte introuvable"))
         },
         &main_sel(),
+        &|| {},
     )
     .unwrap_err();
     assert!(err.to_string().contains("compte introuvable"), "{err:#}");
@@ -705,4 +724,50 @@ fn enter_error_stops_emulator_and_releases_camera() {
             .any(|(_, a)| a.iter().any(|s| s == "monkey")),
         "Riot Mobile ne doit pas être lancé"
     );
+}
+
+/// Les autres RiotDroid sont prévenus de la fermeture avant l'arrêt d'Android,
+/// même quand la fenêtre n'a jamais été ouverte.
+#[cfg(unix)]
+#[test]
+fn closing_is_announced_before_emulator_stops() {
+    for installed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = installed_cfg(dir.path());
+        let r = running_fake(installed);
+        let kills_at_closing = RefCell::new(Vec::new());
+        let _ = run_all_with(
+            &r,
+            &cfg,
+            &|_| anyhow::bail!("fenêtre en panne"),
+            &no_setup,
+            &started,
+            &no_camera,
+            &fake_enter,
+            &main_sel(),
+            &|| kills_at_closing.borrow_mut().push(kill_calls(&r)),
+        );
+        assert_eq!(kill_calls(&r), 1);
+        assert_eq!(kills_at_closing.borrow().first(), Some(&0));
+    }
+}
+
+#[test]
+fn closing_is_announced_when_startup_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installed_cfg(dir.path());
+    let closed = Cell::new(false);
+    let result = run_all_with(
+        &FakeRunner::new(),
+        &cfg,
+        &|_| panic!("pas de fenêtre"),
+        &no_setup,
+        &|_, _| anyhow::bail!("démarrage impossible"),
+        &no_camera,
+        &fake_enter,
+        &main_sel(),
+        &|| closed.set(true),
+    );
+    assert!(result.is_err());
+    assert!(closed.get());
 }

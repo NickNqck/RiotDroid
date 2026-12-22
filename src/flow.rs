@@ -55,14 +55,27 @@ pub fn needs_setup(cfg: &Config) -> bool {
         || uses_play_store(cfg)
 }
 
+/// Appelle son action à la destruction.
+struct OnDrop<'a>(&'a dyn Fn());
+
+impl Drop for OnDrop<'_> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
 /// Installation si besoin, caméra, démarrage, ouverture du compte `sel`,
 /// lancement de l'appli, fenêtre ; puis arrêt de l'émulateur (seulement si
 /// RiotDroid l'a lui-même démarré) et enfin libération de la caméra.
+///
+/// `closing` est appelé dès que la fermeture est décidée, quelle qu'en soit la
+/// cause, avant l'arrêt de l'émulateur. Il peut être appelé deux fois.
 pub fn run_all(
     r: &dyn CommandRunner,
     cfg: &Config,
     window: &dyn Fn(&Config) -> anyhow::Result<()>,
     sel: &Selection,
+    closing: &dyn Fn(),
 ) -> anyhow::Result<()> {
     let reg_path =
         accounts_path().ok_or_else(|| anyhow::anyhow!("Dossier de configuration introuvable."))?;
@@ -79,6 +92,7 @@ pub fn run_all(
         &camera::prepare_camera,
         &enter,
         sel,
+        closing,
     )
 }
 
@@ -92,7 +106,10 @@ pub fn run_all_with(
     camera: &CameraFn<'_>,
     enter: &EnterFn<'_>,
     sel: &Selection,
+    closing: &dyn Fn(),
 ) -> anyhow::Result<()> {
+    // Sorties avant que l'émulateur soit à nous (installation, démarrage).
+    let _closing_early = OnDrop(closing);
     if needs_setup(cfg) {
         setup(r, cfg)?;
     }
@@ -123,6 +140,8 @@ pub fn run_all_with(
     // Le garde arrête l'émulateur démarré par RiotDroid à la sortie de la
     // fonction, y compris si la fenêtre panique.
     let _guard = child.map(|child| EmulatorGuard { r, cfg, child });
+    // Déclarée après le garde : détruite avant lui.
+    let _closing = OnDrop(closing);
     // Une erreur de l'ouverture du compte, du lancement ou de la fenêtre
     // l'emporte sur celle de l'arrêt (affichée seulement).
     let account = enter(r, cfg, sel)?;

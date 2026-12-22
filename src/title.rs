@@ -27,8 +27,15 @@ impl Title {
             notice.clone()
         } else if self.lost {
             "RiotDroid — connexion perdue, reconnexion…".to_string()
-        } else if let Some(text) = self.error.as_ref().or(self.account.as_ref()) {
-            format!("RiotDroid — {text}")
+        } else if let Some(error) = &self.error {
+            // L'erreur d'adb peut tenir sur plusieurs lignes, pas le titre.
+            let lines: Vec<&str> = error
+                .split(['\r', '\n'])
+                .filter(|l| !l.is_empty())
+                .collect();
+            format!("RiotDroid — {}", lines.join(" "))
+        } else if let Some(name) = &self.account {
+            format!("RiotDroid — {name}")
         } else {
             "RiotDroid — Riot Mobile".to_string()
         }

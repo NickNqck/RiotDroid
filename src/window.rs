@@ -3,15 +3,22 @@
 //! winit tourne sur le thread principal ; un thread à part détient le runtime tokio et la
 //! connexion gRPC. Seule la dernière image compte : elle remplace la précédente dans un
 //! `Arc<Mutex<Option<Frame>>>` et un événement sans données réveille la boucle de la fenêtre.
+//! Un troisième thread suit les comptes demandés par les autres RiotDroid.
 
+use crate::accounts::Account;
 use crate::config::Config;
 use crate::grpc::{flip_rows, Emu, Frame};
 use crate::input::{fit, is_paste, paste_text, Action, InputState, Viewport};
+use crate::instance::Inbox;
+use crate::menu::Selection;
+use crate::switch::{run_requests, SwitchEvent};
+use crate::title::Title;
 use anyhow::{anyhow, bail, Context as _};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tokio_stream::StreamExt;
@@ -23,21 +30,12 @@ use winit::keyboard::{Key, ModifiersState};
 use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowId};
 
-const TITLE: &str = "RiotDroid — Riot Mobile";
-
-/// Titre de la fenêtre : « RiotDroid — <nom du compte> », ou le titre
-/// habituel sans compte.
-pub fn window_title(cfg: &Config) -> String {
-    match &cfg.account_name {
-        Some(name) => format!("RiotDroid — {name}"),
-        None => TITLE.to_string(),
-    }
-}
-const TITLE_LOST: &str = "RiotDroid — connexion perdue, reconnexion…";
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 /// Délai laissé au thread gRPC pour envoyer les dernières actions avant l'arrêt forcé.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
+/// Attente, à la fermeture, de la fin d'un changement de compte.
+const SWITCH_WAIT: Duration = Duration::from_secs(90);
 /// Pause entre deux caractères collés, pour ne pas saturer le clavier d'Android.
 const PASTE_DELAY: Duration = Duration::from_millis(5);
 /// Taille de la fenêtre sans écran connu (pixels logiques).
@@ -64,12 +62,30 @@ fn size_for(monitor: Option<MonitorHandle>) -> (f64, f64) {
 const PIXELS_PER_LINE: f32 = 40.0;
 
 /// Événements envoyés du thread gRPC à la boucle de la fenêtre.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum UserEvent {
     /// Une nouvelle image attend dans `Shared::latest`.
     FrameReady,
-    /// Nouveau titre de la fenêtre.
-    Status(String),
+    /// L'écran de l'émulateur arrive (première connexion ou reconnexion).
+    Connected,
+    /// La connexion à l'émulateur est perdue.
+    Lost,
+    /// Où en est un compte demandé par un autre RiotDroid.
+    Switch(SwitchEvent),
+}
+
+/// Ouvre dans Android le compte demandé et lance Riot Mobile.
+pub type OpenAccount = Arc<dyn Fn(&Selection) -> anyhow::Result<Account> + Send + Sync>;
+
+/// Faux pendant un changement de compte : rien ne doit partir vers Android.
+pub fn accepts_input(title: &Title) -> bool {
+    title.switching.is_none()
+}
+
+/// Vrai si le thread gRPC doit envoyer `action`. Pendant un changement de
+/// compte, seul le relâchement d'un doigt resté posé passe.
+fn forwards(action: &Action, switching: bool, finger_down: bool) -> bool {
+    !switching || (finger_down && matches!(action, Action::Touch { pressed: false, .. }))
 }
 
 /// Données partagées entre le thread gRPC et la fenêtre.
@@ -78,6 +94,9 @@ struct Shared {
     latest: Mutex<Option<Frame>>,
     /// Vrai tant qu'un `FrameReady` est envoyé mais pas encore traité (évite d'empiler).
     wake_pending: AtomicBool,
+    /// Vrai pendant un changement de compte. Posé par le thread des comptes
+    /// avant qu'il touche à Android, pour arrêter aussi un collage en cours.
+    switching: AtomicBool,
 }
 
 fn lock(m: &Mutex<Option<Frame>>) -> MutexGuard<'_, Option<Frame>> {
@@ -148,8 +167,16 @@ pub fn fill_outside(dst: &mut [u32], dst_w: u32, dst_h: u32, vp: Viewport, color
     }
 }
 
-/// Ouvre la fenêtre et bloque jusqu'à sa fermeture.
-pub fn run_window(cfg: &Config) -> anyhow::Result<()> {
+/// Attend la fin de `thread`, au plus tard à `deadline`.
+fn wait_until(thread: &JoinHandle<()>, deadline: Instant) {
+    while !thread.is_finished() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Ouvre la fenêtre et bloque jusqu'à sa fermeture. Les demandes de `inbox`
+/// sont suivies avec `open`.
+pub fn run_window(cfg: &Config, inbox: Option<Inbox>, open: OpenAccount) -> anyhow::Result<()> {
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .context("impossible de créer la boucle d'événements de la fenêtre")?;
@@ -161,9 +188,11 @@ pub fn run_window(cfg: &Config) -> anyhow::Result<()> {
     let shared = Arc::new(Shared::default());
     let (action_tx, action_rx) = mpsc::unbounded_channel::<Action>();
     let (stop_tx, stop_rx) = watch::channel(false);
-    let title = window_title(cfg);
+    let title = Title {
+        account: cfg.account_name.clone(),
+        ..Title::default()
+    };
     let link = Link {
-        title: title.clone(),
         port: cfg.grpc_port,
         flip: cfg.flip_frames,
         shared: Arc::clone(&shared),
@@ -176,6 +205,35 @@ pub fn run_window(cfg: &Config) -> anyhow::Result<()> {
             runtime.shutdown_timeout(Duration::from_millis(500));
         })
         .context("impossible de démarrer le thread gRPC")?;
+    let accounts_thread = match &inbox {
+        Some(inbox) => {
+            let inbox = inbox.clone();
+            let current = cfg.account_name.clone();
+            let shared = Arc::clone(&shared);
+            let proxy = event_loop.create_proxy();
+            let thread = std::thread::Builder::new()
+                .name("riotdroid-comptes".to_string())
+                .spawn(move || {
+                    let notify = |event: SwitchEvent| {
+                        match event {
+                            SwitchEvent::Started(_) => {
+                                shared.switching.store(true, Ordering::SeqCst)
+                            }
+                            SwitchEvent::Opened(_) | SwitchEvent::Failed(_) => {
+                                shared.switching.store(false, Ordering::SeqCst)
+                            }
+                            SwitchEvent::Focus => {}
+                        }
+                        // Fenêtre déjà fermée : plus personne à prévenir.
+                        let _ = proxy.send_event(UserEvent::Switch(event));
+                    };
+                    run_requests(&|| inbox.next(), current, &*open, &notify);
+                })
+                .context("impossible de démarrer le thread des comptes")?;
+            Some(thread)
+        }
+        None => None,
+    };
 
     let mut app = WindowApp {
         window: None,
@@ -187,9 +245,13 @@ pub fn run_window(cfg: &Config) -> anyhow::Result<()> {
         error: None,
         title,
         mods: ModifiersState::empty(),
-        notice: false,
+        inbox: inbox.clone(),
     };
     let run_result = event_loop.run_app(&mut app);
+    // Sortie sur erreur comprise : plus aucune demande n'est acceptée.
+    if let Some(inbox) = &inbox {
+        inbox.close();
+    }
     let window_error = app.error.take();
     // Doigt encore posé : on le relâche pour qu'Android ne le garde pas.
     let release = app.input.release_if_touching();
@@ -198,18 +260,21 @@ pub fn run_window(cfg: &Config) -> anyhow::Result<()> {
     // restantes puis s'arrête de lui-même ; `stop` ne sert qu'en dernier recours.
     drop(app);
     let start = Instant::now();
-    let wait_until = |t: Instant| {
-        while !grpc_thread.is_finished() && Instant::now() < t {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
-    wait_until(start + SHUTDOWN_GRACE);
+    wait_until(&grpc_thread, start + SHUTDOWN_GRACE);
     let _ = stop_tx.send(true);
-    wait_until(start + SHUTDOWN_TIMEOUT);
+    wait_until(&grpc_thread, start + SHUTDOWN_TIMEOUT);
     if grpc_thread.is_finished() {
         let _ = grpc_thread.join();
     }
     // Sinon le thread est abandonné : il s'arrêtera avec le processus.
+
+    // Un changement de compte en cours se termine avant l'arrêt d'Android.
+    if let Some(thread) = accounts_thread {
+        wait_until(&thread, Instant::now() + SWITCH_WAIT);
+        if thread.is_finished() {
+            let _ = thread.join();
+        }
+    }
 
     run_result.context("erreur de la boucle d'événements de la fenêtre")?;
     match window_error {
@@ -220,8 +285,6 @@ pub fn run_window(cfg: &Config) -> anyhow::Result<()> {
 
 /// Ce dont le thread gRPC a besoin pour parler à la fenêtre.
 struct Link {
-    /// Titre rendu à la fenêtre à chaque connexion (reconnexion comprise).
-    title: String,
     port: u16,
     flip: bool,
     shared: Arc<Shared>,
@@ -250,11 +313,7 @@ async fn supervise(
             // Fenêtre fermée (canal des actions ou boucle d'événements terminés).
             return;
         }
-        if link
-            .proxy
-            .send_event(UserEvent::Status(TITLE_LOST.to_string()))
-            .is_err()
-        {
+        if link.proxy.send_event(UserEvent::Lost).is_err() {
             return;
         }
         tokio::select! {
@@ -279,7 +338,7 @@ async fn session(
     }
     let mut stream = Box::pin(emu.frames(0).await?);
     // Boucle d'événements fermée : la fin de session vient du canal des actions.
-    let _ = link.proxy.send_event(UserEvent::Status(link.title.clone()));
+    let _ = link.proxy.send_event(UserEvent::Connected);
     let mut input_emu = emu.clone();
 
     let frames = async {
@@ -301,7 +360,11 @@ async fn session(
         bail!("flux de l'écran terminé par l'émulateur")
     };
     let inputs = async {
+        let switching = || link.shared.switching.load(Ordering::SeqCst);
         while let Some(action) = actions.recv().await {
+            if !forwards(&action, switching(), finger.is_some()) {
+                continue;
+            }
             match action {
                 Action::Touch { x, y, pressed } => {
                     // Noté avant l'envoi : en cas d'échec, le doigt est supposé posé.
@@ -311,6 +374,10 @@ async fn session(
                 Action::Text(s) => input_emu.text(&s).await?,
                 Action::Paste(s) => {
                     for c in s.chars() {
+                        // Le reste ne doit pas arriver dans l'autre compte.
+                        if switching() {
+                            break;
+                        }
                         input_emu.text(c.encode_utf8(&mut [0; 4])).await?;
                         tokio::time::sleep(PASTE_DELAY).await;
                     }
@@ -336,12 +403,12 @@ struct WindowApp {
     actions: mpsc::UnboundedSender<Action>,
     /// Erreur fatale de la fenêtre, rendue par `run_window`.
     error: Option<anyhow::Error>,
-    /// Titre de la fenêtre (avec le nom du compte).
-    title: String,
+    /// Ce que dit le titre de la fenêtre.
+    title: Title,
     /// Touches Ctrl, Maj, Alt enfoncées.
     mods: ModifiersState,
-    /// Vrai tant que le titre affiche pourquoi un collage a été refusé.
-    notice: bool,
+    /// Demandes des autres RiotDroid, fermées avec la fenêtre.
+    inbox: Option<Inbox>,
 }
 
 /// Texte du presse-papiers de Windows.
@@ -362,7 +429,7 @@ impl WindowApp {
         // d'estimation, corrigée ensuite si elle s'ouvre sur un autre écran.
         let (w, h) = size_for(event_loop.primary_monitor());
         let attrs = Window::default_attributes()
-            .with_title(self.title.as_str())
+            .with_title(self.title.text())
             .with_inner_size(LogicalSize::new(w, h))
             .with_resizable(true);
         let window = Rc::new(
@@ -401,19 +468,36 @@ impl WindowApp {
                 self.send(Some(Action::Paste(text)));
             }
             Err(reason) => {
-                self.notice = true;
-                if let Some(w) = &self.window {
-                    w.set_title(&reason);
-                }
+                self.title.notice = Some(reason);
+                self.refresh_title();
             }
         }
     }
 
     /// Remet le titre habituel après un collage refusé.
     fn clear_notice(&mut self) {
-        if std::mem::take(&mut self.notice) {
+        if self.title.notice.take().is_some() {
+            self.refresh_title();
+        }
+    }
+
+    fn refresh_title(&self) {
+        if let Some(w) = &self.window {
+            w.set_title(&self.title.text());
+        }
+    }
+
+    fn switch_event(&mut self, event: &SwitchEvent) {
+        self.title.apply(event);
+        self.refresh_title();
+        if matches!(event, SwitchEvent::Started(_)) {
+            let release = self.input.release_if_touching();
+            self.send(release);
+        }
+        if matches!(event, SwitchEvent::Started(_) | SwitchEvent::Focus) {
             if let Some(w) = &self.window {
-                w.set_title(&self.title);
+                w.set_minimized(false);
+                w.focus_window();
             }
         }
     }
@@ -494,17 +578,25 @@ impl ApplicationHandler<UserEvent> for WindowApp {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::FrameReady => self.take_latest_frame(),
-            UserEvent::Status(title) => {
-                if let Some(w) = &self.window {
-                    w.set_title(&title);
-                }
+            UserEvent::Connected => {
+                self.title.lost = false;
+                self.refresh_title();
             }
+            UserEvent::Lost => {
+                self.title.lost = true;
+                self.refresh_title();
+            }
+            UserEvent::Switch(event) => self.switch_event(&event),
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
+                // Avant de disparaître : un compte lancé maintenant doit attendre.
+                if let Some(inbox) = &self.inbox {
+                    inbox.close();
+                }
                 // Windows ne la détruit qu'à la fin du programme : cachée tout de suite, elle ne
                 // reste pas figée à l'écran pendant l'arrêt de l'émulateur.
                 if let Some(w) = &self.window {
@@ -524,23 +616,28 @@ impl ApplicationHandler<UserEvent> for WindowApp {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                // La position reste suivie pendant un changement de compte.
                 let a = self.input.on_cursor(position.x, position.y);
-                self.send(a);
+                if accepts_input(&self.title) {
+                    self.send(a);
+                }
             }
             WindowEvent::CursorLeft { .. } => {
                 let a = self.input.on_cursor_left();
-                self.send(a);
+                if accepts_input(&self.title) {
+                    self.send(a);
+                }
             }
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
                 ..
-            } => {
+            } if accepts_input(&self.title) => {
                 self.clear_notice();
                 let a = self.input.on_mouse_button(state == ElementState::Pressed);
                 self.send(a);
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta, .. } if accepts_input(&self.title) => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / PIXELS_PER_LINE,
@@ -554,7 +651,7 @@ impl ApplicationHandler<UserEvent> for WindowApp {
                 event,
                 is_synthetic: false,
                 ..
-            } if event.state == ElementState::Pressed => {
+            } if event.state == ElementState::Pressed && accepts_input(&self.title) => {
                 if is_paste(&event.logical_key, self.mods) {
                     // Touche gardée enfoncée : un seul collage.
                     if !event.repeat {
@@ -578,6 +675,36 @@ impl ApplicationHandler<UserEvent> for WindowApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_is_ignored_while_switching() {
+        let mut title = Title::default();
+        assert!(accepts_input(&title));
+        title.switching = Some("Test2".to_string());
+        assert!(!accepts_input(&title));
+        title.switching = None;
+        title.error = Some("Échec.".to_string());
+        assert!(accepts_input(&title));
+    }
+
+    #[test]
+    fn only_a_finger_release_reaches_android_while_switching() {
+        let touch = |pressed| Action::Touch {
+            x: 1,
+            y: 2,
+            pressed,
+        };
+        let text = Action::Text("a".to_string());
+        let paste = Action::Paste("secret".to_string());
+        for a in [&touch(true), &touch(false), &text, &paste] {
+            assert!(forwards(a, false, false), "{a:?}");
+        }
+        for a in [&touch(true), &text, &paste] {
+            assert!(!forwards(a, true, true), "{a:?}");
+        }
+        assert!(forwards(&touch(false), true, true));
+        assert!(!forwards(&touch(false), true, false));
+    }
 
     #[test]
     fn initial_size_is_85_percent_of_monitor_height_in_9_by_20() {
