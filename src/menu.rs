@@ -101,3 +101,13 @@ pub fn select_named(reg: &Registry, name: &str) -> anyhow::Result<Selection> {
     };
     bail!("Compte « {name} » inconnu. {known}")
 }
+
+/// Choix reçu d'un autre RiotDroid, revu avec le registre actuel : un nom déjà
+/// pris désigne ce compte, un nouveau nom libre reste à créer.
+pub fn resolve(reg: &Registry, sel: &Selection) -> anyhow::Result<Selection> {
+    match sel {
+        Selection::New(name) if reg.find(name).is_none() => Ok(sel.clone()),
+        Selection::New(name) => select_named(reg, name),
+        Selection::Existing(account) => select_named(reg, &account.name),
+    }
+}

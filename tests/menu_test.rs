@@ -1,5 +1,5 @@
 use riotdroid::accounts::{Account, Registry};
-use riotdroid::menu::{choose, select_named, Selection};
+use riotdroid::menu::{choose, resolve, select_named, Selection};
 use std::io::Cursor;
 
 fn reg(names: &[&str]) -> Registry {
@@ -109,4 +109,33 @@ fn unknown_named_account_lists_accounts() {
 fn unknown_named_account_without_accounts() {
     let err = select_named(&Registry::default(), "X").unwrap_err();
     assert_eq!(err.to_string(), "Compte « X » inconnu. Aucun compte.");
+}
+
+#[test]
+fn resolve_cases() {
+    let r = reg(&["Main", "Smurf"]);
+    let smurf = Selection::Existing(Account {
+        name: "Smurf".to_string(),
+        user: 11,
+    });
+    // Déjà créé (casse ignorée) : le compte du registre, quelle que soit la demande.
+    assert_eq!(
+        resolve(&r, &Selection::New("smurf".to_string())).unwrap(),
+        smurf
+    );
+    let asked = Selection::Existing(Account {
+        name: "SMURF".to_string(),
+        user: 0,
+    });
+    assert_eq!(resolve(&r, &asked).unwrap(), smurf);
+    let new = Selection::New("Libre".to_string());
+    assert_eq!(resolve(&r, &new).unwrap(), new);
+    let unknown = Selection::Existing(Account {
+        name: "X".to_string(),
+        user: 0,
+    });
+    assert_eq!(
+        resolve(&r, &unknown).unwrap_err().to_string(),
+        "Compte « X » inconnu. Comptes : Main, Smurf."
+    );
 }
