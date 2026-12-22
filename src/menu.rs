@@ -4,6 +4,9 @@ use crate::accounts::{validate_name, Account, Registry};
 use anyhow::bail;
 use std::io::{BufRead, Write};
 
+/// Dernière ligne d'un échec quand la console a été ouverte par un double-clic.
+pub const CLOSE_PROMPT: &str = "Appuie sur Entrée pour fermer.";
+
 /// Compte choisi dans le menu.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Selection {

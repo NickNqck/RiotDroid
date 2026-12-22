@@ -512,3 +512,40 @@ fn old_state_does_not_hide_a_newer_error() {
     model.set_facts(failed);
     assert_eq!(notice(&model), Some("nouveau"));
 }
+
+#[test]
+fn the_wait_line_is_not_part_of_the_error() {
+    // La sortie réelle de `riotdroid --compte=…` en échec, et la même avec les
+    // deux lignes mélangées dans l'autre sens.
+    let outputs = [
+        "✘ x\nAppuie sur Entrée pour fermer.\n",
+        "Appuie sur Entrée pour fermer.\r\n✘ x\r\n",
+    ];
+    let failed = with_state(Phase::Failed, Some("Test"), Some("x"));
+    for output in outputs {
+        // L'état lu avant la fin du programme.
+        let mut first = model();
+        first.started(open("Test"));
+        first.set_facts(failed.clone());
+        first.finished(&open("Test"), 1, output);
+        assert_eq!(notice(&first), Some("x"), "{output:?}");
+        assert_eq!(
+            first.handle(Event::DismissNotice),
+            Some(Effect::ClearFailure),
+            "{output:?}"
+        );
+        // La fin du programme vue avant l'état.
+        let mut second = model();
+        second.started(open("Test"));
+        second.finished(&open("Test"), 1, output);
+        assert_eq!(notice(&second), Some("x"), "{output:?}");
+        second.set_facts(failed.clone());
+        assert_eq!(
+            second.handle(Event::DismissNotice),
+            Some(Effect::ClearFailure),
+            "{output:?}"
+        );
+        second.set_facts(failed.clone());
+        assert_eq!(second.notice, None, "{output:?}");
+    }
+}

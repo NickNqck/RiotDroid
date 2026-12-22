@@ -695,7 +695,7 @@ fn install(file: &Path) -> i32 {
 
 /// Garde la console ouverte (double-clic) jusqu'à ce que l'utilisateur appuie sur Entrée.
 fn wait_for_enter() {
-    println!("Appuie sur Entrée pour fermer.");
+    println!("{}", menu::CLOSE_PROMPT);
     let mut line = String::new();
     let _ = std::io::stdin().read_line(&mut line);
 }

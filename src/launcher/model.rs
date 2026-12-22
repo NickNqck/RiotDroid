@@ -6,7 +6,7 @@ use crate::account_ops::typed_confirms;
 use crate::accounts::{validate_name, Registry};
 use crate::app::NOT_INSTALLED;
 use crate::camera_install::InstallState;
-use crate::menu::select_new;
+use crate::menu::{select_new, CLOSE_PROMPT};
 use crate::state::{Phase, State};
 use crate::update::Version;
 
@@ -145,9 +145,10 @@ fn wants_first_account(facts: &Facts) -> bool {
     !facts.needs_setup && matches!(&facts.accounts, Ok(reg) if reg.accounts.is_empty())
 }
 
-/// L'erreur d'un programme terminé : de sa dernière ligne « ✘ » à la fin.
+/// L'erreur d'un programme terminé : de sa dernière ligne « ✘ » à la fin, sans
+/// l'invite à fermer la console.
 fn error_text(code: i32, output: &str) -> String {
-    let lines: Vec<&str> = output.lines().collect();
+    let lines: Vec<&str> = output.lines().filter(|l| *l != CLOSE_PROMPT).collect();
     match lines.iter().rposition(|l| l.starts_with("✘ ")) {
         Some(start) => lines[start..]
             .join("\n")
