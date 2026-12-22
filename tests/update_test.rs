@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 const DELAY: Duration = Duration::from_secs(3);
 const OLD: &[u8] = b"ancien programme";
 const NEW: &[u8] = b"nouveau programme";
+const OLD_WINDOW: &[u8] = "ancienne fenêtre".as_bytes();
+const NEW_WINDOW: &[u8] = "nouvelle fenêtre".as_bytes();
 const ACCOUNTS: &str =
     "[[compte]]\nnom = \"Test\"\nutilisateur = 10\n\n[[compte]]\nnom = \"Élise\"\nutilisateur = 11\n";
 const CONFIG: &str = "# mes réglages\ngrpc_port = 9000\n";
@@ -51,21 +53,55 @@ fn serve(answer: impl FnOnce(TcpStream) + Send + 'static) -> (String, Arc<Mutex<
     (base, paths)
 }
 
-fn serve_body(status: &str, body: &[u8]) -> (String, Arc<Mutex<Vec<String>>>) {
+fn reply(status: &str, body: &[u8]) -> Vec<u8> {
     let mut reply = format!(
         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .into_bytes();
     reply.extend_from_slice(body);
+    reply
+}
+
+fn serve_body(status: &str, body: &[u8]) -> (String, Arc<Mutex<Vec<String>>>) {
+    let reply = reply(status, body);
     serve(move |mut stream| {
         let _ = stream.write_all(&reply);
     })
 }
 
+/// Serveur local qui donne `NEW` et `NEW_WINDOW` selon le nom demandé. Rend son
+/// adresse et les chemins demandés.
+fn serve_programs() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let seen = paths.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let path = request.split(' ').nth(1).unwrap_or_default().to_string();
+            let body = match path.rsplit('/').next() {
+                Some("riotdroid.exe") => reply("200 OK", NEW),
+                Some("riotdroidw.exe") => reply("200 OK", NEW_WINDOW),
+                _ => reply("404 Not Found", b""),
+            };
+            seen.lock().unwrap().push(path);
+            let _ = stream.write_all(&body);
+        }
+    });
+    (base, paths)
+}
+
+/// `version.toml`, avec les mêmes empreinte et taille pour les deux programmes.
 fn version_toml(version: &str, sha256: &str, size: u64) -> String {
     // Mêmes lignes que `installateur/construire.sh`.
-    format!("version = \"{version}\"\nsha256 = \"{sha256}\"\ntaille = {size}\n")
+    format!(
+        "version = \"{version}\"\nsha256 = \"{sha256}\"\ntaille = {size}\n\
+         fenetre_sha256 = \"{sha256}\"\nfenetre_taille = {size}\n"
+    )
 }
 
 fn fetch(status: &str, body: &str) -> anyhow::Result<Latest> {
@@ -103,13 +139,21 @@ fn version_parsing() {
 #[test]
 fn fetch_reads_the_latest() {
     let sha256 = "aB".repeat(32);
-    let (base, paths) = serve_body("200 OK", version_toml("1.1.0", &sha256, 1234).as_bytes());
+    let window = "0c".repeat(32);
+    let text = format!(
+        "version = \"1.1.0\"\nsha256 = \"{sha256}\"\ntaille = 1234\n\
+         fenetre_sha256 = \"{window}\"\nfenetre_taille = 5678\n"
+    );
+    let (base, paths) = serve_body("200 OK", text.as_bytes());
     assert_eq!(
         fetch_latest(&base, DELAY).unwrap(),
         Latest {
             version: Version(1, 1, 0),
-            sha256,
-            size: 1234
+            main: Asset { sha256, size: 1234 },
+            window: Asset {
+                sha256: window,
+                size: 5678
+            },
         }
     );
     assert_eq!(*paths.lock().unwrap(), ["/latest/download/version.toml"]);
@@ -129,6 +173,23 @@ fn fetch_rejects_html_page() {
         version_toml("1.1.0", &sha256, 0),
         version_toml("1.1.0/../..", &sha256, 10),
         format!("{good}# {}\n", "x".repeat(4096)),
+    ] {
+        assert!(fetch("200 OK", &bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn description_without_window_is_refused() {
+    let sha256 = "a".repeat(64);
+    let main = format!("version = \"1.1.0\"\nsha256 = \"{sha256}\"\ntaille = 10\n");
+    let hash = |hash: &str| format!("fenetre_sha256 = \"{hash}\"\n");
+    for bad in [
+        main.clone(),
+        format!("{main}{}", hash(&sha256)),
+        format!("{main}fenetre_taille = 10\n"),
+        format!("{main}{}fenetre_taille = 10\n", hash(&"g".repeat(64))),
+        format!("{main}{}fenetre_taille = 0\n", hash(&sha256)),
+        format!("{main}{}fenetre_taille = 100000001\n", hash(&sha256)),
     ] {
         assert!(fetch("200 OK", &bad).is_err(), "{bad}");
     }
@@ -199,6 +260,7 @@ impl Pc {
         std::fs::create_dir_all(&program).unwrap();
         std::fs::create_dir_all(&config).unwrap();
         std::fs::write(program.join("riotdroid.exe"), OLD).unwrap();
+        std::fs::write(program.join("riotdroidw.exe"), OLD_WINDOW).unwrap();
         std::fs::write(program.join("Desinstaller.exe"), "").unwrap();
         std::fs::write(config.join("comptes.toml"), ACCOUNTS).unwrap();
         std::fs::write(config.join("config.toml"), CONFIG).unwrap();
@@ -217,26 +279,30 @@ impl Pc {
         std::fs::read(self.program.join(name)).unwrap()
     }
 
-    /// Met à jour vers la 1.1.0, servie avec le contenu `NEW`.
+    /// Met à jour vers la 1.1.0, servie avec `NEW` et `NEW_WINDOW`.
     fn apply(&self, r: &dyn CommandRunner) -> anyhow::Result<()> {
         self.apply_latest(r, &latest(v("1.1.0")))
     }
 
     fn apply_latest(&self, r: &dyn CommandRunner, latest: &Latest) -> anyhow::Result<()> {
-        let (base, _) = serve_body("200 OK", NEW);
+        let (base, _) = serve_programs();
         apply(r, &base, &self.exe(), &self.config, latest)
     }
 
-    /// L'ancien programme marche toujours, les comptes n'ont pas bougé et il ne
+    /// Les anciens programmes marchent toujours, les comptes n'ont pas bougé et il ne
     /// reste rien de l'essai.
     fn assert_untouched(&self) {
         assert_eq!(self.read("riotdroid.exe"), OLD);
+        assert_eq!(self.read("riotdroidw.exe"), OLD_WINDOW);
         let mut names: Vec<_> = std::fs::read_dir(&self.program)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         names.sort();
-        assert_eq!(names, ["Desinstaller.exe", "riotdroid.exe"]);
+        assert_eq!(
+            names,
+            ["Desinstaller.exe", "riotdroid.exe", "riotdroidw.exe"]
+        );
         self.assert_accounts_untouched();
     }
 
@@ -250,8 +316,14 @@ impl Pc {
 fn latest(version: Version) -> Latest {
     Latest {
         version,
-        sha256: sha(NEW),
-        size: NEW.len() as u64,
+        main: Asset {
+            sha256: sha(NEW),
+            size: NEW.len() as u64,
+        },
+        window: Asset {
+            sha256: sha(NEW_WINDOW),
+            size: NEW_WINDOW.len() as u64,
+        },
     }
 }
 
@@ -263,9 +335,15 @@ fn out(status: i32, stdout: &str) -> Output {
     }
 }
 
-/// Nouveau programme qui répond `version` et `accounts`.
+/// Nouveau `riotdroid.exe` qui répond `version` et `accounts`, avec une bonne
+/// fenêtre des comptes.
 fn new_exe(version: &str, accounts: Output) -> FakeRunner {
+    new_exes(version, "riotdroidw 1.1.0\r\n", accounts)
+}
+
+fn new_exes(version: &str, window: &str, accounts: Output) -> FakeRunner {
     let r = FakeRunner::new();
+    r.expect("riotdroidw.nouveau.exe", &["--version"], out(0, window));
     r.expect("riotdroid.nouveau.exe", &["--version"], out(0, version));
     r.expect("riotdroid.nouveau.exe", &["comptes"], accounts);
     r.expect("reg", &["add"], out(0, ""));
@@ -277,15 +355,36 @@ fn good_exe() -> FakeRunner {
 }
 
 #[test]
-fn apply_swaps_after_checks() {
+fn both_programs_are_replaced() {
     let pc = Pc::new();
     let r = good_exe();
-    let (base, paths) = serve_body("200 OK", NEW);
+    let (base, paths) = serve_programs();
     apply(&r, &base, &pc.exe(), &pc.config, &latest(v("1.1.0"))).unwrap();
     assert_eq!(pc.read("riotdroid.exe"), NEW);
     assert_eq!(pc.read("riotdroid.ancien.exe"), OLD);
-    assert!(!pc.program.join("riotdroid.nouveau.exe").exists());
-    assert_eq!(*paths.lock().unwrap(), ["/download/v1.1.0/riotdroid.exe"]);
+    assert_eq!(pc.read("riotdroidw.exe"), NEW_WINDOW);
+    assert_eq!(pc.read("riotdroidw.ancien.exe"), OLD_WINDOW);
+    // Ni « .nouveau.exe », ni « .part ».
+    assert_eq!(std::fs::read_dir(&pc.program).unwrap().count(), 5);
+    let mut paths = paths.lock().unwrap().clone();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            "/download/v1.1.0/riotdroid.exe",
+            "/download/v1.1.0/riotdroidw.exe"
+        ]
+    );
+    // Essayés avant l'échange, et la liste des comptes par `riotdroid` seul.
+    let asked = |name: &str| -> Vec<OsString> {
+        r.calls()
+            .into_iter()
+            .filter(|(program, _)| program.ends_with(name))
+            .flat_map(|(_, args)| args)
+            .collect()
+    };
+    assert_eq!(asked("riotdroid.nouveau.exe"), ["--version", "comptes"]);
+    assert_eq!(asked("riotdroidw.nouveau.exe"), ["--version"]);
     let (_, reg) = r.calls().pop().unwrap();
     let expected = [
         "add",
@@ -299,17 +398,95 @@ fn apply_swaps_after_checks() {
         "/f",
     ];
     assert_eq!(reg, expected.map(OsString::from));
+}
 
-    clean_old(&pc.exe());
-    assert!(!pc.program.join("riotdroid.ancien.exe").exists());
-    clean_old(&pc.exe());
+#[test]
+fn clean_old_removes_both() {
+    // Donné par l'un ou l'autre programme.
+    for caller in ["riotdroid.exe", "riotdroidw.exe"] {
+        let pc = Pc::new();
+        pc.apply(&good_exe()).unwrap();
+        for _ in 0..2 {
+            clean_old(&pc.program.join(caller));
+            assert!(!pc.program.join("riotdroid.ancien.exe").exists());
+            assert!(!pc.program.join("riotdroidw.ancien.exe").exists());
+            assert_eq!(pc.read("riotdroid.exe"), NEW);
+            assert_eq!(pc.read("riotdroidw.exe"), NEW_WINDOW);
+        }
+    }
+    // L'ancien d'un programme absent est le seul qui marche : il est gardé.
+    for (missing, kept, removed) in [
+        (
+            "riotdroid.exe",
+            "riotdroid.ancien.exe",
+            "riotdroidw.ancien.exe",
+        ),
+        (
+            "riotdroidw.exe",
+            "riotdroidw.ancien.exe",
+            "riotdroid.ancien.exe",
+        ),
+    ] {
+        let pc = Pc::new();
+        pc.apply(&good_exe()).unwrap();
+        std::fs::remove_file(pc.program.join(missing)).unwrap();
+        clean_old(&pc.exe());
+        assert!(pc.program.join(kept).exists());
+        assert!(!pc.program.join(removed).exists());
+    }
+}
+
+#[test]
+fn window_program_missing_before() {
+    let pc = Pc::new();
+    std::fs::remove_file(pc.program.join("riotdroidw.exe")).unwrap();
+    pc.apply(&good_exe()).unwrap();
     assert_eq!(pc.read("riotdroid.exe"), NEW);
+    assert_eq!(pc.read("riotdroidw.exe"), NEW_WINDOW);
+    assert!(!pc.program.join("riotdroidw.ancien.exe").exists());
+}
+
+#[test]
+fn corrupt_window_program_changes_nothing() {
+    let pc = Pc::new();
+    let r = good_exe();
+    let mut bad = latest(v("1.1.0"));
+    bad.window.sha256 = "0".repeat(64);
+    let err = format!("{:#}", pc.apply_latest(&r, &bad).unwrap_err());
+    assert!(err.contains("corrompu"), "{err}");
+    pc.assert_untouched();
+    let launched =
+        |(program, _): &(PathBuf, Vec<OsString>)| program.ends_with("riotdroidw.nouveau.exe");
+    assert!(
+        !r.calls().iter().any(launched),
+        "programme non vérifié lancé"
+    );
+}
+
+#[test]
+fn window_program_of_another_version() {
+    for window in [
+        "riotdroidw 9.9.9\n",
+        // `riotdroid.exe` publié sous le nom de la fenêtre.
+        "riotdroid 1.1.0\n",
+        "",
+    ] {
+        let pc = Pc::new();
+        let r = new_exes("riotdroid 1.1.0\n", window, out(0, "Test\nÉlise\n"));
+        assert!(pc.apply(&r).is_err(), "{window:?}");
+        pc.assert_untouched();
+    }
 }
 
 #[test]
 fn apply_succeeds_without_the_registry() {
     let pc = Pc::new();
     let r = FakeRunner::new();
+    r.expect(
+        "riotdroidw.nouveau.exe",
+        &["--version"],
+        out(0, "riotdroidw 1.1.0\n"),
+    );
     r.expect(
         "riotdroid.nouveau.exe",
         &["--version"],
@@ -362,7 +539,7 @@ fn apply_refuses_unreadable_accounts() {
     std::fs::create_dir_all(&saved).unwrap();
     std::fs::write(saved.join("comptes.toml"), ACCOUNTS).unwrap();
     std::fs::write(pc.config.join("comptes.toml"), "abîmé").unwrap();
-    let (base, paths) = serve_body("200 OK", NEW);
+    let (base, paths) = serve_programs();
     let err = apply(
         &good_exe(),
         &base,
@@ -399,7 +576,11 @@ fn apply_stops_an_oversized_download() {
     let pc = Pc::new();
     // Bonne empreinte, mais plus gros qu'annoncé.
     let mut small = latest(v("1.1.0"));
-    small.size -= 1;
+    small.main.size -= 1;
+    assert!(pc.apply_latest(&good_exe(), &small).is_err());
+    pc.assert_untouched();
+    let mut small = latest(v("1.1.0"));
+    small.window.size -= 1;
     assert!(pc.apply_latest(&good_exe(), &small).is_err());
     pc.assert_untouched();
 }
@@ -409,7 +590,7 @@ fn apply_refuses_bad_hash() {
     let pc = Pc::new();
     let r = good_exe();
     let mut bad = latest(v("1.1.0"));
-    bad.sha256 = "0".repeat(64);
+    bad.main.sha256 = "0".repeat(64);
     let err = format!("{:#}", pc.apply_latest(&r, &bad).unwrap_err());
     assert!(
         err.contains("corrompu") && err.contains("riotdroid maj"),
@@ -570,7 +751,9 @@ fn apply_keeps_the_program_when_the_old_name_is_taken() {
     std::fs::write(old.join("x"), "").unwrap();
     assert!(pc.apply(&good_exe()).is_err());
     assert_eq!(pc.read("riotdroid.exe"), OLD);
+    assert_eq!(pc.read("riotdroidw.exe"), OLD_WINDOW);
     assert!(!pc.program.join("riotdroid.nouveau.exe").exists());
+    assert!(!pc.program.join("riotdroidw.nouveau.exe").exists());
 }
 
 #[test]
@@ -580,14 +763,18 @@ fn apply_survives_leftovers() {
         "riotdroid.nouveau.exe",
         "riotdroid.nouveau.exe.part",
         "riotdroid.ancien.exe",
+        "riotdroidw.nouveau.exe",
+        "riotdroidw.nouveau.exe.part",
+        "riotdroidw.ancien.exe",
     ] {
         std::fs::write(pc.program.join(name), "reste").unwrap();
     }
     pc.apply(&good_exe()).unwrap();
     assert_eq!(pc.read("riotdroid.exe"), NEW);
     assert_eq!(pc.read("riotdroid.ancien.exe"), OLD);
-    assert!(!pc.program.join("riotdroid.nouveau.exe").exists());
-    assert!(!pc.program.join("riotdroid.nouveau.exe.part").exists());
+    assert_eq!(pc.read("riotdroidw.exe"), NEW_WINDOW);
+    assert_eq!(pc.read("riotdroidw.ancien.exe"), OLD_WINDOW);
+    assert_eq!(std::fs::read_dir(&pc.program).unwrap().count(), 5);
 }
 
 #[test]
@@ -648,18 +835,24 @@ fn only_the_installed_copy_is_updated() {
     assert!(!pc.config.join("sauvegardes").exists());
 }
 
-/// Le vrai programme, copié sous le nom d'essai, répond ce que `apply` attend.
+/// Les vrais programmes, copiés sous leur nom d'essai, répondent ce que `apply`
+/// attend.
 #[test]
-fn real_program_passes_the_version_check() {
+fn real_programs_pass_the_version_check() {
     let tmp = tempfile::tempdir().unwrap();
-    let copy = tmp.path().join("riotdroid.nouveau.exe");
-    std::fs::copy(env!("CARGO_BIN_EXE_riotdroid"), &copy).unwrap();
-    let version = SystemRunner
-        .run(&copy, &[OsStr::new("--version")], &[])
-        .unwrap();
+    let version = |program: &str, name: &str| {
+        let copy = tmp.path().join(name);
+        std::fs::copy(program, &copy).unwrap();
+        SystemRunner
+            .run(&copy, &[OsStr::new("--version")], &[])
+            .unwrap()
+            .stdout
+    };
+    let main = version(env!("CARGO_BIN_EXE_riotdroid"), "riotdroid.nouveau.exe");
+    let window = version(env!("CARGO_BIN_EXE_riotdroidw"), "riotdroidw.nouveau.exe");
     let pc = Pc::new();
     pc.apply_latest(
-        &new_exe(&version.stdout, out(0, "Test\nÉlise\n")),
+        &new_exes(&main, &window, out(0, "Test\nÉlise\n")),
         &latest(current()),
     )
     .unwrap();
@@ -795,15 +988,14 @@ fn launch_failed_update_continues() {
 #[test]
 fn launch_stops_when_the_program_is_gone() {
     let tmp = tempfile::tempdir().unwrap();
-    let error = NotRestored {
+    let error = || NotRestored {
         dir: PathBuf::from("dossier"),
+        program: "riotdroid.exe",
+        replaced: false,
     };
-    let expected = format!("✘ {error}");
+    let expected = format!("✘ {}", error());
     let l = launch(tmp.path(), true, Ok(latest(v("1.1.0"))), || {
-        Err(NotRestored {
-            dir: PathBuf::from("dossier"),
-        }
-        .into())
+        Err(error().into())
     });
     assert_eq!(l.outcome, Outcome::Stop);
     assert_eq!(l.said, [expected]);

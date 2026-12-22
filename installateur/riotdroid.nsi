@@ -1,5 +1,6 @@
 ; Installateur de RiotDroid (NSIS 3.09). Construit par construire.sh, qui donne
-; VERSION (X.Y.Z), EXE (riotdroid.exe) et SORTIE (dossier de sortie).
+; VERSION (X.Y.Z), EXE (riotdroid.exe), FENETRE (riotdroidw.exe) et SORTIE (dossier
+; de sortie).
 ;
 ; Il pose les fichiers et appelle riotdroid.exe, qui fait le reste. Rien n'est
 ; jamais écrit dans les dossiers de données (%LOCALAPPDATA%\RiotDroid et
@@ -44,10 +45,10 @@ BrandingText "RiotDroid ${VERSION}"
 !insertmacro MUI_PAGE_INSTFILES
 
 !define MUI_FINISHPAGE_TITLE "RiotDroid est installé"
-!define MUI_FINISHPAGE_TEXT "Quand Android est prêt, ouvre RiotDroid avec le raccourci du bureau."
+!define MUI_FINISHPAGE_TEXT "RiotDroid te proposera de préparer Android (environ 10 Go), puis de créer ton premier compte."
 !define MUI_FINISHPAGE_RUN
-!define MUI_FINISHPAGE_RUN_TEXT "Préparer Android maintenant (environ 10 Go)"
-!define MUI_FINISHPAGE_RUN_FUNCTION PreparerAndroid
+!define MUI_FINISHPAGE_RUN_TEXT "Ouvrir RiotDroid"
+!define MUI_FINISHPAGE_RUN_FUNCTION OuvrirRiotDroid
 !insertmacro MUI_PAGE_FINISH
 
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "RiotDroid va être retiré de ce dossier. Clique sur Désinstaller pour continuer."
@@ -76,19 +77,25 @@ VIAddVersionKey /LANG=${LANG_FRENCH} "ProductVersion" "${VERSION}"
 ; --- Commun -----------------------------------------------------------------
 
 ; Windows refuse d'ouvrir en écriture un programme en cours d'exécution :
-; c'est ainsi qu'on sait que RiotDroid est ouvert. En silencieux : code 2.
+; c'est ainsi qu'on sait que RiotDroid (ou sa fenêtre des comptes) est ouvert. En
+; silencieux : code 2.
+!macro ESSAYER_PROGRAMME programme
+    ${If} ${FileExists} "$INSTDIR\${programme}"
+        ClearErrors
+        FileOpen $0 "$INSTDIR\${programme}" a
+        ${If} ${Errors}
+            Goto ouvert
+        ${EndIf}
+        FileClose $0
+    ${EndIf}
+!macroend
 !macro VERIFIER_FERME prefixe
 Function ${prefixe}VerifierFerme
-    ${IfNot} ${FileExists} "$INSTDIR\riotdroid.exe"
-        Return
-    ${EndIf}
     essai:
-    ClearErrors
-    FileOpen $0 "$INSTDIR\riotdroid.exe" a
-    ${IfNot} ${Errors}
-        FileClose $0
-        Return
-    ${EndIf}
+    !insertmacro ESSAYER_PROGRAMME "riotdroid.exe"
+    !insertmacro ESSAYER_PROGRAMME "riotdroidw.exe"
+    Return
+    ouvert:
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "RiotDroid est ouvert. Ferme-le, puis clique sur Réessayer." /SD IDCANCEL IDRETRY essai
     SetErrorLevel 2
     Abort
@@ -131,8 +138,8 @@ Function CopieImpossible
     Abort
 FunctionEnd
 
-Function PreparerAndroid
-    Exec '"$INSTDIR\riotdroid.exe" setup --attendre'
+Function OuvrirRiotDroid
+    Exec '"$INSTDIR\riotdroidw.exe"'
 FunctionEnd
 
 Section
@@ -143,6 +150,7 @@ Section
     ${If} ${Errors}
         Call CopieImpossible
     ${EndIf}
+    File "/oname=riotdroidw.exe" "${FENETRE}"
     File "/oname=riotdroid.exe" "${EXE}"
     File "/oname=LICENSE.txt" "${RACINE}/LICENSE"
     File "/oname=LICENCES-TIERCES.txt" "${RACINE}/LICENCES-TIERCES.txt"
@@ -198,9 +206,16 @@ Section Uninstall
     ${EndIf}
 
     ; Seulement les fichiers de RiotDroid, puis le dossier s'il est vide.
-    ; S'il ne peut pas être supprimé, le désinstalleur et la clé restent, pour
-    ; pouvoir recommencer.
+    ; Si un programme ne peut pas être supprimé, le désinstalleur et la clé
+    ; restent, pour pouvoir recommencer. riotdroid.exe en dernier : il fait le
+    ; retrait.
     ClearErrors
+    Delete "$INSTDIR\riotdroidw.exe"
+    ${If} ${Errors}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "riotdroidw.exe n'a pas pu être supprimé. Ferme RiotDroid, puis relance la désinstallation." /SD IDOK
+        SetErrorLevel 2
+        Abort
+    ${EndIf}
     Delete "$INSTDIR\riotdroid.exe"
     ${If} ${Errors}
         MessageBox MB_OK|MB_ICONEXCLAMATION "riotdroid.exe n'a pas pu être supprimé. Ferme RiotDroid, puis relance la désinstallation." /SD IDOK
@@ -210,6 +225,9 @@ Section Uninstall
     Delete "$INSTDIR\riotdroid.ancien.exe"
     Delete "$INSTDIR\riotdroid.nouveau.exe"
     Delete "$INSTDIR\riotdroid.nouveau.exe.part"
+    Delete "$INSTDIR\riotdroidw.ancien.exe"
+    Delete "$INSTDIR\riotdroidw.nouveau.exe"
+    Delete "$INSTDIR\riotdroidw.nouveau.exe.part"
     Delete "$INSTDIR\LICENSE.txt"
     Delete "$INSTDIR\LICENCES-TIERCES.txt"
     Delete "$INSTDIR\Desinstaller.exe"

@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Essaie l'installateur sous Wine, dans un préfixe jetable effacé à la fin.
 #
-#     installateur/essai-wine.sh [riotdroid.exe]
+#     installateur/essai-wine.sh [riotdroid.exe riotdroidw.exe]
 #
-# Sans argument, compile d'abord l'exe pour x86_64-pc-windows-gnu (CARGO_TARGET_DIR
+# Sans argument, compile d'abord les deux exes pour x86_64-pc-windows-gnu (CARGO_TARGET_DIR
 # et RUSTFLAGS sont respectés). WINE et WINESERVER désignent un autre Wine.
 #
-# L'essai 6 compile aussi deux exes de debug, avec le même CARGO_TARGET_DIR.
+# L'essai 3 compile un petit programme avec x86_64-w64-mingw32-gcc ; l'essai 6
+# compile les deux exes de debug en deux versions, avec le même CARGO_TARGET_DIR.
 #
 # Wine n'a pas de vrai PowerShell : les raccourcis et la commande « riotdroid » ne
-# sont pas essayés ici, ni la fenêtre de l'installateur, ni ses messages.
+# sont pas essayés ici, ni la fenêtre de l'installateur, ni ses messages, ni la
+# fenêtre des comptes.
 set -euo pipefail
 
 racine=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -29,11 +31,17 @@ premier() {
 wine_bin=${WINE:-$(premier wine64 /usr/lib/wine/wine64 wine)}
 wineserver_bin=${WINESERVER:-$(premier wineserver64 /usr/lib/wine/wineserver64 wineserver)}
 
-if [ $# -ge 1 ]; then
+if [ $# -eq 2 ]; then
     exe=$(realpath -- "$1")
+    fenetre=$(realpath -- "$2")
+elif [ $# -ne 0 ]; then
+    echo "Usage : $0 [riotdroid.exe riotdroidw.exe]" >&2
+    exit 2
 else
     (cd "$racine" && cargo build --release --locked --target x86_64-pc-windows-gnu)
-    exe=$(realpath -- "${CARGO_TARGET_DIR:-$racine/target}/x86_64-pc-windows-gnu/release/riotdroid.exe")
+    compiles=${CARGO_TARGET_DIR:-$racine/target}/x86_64-pc-windows-gnu/release
+    exe=$(cd "$racine" && realpath -- "$compiles/riotdroid.exe")
+    fenetre=$(cd "$racine" && realpath -- "$compiles/riotdroidw.exe")
 fi
 
 tmp=$(mktemp -d)
@@ -60,7 +68,7 @@ echec() {
     exit 1
 }
 
-"$racine/installateur/construire.sh" "$exe" "$version" "$tmp/sortie"
+"$racine/installateur/construire.sh" "$exe" "$fenetre" "$version" "$tmp/sortie"
 installateur=$tmp/sortie/RiotDroid-Installateur.exe
 
 w wineboot -i >/dev/null 2>&1
@@ -100,10 +108,11 @@ donnees() {
 echo "Essai 1 : installation silencieuse"
 code=$(code_de "$installateur" /S)
 [ "$code" = 0 ] || echec "l'installation rend le code $code"
-for fichier in riotdroid.exe Desinstaller.exe LICENSE.txt LICENCES-TIERCES.txt; do
+for fichier in riotdroid.exe riotdroidw.exe Desinstaller.exe LICENSE.txt LICENCES-TIERCES.txt; do
     [ -f "$programme/$fichier" ] || echec "$fichier manque"
 done
 cmp -s "$exe" "$programme/riotdroid.exe" || echec "riotdroid.exe installé différent de l'original"
+cmp -s "$fenetre" "$programme/riotdroidw.exe" || echec "riotdroidw.exe installé différent de l'original"
 for dossier in "$local_appdata/RiotDroid" "$appdata/RiotDroid"; do
     [ ! -e "$dossier" ] || echec "la première installation a créé $dossier"
 done
@@ -122,53 +131,93 @@ echo 'témoin' > "$local_appdata/RiotDroid/sdk/temoin.txt"
 avant=$(donnees)
 # Un octet en plus : l'exe marche toujours, et on voit s'il est remplacé.
 printf 'x' >> "$programme/riotdroid.exe"
+printf 'x' >> "$programme/riotdroidw.exe"
 code=$(code_de "$installateur" /S)
 [ "$code" = 0 ] || echec "la réinstallation rend le code $code"
 cmp -s "$exe" "$programme/riotdroid.exe" || echec "riotdroid.exe n'a pas été remplacé"
+cmp -s "$fenetre" "$programme/riotdroidw.exe" || echec "riotdroidw.exe n'a pas été remplacé"
 [ "$(donnees)" = "$avant" ] || echec "la réinstallation a changé les données"
 
 echo "Essai 3 : RiotDroid ouvert, rien n'est touché"
 printf 'x' >> "$programme/riotdroid.exe"
-empreinte=$(sha256sum < "$programme/riotdroid.exe")
+printf 'x' >> "$programme/riotdroidw.exe"
+programmes() { sha256sum "$programme/riotdroid.exe" "$programme/riotdroidw.exe"; }
+empreintes=$(programmes)
+# Installe et désinstalle pendant que $1 est ouvert : code 2, et rien ne change.
+# Pas de attendre_wine ici : ce programme tourne encore.
+essayer_ouvert() {
+    local code=0
+    w "$installateur" /S >/dev/null 2>&1 || code=$?
+    [ "$code" = 2 ] || echec "installation avec $1 ouvert : code $code au lieu de 2"
+    code=0
+    w "$programme/Desinstaller.exe" /S "_?=$(w winepath -w "$programme" | tr -d '\r')" \
+        >/dev/null 2>&1 || code=$?
+    [ "$code" = 2 ] || echec "désinstallation avec $1 ouvert : code $code au lieu de 2"
+    kill -0 "$ouvert" 2>/dev/null || echec "$1 s'est fermé pendant l'essai"
+    [ "$(programmes)" = "$empreintes" ] || echec "un programme a changé avec $1 ouvert"
+    [ -f "$programme/Desinstaller.exe" ] || echec "Desinstaller.exe a disparu"
+    [ "$(valeur DisplayVersion)" = "$version" ] || echec "la clé de désinstallation a changé"
+}
+# Attend que le programme ouvert écrive dans $1.
+attendre_ouvert() {
+    for _ in $(seq 100); do
+        [ -s "$1" ] && return
+        sleep 0.2
+    done
+    echec "le programme ne s'est pas ouvert ($1)"
+}
+# Tape Entrée dans le programme ouvert et attend sa fin.
+fermer() {
+    echo >&9
+    wait "$ouvert" || true
+    ouvert=
+    exec 9>&-
+    attendre_wine
+}
 # « compte supprimer » attend qu'on tape le nom : l'exe reste ouvert, sans réseau.
 mkfifo "$tmp/entree"
 exec 9<>"$tmp/entree"
 "${propre[@]}" "$wine_bin" "$programme/riotdroid.exe" compte supprimer Essai \
     <"$tmp/entree" >"$tmp/ouvert.log" 2>&1 9>&- &
 ouvert=$!
-for _ in $(seq 100); do
-    [ -s "$tmp/ouvert.log" ] && break
-    sleep 0.2
-done
-[ -s "$tmp/ouvert.log" ] || echec "RiotDroid ne s'est pas ouvert"
-# Pas de attendre_wine ici : RiotDroid tourne encore.
-code=0
-w "$installateur" /S >/dev/null 2>&1 || code=$?
-[ "$code" = 2 ] || echec "installation avec RiotDroid ouvert : code $code au lieu de 2"
-code=0
-w "$programme/Desinstaller.exe" /S "_?=$(w winepath -w "$programme" | tr -d '\r')" \
-    >/dev/null 2>&1 || code=$?
-[ "$code" = 2 ] || echec "désinstallation avec RiotDroid ouvert : code $code au lieu de 2"
-kill -0 "$ouvert" 2>/dev/null || echec "RiotDroid s'est fermé pendant l'essai"
-[ "$(sha256sum < "$programme/riotdroid.exe")" = "$empreinte" ] || echec "riotdroid.exe a changé"
-[ -f "$programme/Desinstaller.exe" ] || echec "Desinstaller.exe a disparu"
-[ "$(valeur DisplayVersion)" = "$version" ] || echec "la clé de désinstallation a changé"
-echo >&9
-wait "$ouvert" || true
-ouvert=
-exec 9>&-
-attendre_wine
+attendre_ouvert "$tmp/ouvert.log"
+essayer_ouvert riotdroid.exe
+fermer
+# Puis riotdroidw.exe seul. Sa fenêtre demande un écran : un petit programme tient
+# le fichier à sa place, ouvert en écriture exclusive.
+cat > "$tmp/tenir.c" <<'FIN'
+#include <windows.h>
+#include <stdio.h>
+int wmain(int argc, wchar_t **argv) {
+    HANDLE f = argc < 2 ? INVALID_HANDLE_VALUE
+        : CreateFileW(argv[1], GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return 1;
+    puts("tenu");
+    fflush(stdout);
+    getchar();
+    CloseHandle(f);
+    return 0;
+}
+FIN
+x86_64-w64-mingw32-gcc -municode -o "$tmp/tenir.exe" "$tmp/tenir.c"
+exec 9<>"$tmp/entree"
+"${propre[@]}" "$wine_bin" "$tmp/tenir.exe" "$(w winepath -w "$programme/riotdroidw.exe" | tr -d '\r')" \
+    <"$tmp/entree" >"$tmp/tenu.log" 2>&1 9>&- &
+ouvert=$!
+attendre_ouvert "$tmp/tenu.log"
+essayer_ouvert riotdroidw.exe
+fermer
 [ "$(donnees)" = "$avant" ] || echec "les données ont changé"
 
 echo "Essai 4 : désinstallation silencieuse"
-for fichier in riotdroid.ancien.exe riotdroid.nouveau.exe riotdroid.nouveau.exe.part; do
+for fichier in riotdroid{,w}.{ancien.exe,nouveau.exe,nouveau.exe.part}; do
     cp "$exe" "$programme/$fichier"
 done
 # Un fichier qui n'est pas à RiotDroid : la désinstallation doit le laisser.
 echo 'à garder' > "$programme/autre.txt"
 code=$(code_de "$programme/Desinstaller.exe" /S)
 [ "$code" = 0 ] || echec "la désinstallation rend le code $code"
-for fichier in riotdroid.exe riotdroid.ancien.exe riotdroid.nouveau.exe riotdroid.nouveau.exe.part Desinstaller.exe \
+for fichier in riotdroid{,w}.{exe,ancien.exe,nouveau.exe,nouveau.exe.part} Desinstaller.exe \
     LICENSE.txt LICENCES-TIERCES.txt; do
     [ ! -e "$programme/$fichier" ] || echec "$fichier est resté"
 done
@@ -195,24 +244,30 @@ w reg query "$cle" >/dev/null 2>&1 && echec "la clé de désinstallation a été
 
 # Un seul fichier impossible à écrire suffit.
 rm "$programme"
-mkdir -p "$programme/LICENSE.txt"
-code=$(code_de "$installateur" /S)
-[ "$code" != 0 ] || echec "l'installation rend 0 alors qu'un fichier n'a pas été copié"
-w reg query "$cle" >/dev/null 2>&1 && echec "la clé de désinstallation a été écrite"
+for fichier in LICENSE.txt riotdroidw.exe; do
+    rm -rf -- "$programme"
+    mkdir -p "$programme/$fichier"
+    code=$(code_de "$installateur" /S)
+    [ "$code" != 0 ] || echec "l'installation rend 0 alors que $fichier n'a pas été copié"
+    w reg query "$cle" >/dev/null 2>&1 && echec "la clé de désinstallation a été écrite"
+done
 
-echo "Essai 6 : « riotdroid maj » remplace le programme en cours"
-# L'exe publié ignore l'adresse de remplacement ; seuls les exes de debug la lisent.
-grep -qa RIOTDROID_RELEASES "$exe" && echec "l'exe publié connaît RIOTDROID_RELEASES"
+echo "Essai 6 : « riotdroid maj » remplace les deux programmes, dont celui en cours"
+# Les exes publiés ignorent l'adresse de remplacement ; seuls ceux de debug la lisent.
+for publie in "$exe" "$fenetre"; do
+    grep -qa RIOTDROID_RELEASES "$publie" && echec "$publie connaît RIOTDROID_RELEASES"
+done
 IFS=. read -r majeur mineur _ <<<"$version"
 nouvelle=$majeur.$((mineur + 1)).0
 
-# Compile un riotdroid.exe de debug depuis le dossier $1 et le copie vers $2.
+# Compile les deux exes de debug depuis le dossier $1 et les copie dans $2.
 compiler_debug() {
     local cible=${CARGO_TARGET_DIR:-$racine/target}
     # Sans symboles : avec eux, l'exe dépasse la taille acceptée d'une mise à jour.
     (cd "$1" && CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols \
         cargo build --locked --target x86_64-pc-windows-gnu)
-    cp -- "$cible/x86_64-pc-windows-gnu/debug/riotdroid.exe" "$2"
+    mkdir -- "$2"
+    cp -- "$cible"/x86_64-pc-windows-gnu/debug/riotdroid{,w}.exe "$2"
 }
 cible=$(cd "$racine" && realpath -m -- "${CARGO_TARGET_DIR:-$racine/target}")
 # La nouvelle version vient d'une copie des sources dont seul le numéro change.
@@ -220,13 +275,13 @@ mkdir "$tmp/sources"
 cp -R "$racine"/{Cargo.toml,Cargo.lock,build.rs,src,assets,native,proto} "$tmp/sources"
 sed -i "0,/^version = \"$version\"/s//version = \"$nouvelle\"/" "$tmp/sources/Cargo.toml"
 sed -i "/^name = \"riotdroid\"$/{n;s/.*/version = \"$nouvelle\"/}" "$tmp/sources/Cargo.lock"
-CARGO_TARGET_DIR=$cible compiler_debug "$racine" "$tmp/ancien.exe"
-CARGO_TARGET_DIR=$cible compiler_debug "$tmp/sources" "$tmp/nouveau.exe"
-"$racine/installateur/construire.sh" "$tmp/ancien.exe" "$version" "$tmp/debug"
-"$racine/installateur/construire.sh" "$tmp/nouveau.exe" "$nouvelle" "$tmp/publie"
+CARGO_TARGET_DIR=$cible compiler_debug "$racine" "$tmp/ancien"
+CARGO_TARGET_DIR=$cible compiler_debug "$tmp/sources" "$tmp/nouveau"
+"$racine/installateur/construire.sh" "$tmp"/ancien/riotdroid{,w}.exe "$version" "$tmp/debug"
+"$racine/installateur/construire.sh" "$tmp"/nouveau/riotdroid{,w}.exe "$nouvelle" "$tmp/publie"
 mkdir -p "$tmp/serveur/latest/download" "$tmp/serveur/download/v$nouvelle"
 cp "$tmp/publie/version.toml" "$tmp/serveur/latest/download/"
-cp "$tmp/publie/riotdroid.exe" "$tmp/serveur/download/v$nouvelle/"
+cp "$tmp"/publie/riotdroid{,w}.exe "$tmp/serveur/download/v$nouvelle/"
 
 # Port 0 : le serveur en choisit un libre et l'annonce.
 python3 -I -u -m http.server 0 --bind 127.0.0.1 --directory "$tmp/serveur" \
@@ -252,10 +307,13 @@ code=0
     "$programme/riotdroid.exe" maj >"$tmp/maj.log" 2>&1 || code=$?
 attendre_wine
 [ "$code" = 0 ] || { cat "$tmp/maj.log" >&2; echec "« riotdroid maj » rend le code $code"; }
-affichee=$(w "$programme/riotdroid.exe" --version 2>/dev/null | tr -d '\r')
-[ "$affichee" = "riotdroid $nouvelle" ] || echec "--version rend « $affichee »"
-cmp -s "$tmp/nouveau.exe" "$programme/riotdroid.exe" || echec "riotdroid.exe n'est pas le nouveau"
-cmp -s "$tmp/ancien.exe" "$programme/riotdroid.ancien.exe" || echec "l'ancien exe n'est pas gardé"
+for nom in riotdroid riotdroidw; do
+    affichee=$(w "$programme/$nom.exe" --version 2>/dev/null | tr -d '\r')
+    [ "$affichee" = "$nom $nouvelle" ] || echec "$nom.exe --version rend « $affichee »"
+    cmp -s "$tmp/nouveau/$nom.exe" "$programme/$nom.exe" || echec "$nom.exe n'est pas le nouveau"
+    cmp -s "$tmp/ancien/$nom.exe" "$programme/$nom.ancien.exe" \
+        || echec "l'ancien $nom.exe n'est pas gardé"
+done
 [ "$(sha256sum < "$appdata/RiotDroid/comptes.toml")" = "$comptes" ] \
     || echec "comptes.toml a changé"
 cmp -s "$appdata/RiotDroid/comptes.toml" "$appdata/RiotDroid/sauvegardes/$version/comptes.toml" \

@@ -14,7 +14,7 @@ env:
 
 jobs:
   compiler:
-    name: Tests et riotdroid.exe
+    name: Tests, riotdroid.exe et riotdroidw.exe
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -30,20 +30,25 @@ jobs:
       - run: cargo test --locked
       - name: Compiler
         env:
-          # Bibliothèque C liée à l'exe : aucun Visual C++ à installer chez le joueur.
+          # Bibliothèque C liée aux exes : aucun Visual C++ à installer chez le joueur.
           RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --release --locked
-      - name: L'exe annonce la bonne version
+      - name: Les deux exes annoncent la bonne version
         run: |
-          $exe = 'target\release\riotdroid.exe'
-          $affichee = & $exe --version
-          if ($affichee -cne "riotdroid $env:VERSION") { throw "--version rend « $affichee »." }
-          $propriete = (Get-Item $exe).VersionInfo.ProductVersion
-          if ($propriete -cne $env:VERSION) { throw "Version du produit « $propriete » au lieu de $env:VERSION." }
+          foreach ($nom in 'riotdroid', 'riotdroidw') {
+              $exe = "target\release\$nom.exe"
+              # Le tube fait attendre riotdroidw.exe, qui n'a pas de console.
+              $affichee = (& $exe --version | Out-String).Trim()
+              if ($affichee -cne "$nom $env:VERSION") { throw "$nom.exe --version rend « $affichee »." }
+              $propriete = (Get-Item $exe).VersionInfo.ProductVersion
+              if ($propriete -cne $env:VERSION) { throw "Version du produit de $nom.exe « $propriete » au lieu de $env:VERSION." }
+          }
       - uses: actions/upload-artifact@v7
         with:
           name: exe
-          path: target/release/riotdroid.exe
+          path: |
+            target/release/riotdroid.exe
+            target/release/riotdroidw.exe
           if-no-files-found: error
 
   construire:
@@ -69,8 +74,9 @@ jobs:
           path: ${{ runner.temp }}/exe
       - name: Construire les fichiers publiés
         run: |
-          installateur/construire.sh "$RUNNER_TEMP/exe/riotdroid.exe" "${GITHUB_REF_NAME#v}" installateur/sortie
-          # Les licences accompagnent aussi riotdroid.exe téléchargé seul.
+          installateur/construire.sh "$RUNNER_TEMP/exe/riotdroid.exe" \
+            "$RUNNER_TEMP/exe/riotdroidw.exe" "${GITHUB_REF_NAME#v}" installateur/sortie
+          # Les licences accompagnent aussi un exe téléchargé seul.
           cp LICENCES-TIERCES.txt installateur/sortie/
       - uses: actions/upload-artifact@v7
         with:
@@ -92,6 +98,7 @@ jobs:
           $version = $env:GITHUB_REF_NAME.Substring(1)
           $programme = Join-Path $env:LOCALAPPDATA 'Programs\RiotDroid'
           $exe = Join-Path $programme 'riotdroid.exe'
+          $fenetre = Join-Path $programme 'riotdroidw.exe'
           $raccourci = Join-Path ([Environment]::GetFolderPath('Desktop')) 'RiotDroid.lnk'
           $cle = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RiotDroid'
 
@@ -105,7 +112,12 @@ jobs:
           function Verifier {
               $affichee = & $exe --version
               if ($affichee -cne "riotdroid $version") { throw "--version rend « $affichee »." }
+              # Le tube fait attendre riotdroidw.exe, qui n'a pas de console.
+              $affichee = (& $fenetre --version | Out-String).Trim()
+              if ($affichee -cne "riotdroidw $version") { throw "riotdroidw.exe --version rend « $affichee »." }
               if (-not (Test-Path $raccourci)) { throw "Le raccourci du bureau manque." }
+              $visee = (New-Object -ComObject WScript.Shell).CreateShortcut($raccourci).TargetPath
+              if ($visee -ne $fenetre) { throw "Le raccourci du bureau ouvre « $visee »." }
               if (-not (DansLePath)) { throw "La commande riotdroid n'est pas dans le Path." }
               $inscrite = (Get-ItemProperty $cle).DisplayVersion
               if ($inscrite -cne $version) { throw "DisplayVersion = « $inscrite »." }
@@ -119,10 +131,12 @@ jobs:
           $dumpbin = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
               -latest -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
           if (-not $dumpbin) { throw 'dumpbin introuvable.' }
-          $dll = & $dumpbin /dependents $exe
-          $dll
-          if (-not ($dll -match 'KERNEL32\.dll')) { throw 'dumpbin n''a pas listé les DLL.' }
-          if ($dll -match 'vcruntime') { throw 'riotdroid.exe demande vcruntime.' }
+          foreach ($programme_pose in $exe, $fenetre) {
+              $dll = & $dumpbin /dependents $programme_pose
+              $dll
+              if (-not ($dll -match 'KERNEL32\.dll')) { throw 'dumpbin n''a pas listé les DLL.' }
+              if ($dll -match 'vcruntime') { throw "$programme_pose demande vcruntime." }
+          }
 
           Write-Output 'Réinstallation'
           Lancer 'publication\RiotDroid-Installateur.exe'
@@ -176,6 +190,7 @@ jobs:
             --notes "Télécharge RiotDroid-Installateur.exe et lance-le. Une copie déjà installée propose la mise à jour toute seule." \
             publication/RiotDroid-Installateur.exe \
             publication/riotdroid.exe \
+            publication/riotdroidw.exe \
             publication/version.toml \
             publication/LICENCES-TIERCES.txt
           # « latest » ne recule jamais : une version plus haute déjà publiée
