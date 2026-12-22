@@ -7,7 +7,7 @@
 
 use crate::accounts::Registry;
 use crate::camera_install::{system32, system_program};
-use crate::download::{download_verified, Corrupted};
+use crate::download::{download_verified_with, Corrupted, Limits};
 use crate::installation::installed_dir;
 use crate::instance::lock;
 use crate::runner::{CommandRunner, Output};
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::mpsc;
@@ -32,6 +32,7 @@ const NEW_NAME: &str = "riotdroid.nouveau.exe";
 const OLD_NAME: &str = "riotdroid.ancien.exe";
 /// Version refusée. Le verrou des mises à jour est à côté : `maj.lock`.
 const SKIPPED_FILE: &str = "maj.toml";
+const ACCOUNTS_FILE: &str = "comptes.toml";
 const BACKUPS: &str = "sauvegardes";
 /// Clé écrite par l'installateur (`riotdroid.nsi`).
 const UNINSTALL_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\RiotDroid";
@@ -196,9 +197,24 @@ pub fn skip(config_dir: &Path, v: Version) -> anyhow::Result<()> {
         .with_context(|| format!("Impossible d'enregistrer {}", path.display()))
 }
 
+/// L'échange a échoué et l'ancien programme n'a pas pu retrouver son nom : il n'y
+/// a plus de `riotdroid.exe`. Pour toute autre erreur de `apply`, l'ancien est en
+/// place. À reconnaître par `error.is::<NotRestored>()`.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "riotdroid.exe n'a pas pu être remis en place. Dans « {} », renomme riotdroid.ancien.exe \
+     en riotdroid.exe, ou relance l'installateur : tes comptes sont gardés",
+    .dir.display()
+)]
+pub struct NotRestored {
+    /// Dossier du programme.
+    pub dir: PathBuf,
+}
+
 /// Télécharge `latest`, l'essaie, puis la met à la place de `exe`. En cas
-/// d'erreur, l'ancien programme reste en place et les comptes ne changent pas.
-/// Si un autre RiotDroid vient de poser cette version, il n'y a rien à faire.
+/// d'erreur, l'ancien programme reste en place (sauf `NotRestored`) et les
+/// comptes ne changent pas. Si un autre RiotDroid vient de poser cette version, ou
+/// une plus récente, il n'y a rien à faire.
 pub fn apply(
     r: &dyn CommandRunner,
     base: &str,
@@ -221,13 +237,16 @@ pub fn apply(
         Err(e) => return Err(e).context("Impossible de prendre le verrou des mises à jour"),
     };
     // Deux RiotDroid ont pu poser la question : le premier a déjà tout fait.
-    if check_version(r, exe, latest.version).is_ok() {
+    if version_of(r, exe).is_ok_and(|installed| installed >= latest.version) {
         return Ok(());
     }
+    // Un registre illisible arrête tout ici, avant de remplacer une bonne
+    // sauvegarde et de télécharger. Il est relu juste avant l'essai.
+    Registry::load(&config_dir.join(ACCOUNTS_FILE))?;
     back_up(config_dir)?;
     let new = dir.join(NEW_NAME);
     let done = prepare(r, base, &new, config_dir, latest)
-        .and_then(|()| swap(exe, &dir.join(OLD_NAME), &new));
+        .and_then(|()| swap(&REAL_FILES, exe, &dir.join(OLD_NAME), &new));
     if done.is_err() {
         discard(&new);
     }
@@ -241,14 +260,25 @@ pub fn apply(
 /// Copie `comptes.toml` et `config.toml` dans `sauvegardes\<version actuelle>`.
 fn back_up(config_dir: &Path) -> anyhow::Result<()> {
     let dir = config_dir.join(BACKUPS).join(current().to_string());
-    for name in ["comptes.toml", "config.toml"] {
+    for name in [ACCOUNTS_FILE, "config.toml"] {
         let copied = match fs::read(config_dir.join(name)) {
-            Ok(bytes) => fs::create_dir_all(&dir).and_then(|()| fs::write(dir.join(name), bytes)),
+            Ok(bytes) => write_whole(&dir, name, &bytes),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e),
         };
         copied.with_context(|| format!("Sauvegarde de {name} impossible"))?;
     }
+    Ok(())
+}
+
+/// Écrit `dir\name` par un fichier temporaire, puis renommage : jamais de copie à
+/// moitié écrite à la place d'une bonne.
+fn write_whole(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(dir.join(name))?;
     Ok(())
 }
 
@@ -261,8 +291,12 @@ fn prepare(
     latest: &Latest,
 ) -> anyhow::Result<()> {
     let url = format!("{base}/download/v{}/{EXE_NAME}", latest.version);
+    let limits = Limits {
+        max_size: Some(latest.size),
+        ..Limits::default()
+    };
     let mut progress = |done, total: Option<u64>| show_progress(done, total.or(Some(latest.size)));
-    let downloaded = download_verified(&url, new, &latest.sha256, &mut progress);
+    let downloaded = download_verified_with(&url, new, &latest.sha256, &limits, &mut progress);
     // Termine la ligne de progression.
     println!();
     downloaded.map_err(|e| {
@@ -280,7 +314,7 @@ fn prepare(
         .and_then(|file| file.sync_all())
         .with_context(|| format!("Impossible d'enregistrer {}", new.display()))?;
     check_version(r, new, latest.version)?;
-    check_accounts(r, new, &Registry::load(&config_dir.join("comptes.toml"))?)
+    check_accounts(r, new, &Registry::load(&config_dir.join(ACCOUNTS_FILE))?)
 }
 
 /// Lance `exe` avec un seul argument ; il doit finir à temps, sans erreur.
@@ -295,10 +329,20 @@ fn trial(r: &dyn CommandRunner, exe: &Path, arg: &str) -> anyhow::Result<Output>
     Ok(out)
 }
 
+/// Version que donne `exe --version` (« riotdroid x.y.z »).
+fn version_of(r: &dyn CommandRunner, exe: &Path) -> anyhow::Result<Version> {
+    trial(r, exe, "--version")?
+        .stdout
+        .trim_end()
+        .strip_prefix("riotdroid ")
+        .context("Ce programme n'est pas RiotDroid")?
+        .parse()
+}
+
 fn check_version(r: &dyn CommandRunner, exe: &Path, version: Version) -> anyhow::Result<()> {
-    let out = trial(r, exe, "--version")?;
-    if out.stdout.trim_end() != format!("riotdroid {version}") {
-        bail!("Le programme téléchargé n'est pas RiotDroid {version}");
+    let found = version_of(r, exe)?;
+    if found != version {
+        bail!("Le programme téléchargé est RiotDroid {found}, pas {version}");
     }
     Ok(())
 }
@@ -316,13 +360,24 @@ fn check_accounts(r: &dyn CommandRunner, exe: &Path, reg: &Registry) -> anyhow::
     Ok(())
 }
 
+/// Renommage et copie, remplacés dans les tests.
+struct Files<'a> {
+    rename: &'a dyn Fn(&Path, &Path) -> io::Result<()>,
+    copy: &'a dyn Fn(&Path, &Path) -> io::Result<()>,
+}
+
+const REAL_FILES: Files<'static> = Files {
+    rename: &|from, to| fs::rename(from, to),
+    copy: &|from, to| fs::copy(from, to).map(drop),
+};
+
 /// `exe` devient `old`, puis `new` devient `exe`. Un antivirus peut retenir un
 /// fichier un instant : on réessaie, avec l'ancien programme en place entre deux
 /// essais.
-fn swap(exe: &Path, old: &Path, new: &Path) -> anyhow::Result<()> {
+fn swap(files: &Files, exe: &Path, old: &Path, new: &Path) -> anyhow::Result<()> {
     let deadline = Instant::now() + FILE_WAIT;
     loop {
-        match swap_once(exe, old, new)? {
+        match swap_once(files, exe, old, new)? {
             Ok(()) => return Ok(()),
             Err(e) if e.kind() == ErrorKind::NotFound || Instant::now() >= deadline => {
                 return Err(e).context("Impossible de remplacer riotdroid.exe");
@@ -334,28 +389,31 @@ fn swap(exe: &Path, old: &Path, new: &Path) -> anyhow::Result<()> {
 
 /// Un essai d'échange. Erreur intérieure : l'ancien programme est en place.
 /// Erreur extérieure : il n'a pas pu retrouver son nom.
-fn swap_once(exe: &Path, old: &Path, new: &Path) -> anyhow::Result<io::Result<()>> {
+fn swap_once(
+    files: &Files,
+    exe: &Path,
+    old: &Path,
+    new: &Path,
+) -> Result<io::Result<()>, NotRestored> {
     // Entre les deux renommages, il n'y a plus de `riotdroid.exe`.
     let _hold = interruption::hold();
-    if let Err(e) = fs::rename(exe, old) {
+    if let Err(e) = (files.rename)(exe, old) {
         return Ok(Err(e));
     }
-    let Err(e) = fs::rename(new, exe) else {
+    let Err(e) = (files.rename)(new, exe) else {
         return Ok(Ok(()));
     };
-    let restored = retry(|| fs::rename(old, exe)).or_else(|_| {
-        fs::copy(old, exe).map(drop).inspect_err(|_| {
+    let restored = retry(|| (files.rename)(old, exe)).or_else(|_| {
+        (files.copy)(old, exe).inspect_err(|_| {
             // Pas de copie à moitié écrite sous le vrai nom.
             let _ = fs::remove_file(exe);
         })
     });
     match restored {
         Ok(()) => Ok(Err(e)),
-        Err(_) => bail!(
-            "riotdroid.exe n'a pas pu être remis en place. Dans « {} », renomme {OLD_NAME} en \
-             {EXE_NAME}, ou relance l'installateur : tes comptes sont gardés",
-            exe.parent().unwrap_or(exe).display()
-        ),
+        Err(_) => Err(NotRestored {
+            dir: exe.parent().unwrap_or(exe).to_path_buf(),
+        }),
     }
 }
 
@@ -458,5 +516,64 @@ mod interruption {
 
     pub fn hold() -> Hold {
         Hold
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dossier où `riotdroid.exe` ne peut être remplacé ni par un renommage vers
+    /// lui, ni, si `copy` échoue, par une copie.
+    fn blocked_swap(
+        copy: &dyn Fn(&Path, &Path) -> io::Result<()>,
+    ) -> (tempfile::TempDir, anyhow::Error) {
+        let tmp = tempfile::tempdir().unwrap();
+        let [exe, old, new] = [EXE_NAME, OLD_NAME, NEW_NAME].map(|name| tmp.path().join(name));
+        fs::write(&exe, "ancien").unwrap();
+        fs::write(&new, "nouveau").unwrap();
+        let rename = |from: &Path, to: &Path| {
+            if to == exe {
+                Err(io::Error::from(ErrorKind::PermissionDenied))
+            } else {
+                fs::rename(from, to)
+            }
+        };
+        let files = Files {
+            rename: &rename,
+            copy,
+        };
+        let error = swap(&files, &exe, &old, &new).unwrap_err();
+        (tmp, error)
+    }
+
+    #[test]
+    fn failed_restoration_has_its_own_error() {
+        let half = |_: &Path, to: &Path| {
+            fs::write(to, "anc")?;
+            Err(io::Error::from(ErrorKind::StorageFull))
+        };
+        let (tmp, error) = blocked_swap(&half);
+        let not_restored = error.downcast_ref::<NotRestored>().unwrap();
+        assert_eq!(not_restored.dir, tmp.path());
+        let text = error.to_string();
+        assert!(
+            text.contains(OLD_NAME) && text.contains("installateur"),
+            "{text}"
+        );
+        // L'ancien programme n'est pas perdu, et aucune copie partielle ne reste.
+        let old = tmp.path().join(OLD_NAME);
+        assert_eq!(fs::read_to_string(&old).unwrap(), "ancien");
+        assert!(!tmp.path().join(EXE_NAME).exists());
+        clean_old(&tmp.path().join(EXE_NAME));
+        assert!(old.exists());
+    }
+
+    #[test]
+    fn restoration_by_copy_is_an_ordinary_failure() {
+        let (tmp, error) = blocked_swap(REAL_FILES.copy);
+        assert!(!error.is::<NotRestored>());
+        let exe = tmp.path().join(EXE_NAME);
+        assert_eq!(fs::read_to_string(exe).unwrap(), "ancien");
     }
 }

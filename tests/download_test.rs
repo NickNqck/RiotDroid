@@ -1,8 +1,9 @@
-use riotdroid::download::{download_verified, verify_sha256};
+use riotdroid::download::{download_verified, download_verified_with, verify_sha256, Limits};
 use riotdroid::sdk::{extract_cmdline_tools, SdkPaths};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const ABC_SHA: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
@@ -111,6 +112,90 @@ fn stale_part_file_is_replaced() {
     std::fs::write(part_of(&dest), "zzz").unwrap();
     download_verified(&url, &dest, ABC_SHA, &mut |_, _| {}).unwrap();
     assert_eq!(std::fs::read(&dest).unwrap(), b"abc");
+    assert!(!part_of(&dest).exists());
+}
+
+/// Serveur qui envoie « abc » octet par octet, avec `pause` entre deux.
+fn serve_slowly(pause: Duration) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = listener.accept() {
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n");
+            for b in b"abc" {
+                let _ = s.write_all(&[*b]);
+                std::thread::sleep(pause);
+            }
+        }
+    });
+    format!("http://127.0.0.1:{port}/f.zip")
+}
+
+fn limits(stall_ms: u64, max_size: Option<u64>) -> Limits {
+    Limits {
+        stall: Duration::from_millis(stall_ms),
+        max_size,
+    }
+}
+
+#[test]
+fn slow_but_steady_download_succeeds() {
+    // Plus long au total que le délai, qui repart à chaque lecture.
+    let url = serve_slowly(Duration::from_millis(700));
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out.zip");
+    let begin = Instant::now();
+    download_verified_with(&url, &dest, ABC_SHA, &limits(1200, None), &mut |_, _| {}).unwrap();
+    assert!(begin.elapsed() > Duration::from_millis(1300));
+    assert_eq!(std::fs::read(&dest).unwrap(), b"abc");
+}
+
+#[test]
+fn stalled_download_fails() {
+    let url = serve_slowly(Duration::from_secs(10));
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out.zip");
+    let begin = Instant::now();
+    let result = download_verified_with(&url, &dest, ABC_SHA, &limits(500, None), &mut |_, _| {});
+    assert!(result.is_err());
+    assert!(begin.elapsed() < Duration::from_secs(5));
+    assert!(!dest.exists());
+    assert!(!part_of(&dest).exists());
+}
+
+#[test]
+fn oversized_download_is_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out.zip");
+    let url = serve_once("200 OK", b"abc");
+    download_verified_with(&url, &dest, ABC_SHA, &limits(5000, Some(3)), &mut |_, _| {}).unwrap();
+    std::fs::remove_file(&dest).unwrap();
+
+    // Sans fin et sans taille annoncée.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/f.zip", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = listener.accept() {
+            let _ = s.read(&mut [0u8; 2048]);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+            while s.write_all(&[b'a'; 64 * 1024]).is_ok() {}
+        }
+    });
+    let mut most = 0;
+    let result = download_verified_with(
+        &url,
+        &dest,
+        ABC_SHA,
+        &limits(5000, Some(100)),
+        &mut |d, _| {
+            most = d;
+        },
+    );
+    assert!(result.is_err());
+    assert!(most <= 100, "{most} octets gardés");
+    assert!(!dest.exists());
     assert!(!part_of(&dest).exists());
 }
 

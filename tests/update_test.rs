@@ -355,16 +355,50 @@ fn apply_without_any_account() {
 #[test]
 fn apply_refuses_unreadable_accounts() {
     let pc = Pc::new();
+    let saved = pc.config.join("sauvegardes").join(current().to_string());
+    std::fs::create_dir_all(&saved).unwrap();
+    std::fs::write(saved.join("comptes.toml"), ACCOUNTS).unwrap();
     std::fs::write(pc.config.join("comptes.toml"), "abîmé").unwrap();
-    let err = pc
-        .apply(&new_exe("riotdroid 1.1.0\n", out(0, "Aucun compte.\n")))
-        .unwrap_err();
+    let (base, paths) = serve_body("200 OK", NEW);
+    let err = apply(
+        &good_exe(),
+        &base,
+        &pc.exe(),
+        &pc.config,
+        &latest(v("1.1.0")),
+    )
+    .unwrap_err();
     assert!(format!("{err:#}").contains("comptes.toml illisible"));
     assert_eq!(pc.read("riotdroid.exe"), OLD);
+    let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+    assert_eq!(read(pc.config.join("comptes.toml")), "abîmé");
+    // La bonne sauvegarde reste, et rien n'a été téléchargé.
+    assert_eq!(read(saved.join("comptes.toml")), ACCOUNTS);
+    assert!(paths.lock().unwrap().is_empty());
+}
+
+#[test]
+fn backup_replaces_the_previous_one_and_leaves_no_other_file() {
+    let pc = Pc::new();
+    let saved = pc.config.join("sauvegardes").join(current().to_string());
+    std::fs::create_dir_all(&saved).unwrap();
+    std::fs::write(saved.join("comptes.toml"), "vieux").unwrap();
+    pc.apply(&good_exe()).unwrap();
     assert_eq!(
-        std::fs::read(pc.config.join("comptes.toml")).unwrap(),
-        "abîmé".as_bytes()
+        std::fs::read_to_string(saved.join("comptes.toml")).unwrap(),
+        ACCOUNTS
     );
+    assert_eq!(std::fs::read_dir(&saved).unwrap().count(), 2);
+}
+
+#[test]
+fn apply_stops_an_oversized_download() {
+    let pc = Pc::new();
+    // Bonne empreinte, mais plus gros qu'annoncé.
+    let mut small = latest(v("1.1.0"));
+    small.size -= 1;
+    assert!(pc.apply_latest(&good_exe(), &small).is_err());
+    pc.assert_untouched();
 }
 
 #[test]
@@ -573,17 +607,21 @@ fn second_yes_does_not_update_again() {
     pc.apply(&good_exe()).unwrap();
     let saved = pc.config.join("sauvegardes").join(current().to_string());
     std::fs::write(saved.join("comptes.toml"), "première copie").unwrap();
-    // Un autre RiotDroid, encore en 1.0.0, avait posé la même question.
-    let r = good_exe();
-    r.expect("riotdroid.exe", &["--version"], out(0, "riotdroid 1.1.0\n"));
-    apply(
-        &r,
-        "http://127.0.0.1:1",
-        &pc.exe(),
-        &pc.config,
-        &latest(v("1.1.0")),
-    )
-    .unwrap();
+    // D'autres RiotDroid, encore en 1.0.0, avaient posé la même question ; la
+    // version posée depuis peut être plus récente que celle qu'ils ont vue.
+    for installed in ["riotdroid 1.1.0\n", "riotdroid 1.2.0\n"] {
+        let r = good_exe();
+        r.expect("riotdroid.exe", &["--version"], out(0, installed));
+        apply(
+            &r,
+            "http://127.0.0.1:1",
+            &pc.exe(),
+            &pc.config,
+            &latest(v("1.1.0")),
+        )
+        .unwrap();
+        assert_eq!(r.calls().len(), 1);
+    }
     assert_eq!(pc.read("riotdroid.exe"), NEW);
     assert_eq!(pc.read("riotdroid.ancien.exe"), OLD);
     assert_eq!(

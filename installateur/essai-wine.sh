@@ -157,14 +157,14 @@ attendre_wine
 [ "$(donnees)" = "$avant" ] || echec "les données ont changé"
 
 echo "Essai 4 : désinstallation silencieuse"
-for fichier in riotdroid.ancien.exe riotdroid.nouveau.exe; do
+for fichier in riotdroid.ancien.exe riotdroid.nouveau.exe riotdroid.nouveau.exe.part; do
     cp "$exe" "$programme/$fichier"
 done
 # Un fichier qui n'est pas à RiotDroid : la désinstallation doit le laisser.
 echo 'à garder' > "$programme/autre.txt"
 code=$(code_de "$programme/Desinstaller.exe" /S)
 [ "$code" = 0 ] || echec "la désinstallation rend le code $code"
-for fichier in riotdroid.exe riotdroid.ancien.exe riotdroid.nouveau.exe Desinstaller.exe \
+for fichier in riotdroid.exe riotdroid.ancien.exe riotdroid.nouveau.exe riotdroid.nouveau.exe.part Desinstaller.exe \
     LICENSE.txt LICENCES-TIERCES.txt; do
     [ ! -e "$programme/$fichier" ] || echec "$fichier est resté"
 done

@@ -209,6 +209,7 @@ Section Uninstall
     ${EndIf}
     Delete "$INSTDIR\riotdroid.ancien.exe"
     Delete "$INSTDIR\riotdroid.nouveau.exe"
+    Delete "$INSTDIR\riotdroid.nouveau.exe.part"
     Delete "$INSTDIR\LICENSE.txt"
     Delete "$INSTDIR\LICENCES-TIERCES.txt"
     Delete "$INSTDIR\Desinstaller.exe"
