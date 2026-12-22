@@ -66,4 +66,6 @@ Depuis Windows. Retire le programme, les raccourcis, la commande et la webcam. Q
 
 - Téléchargements en HTTPS depuis GitHub, empreinte SHA-256 vérifiée. Qui contrôle le compte GitHub contrôle les mises à jour.
 - **Pas de signature payante :** au premier téléchargement, Windows affiche « Windows a protégé votre ordinateur » (Informations complémentaires, Exécuter quand même). Le contrôle intelligent des applications, s'il est actif, peut bloquer RiotDroid.
+- **Signature gratuite :** demande à SignPath Foundation après la 1.0.0 (projet open source déjà publié exigé, acceptation non garantie). RiotDroid est préparé pour elle : licence libre, version dans les programmes, tout est vérifiable depuis les sources.
+- **Licence MIT**, choisie par NickNqck le 22/12/2026. Les licences des dépendances sont fournies avec le programme.
 - RiotDroid n'est pas affilié à Riot Games ; le README le dit.

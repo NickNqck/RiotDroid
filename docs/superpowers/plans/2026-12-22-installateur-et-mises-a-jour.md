@@ -17,14 +17,15 @@
 - Programme : `%LOCALAPPDATA%\Programs\RiotDroid`. Une installation ou une mise à jour n'écrit jamais dans `%LOCALAPPDATA%\RiotDroid`, ni ne modifie `comptes.toml` ou `config.toml`.
 - Adresse : `https://github.com/NickNqck/RiotDroid/releases`. Fichiers publiés : `RiotDroid-Installateur.exe`, `riotdroid.exe`, `version.toml`.
 - Chemins et noms passés à PowerShell par variables d'environnement, jamais dans le script (comme `shortcut.rs`).
+- Licence MIT, `Copyright (c) 2026 NickNqck`. Toute nouvelle dépendance doit avoir une licence de la liste de `tools/licences.py`.
 - Aucun test ne touche Internet, `%APPDATA%`, le vrai registre Windows ni un émulateur. Serveur local comme dans `tests/download_test.rs`.
 
 ## Review Focus
 
-1. Pas de réseau, ou réseau d'hôtel qui répond une page HTML à la place de `version.toml` : démarrage normal en 3 s au plus. → Tâche 5, `fetch_rejects_*`
-2. Coupure ou Ctrl+C pendant le téléchargement : l'ancien exe est intact, le lancement suivant recommence. → Tâche 5, `apply_survives_leftovers`
-3. Deux raccourcis lancés en même temps, « oui » aux deux : une seule mise à jour. → Tâche 5, `only_one_update_at_a_time`
-4. Installateur lancé pendant que RiotDroid est ouvert : il demande de le fermer, sans rien abîmer. → Tâche 4, essai Wine 3
+1. Pas de réseau, ou réseau d'hôtel qui répond une page HTML à la place de `version.toml` : démarrage normal en 3 s au plus. → Tâche 6, `fetch_rejects_*`
+2. Coupure ou Ctrl+C pendant le téléchargement : l'ancien exe est intact, le lancement suivant recommence. → Tâche 6, `apply_survives_leftovers`
+3. Deux raccourcis lancés en même temps, « oui » aux deux : une seule mise à jour. → Tâche 6, `only_one_update_at_a_time`
+4. Installateur lancé pendant que RiotDroid est ouvert : il demande de le fermer, sans rien abîmer. → Tâche 5, essai Wine 3
 5. Java 8 dans `JAVA_HOME` : le Java de RiotDroid est pris, celui du PC n'est pas touché. → Tâche 2, `private_java_is_used_when_path_is_too_old`
 
 ---
@@ -175,7 +176,34 @@ $k.SetValue('Path', ($parts -join ';'), 'ExpandString')
 
 ---
 
-### Task 4: L'installateur
+### Task 4: Licence MIT et programmes prêts à être signés
+
+**Files:**
+- Create: `LICENSE`, `LICENCES-TIERCES.txt`, `tools/licences.py`, `tests/licence_test.rs`
+- Modify: `Cargo.toml` (`license = "MIT"`), `assets/riotdroid.rc`, `build.rs`, `README.md`
+
+**Interfaces:**
+- Produces: `python3 tools/licences.py` écrit `LICENCES-TIERCES.txt` ; avec `--verifier`, il sort en erreur si le fichier n'est pas à jour.
+
+- [ ] **Step 1: Écrire les tests**
+
+```rust
+#[test] fn license_is_mit()            // LICENSE commence par "MIT License" et contient "Copyright (c) 2026 NickNqck" ; Cargo.toml : license = "MIT"
+#[test] fn third_parties_are_listed()  // LICENCES-TIERCES.txt nomme winit, tokio, tonic, reqwest, l'emulator_controller.proto (Apache-2.0) et mingw-w64
+```
+
+- [ ] **Step 2: Vérifier l'échec** — `cargo test --test licence_test`.
+- [ ] **Step 3: Implémenter.**
+  - `LICENSE` : texte MIT officiel, en anglais, mot pour mot.
+  - `tools/licences.py` : `cargo metadata --locked --filter-platform x86_64-pc-windows-msvc`, dépendances normales seulement ; pour chaque paquet, nom, version, licence et ses fichiers `LICENSE*`, `COPYING*`, `NOTICE*`, les textes identiques écrits une fois. Ordre alphabétique, sortie sans date ni chemin local. Il s'arrête si une licence sort de cette liste : MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, 0BSD, BSL-1.0, Unicode-3.0, Unlicense, MPL-2.0, CDLA-Permissive-2.0. À la main dans le script : le proto de l'émulateur, mingw-w64 et GCC (exception d'exécution), liés à la webcam.
+  - `riotdroid.rc` : bloc `VERSIONINFO` avec `ProductName` = `RiotDroid`, `CompanyName` = `NickNqck`, `LegalCopyright`, `FileVersion` et `ProductVersion` tirés de `CARGO_PKG_VERSION` par `build.rs` (macros d'`embed_resource`), pour ne jamais différer de `Cargo.toml`.
+  - README, section « Licence » : MIT, renvoi aux deux fichiers. Riot Mobile, Android et Java gardent leurs propres licences et ne sont pas fournis avec RiotDroid.
+- [ ] **Step 4: Vérifier** — tests verts, `tools/licences.py --verifier`, version lisible dans l'exe croisé (`x86_64-w64-mingw32-objdump -p` ou Wine), suite complète, clippy, fmt.
+- [ ] **Step 5: Commit** — `Licence : MIT, licences des dépendances et version dans riotdroid.exe`
+
+---
+
+### Task 5: L'installateur
 
 **Files:**
 - Create: `installateur/riotdroid.nsi`, `installateur/construire.sh`, `installateur/essai-wine.sh`, `.cargo/config.toml`
@@ -203,6 +231,7 @@ taille = 12345678
   - Avant la copie : ouverture de l'exe existant en écriture (`FileOpen … a`) ; échec → `RiotDroid est ouvert. Ferme-le, puis clique sur Réessayer.` (Réessayer, Annuler), et en `/S` code 2.
   - Après la copie : `installation apres`, sans fenêtre. Code 3 → `Une autre copie de RiotDroid existe (installée avec cargo). Pour éviter les mélanges, lance « cargo uninstall riotdroid ».` Code 1 → `RiotDroid est installé, mais un raccourci ou la commande « riotdroid » n'a pas pu être créé.` Aucun message en `/S`.
   - Dernière page : case cochée `Préparer Android maintenant (environ 10 Go)` → `riotdroid.exe setup --attendre`.
+  - Fichiers posés à côté de l'exe : `LICENSE.txt` et `LICENCES-TIERCES.txt`, retirés à la désinstallation. Pas de page « accepter la licence » : MIT ne la demande pas. L'installateur porte aussi ses informations de version (`VIProductVersion`, `VIAddVersionKey`), identiques à celles de l'exe.
   - Clé de désinstallation : `DisplayName`, `DisplayVersion`, `Publisher` = `NickNqck`, `DisplayIcon`, `InstallLocation`, `UninstallString`, `QuietUninstallString`, `EstimatedSize`, `NoModify`, `NoRepair`.
   - Désinstallation : même contrôle « ouvert » ; `Effacer aussi Android et tous tes comptes Riot enregistrés dans RiotDroid ? C'est définitif.` (Oui, Non ; Non par défaut et en `/S`) ; `installation retrait` ; suppression des fichiers nommés (`riotdroid.exe`, `riotdroid.ancien.exe`, `riotdroid.nouveau.exe`, `Desinstaller.exe`), jamais `RMDir /r`.
 - [ ] **Step 4: Vérifier** — `installateur/essai-wine.sh` : les 4 essais passent ; `makensis` sans avertissement.
@@ -210,7 +239,7 @@ taille = 12345678
 
 ---
 
-### Task 5: Chercher, vérifier et poser une mise à jour
+### Task 6: Chercher, vérifier et poser une mise à jour
 
 **Files:**
 - Create: `src/update.rs`, `tests/update_test.rs`
@@ -262,13 +291,13 @@ pub fn clean_old(exe: &Path);                              // supprime riotdroid
 
 ---
 
-### Task 6: Proposer la mise à jour au lancement
+### Task 7: Proposer la mise à jour au lancement
 
 **Files:**
 - Modify: `src/main.rs`, `src/update.rs`, `tests/update_test.rs`, `installateur/essai-wine.sh`
 
 **Interfaces:**
-- Consumes: tout ce que produit la tâche 5, `camera_install::{state, request_install}`.
+- Consumes: tout ce que produit la tâche 6, `camera_install::{state, request_install}`.
 - Produces:
 
 ```rust
@@ -300,7 +329,7 @@ Commande visible : `riotdroid maj`, « Cherche et installe une mise à jour ».
 
 ---
 
-### Task 7: Publication et documentation
+### Task 8: Publication et documentation
 
 **Files:**
 - Create: `.github/workflows/verifier.yml`, `.github/workflows/publier.yml`
@@ -309,10 +338,10 @@ Commande visible : `riotdroid maj`, « Cherche et installe une mise à jour ».
 **Interfaces:**
 - Consumes: `installateur/construire.sh`, `installateur/essai-wine.sh`.
 
-- [ ] **Step 1: `verifier.yml`** — à chaque poussée sur `dev` et `main` : tests sur `windows-latest` ; tests, clippy et fmt sur `ubuntu-24.04`. `permissions: contents: read`, actions `actions/*` seulement.
+- [ ] **Step 1: `verifier.yml`** — à chaque poussée sur `dev` et `main` : tests sur `windows-latest` ; tests, clippy, fmt et `tools/licences.py --verifier` sur `ubuntu-24.04`. Sur `ubuntu-24.04` aussi : `native/camera/build.sh` relancé avec mingw-w64, puis `git diff --exit-code native/camera/bin` : les binaires de la webcam fournis viennent bien des sources (vérifié à la main le 22/12/2026 : mêmes octets). `permissions: contents: read`, actions `actions/*` seulement.
 - [ ] **Step 2: `publier.yml`** — sur les étiquettes `v*.*.*`, travaux enchaînés :
   1. `windows-latest` : l'étiquette doit être `v` + version de `Cargo.toml`, sinon échec ; tests ; `cargo build --release --locked`.
-  2. `ubuntu-24.04` : `apt-get install nsis`, `construire.sh`.
+  2. `ubuntu-24.04` : même contrôle de la webcam et des licences que `verifier.yml`, `apt-get install nsis`, `construire.sh`.
   3. `windows-latest` : installation `/S`, `riotdroid.exe --version`, réinstallation, désinstallation `/S`, sur un vrai Windows ; aucune DLL `vcruntime` requise (`dumpbin /dependents`).
   4. `ubuntu-24.04`, seul à avoir `contents: write` : `gh release create --draft` avec les trois fichiers, puis `gh release edit --draft=false --latest`. Une version n'est donc visible que complète.
 - [ ] **Step 3: README.** Installation par l'installateur en premier (avec l'avertissement Windows), compilation reléguée en fin de page, mises à jour, `maj = false`, désinstallation, passage depuis `cargo install`, publication d'une version (changer `Cargo.toml`, étiqueter, pousser). Mention : `RiotDroid n'est pas affilié à Riot Games et n'est ni approuvé ni soutenu par Riot Games.`
@@ -325,6 +354,7 @@ Commande visible : `riotdroid maj`, « Cherche et installe une mise à jour ».
 
 1. **NickNqck** rend le dépôt public et choisit `dev` comme branche par défaut (`main` ne contient que d'anciens documents). Pas avant sa relecture : l'historique devient visible.
 2. Avec son accord : étiquette `v1.0.0`, puis vérification des trois fichiers publiés.
+3. **Signature gratuite (SignPath Foundation)**, après la 1.0.0, car un projet déjà publié est exigé. NickNqck dépose la demande (compte et double authentification à lui) ; textes préparés à ce moment-là : présentation, « Code signing policy », vie privée. Acceptation non garantie. Si elle vient, un petit plan à part ajoutera l'étape de signature : signer `riotdroid.exe` et l'installateur **avant** de calculer l'empreinte de `version.toml`, et laisser la webcam intégrée telle quelle, sinon Windows redemanderait les droits administrateur à chaque mise à jour.
 
 ## À vérifier sous Windows (pas automatisable ici)
 
