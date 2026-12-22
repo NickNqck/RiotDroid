@@ -148,9 +148,14 @@ pub fn program_data() -> Option<PathBuf> {
     system_dirs::program_data()
 }
 
+/// Dossier `System32`, demandé à Windows ; `None` hors de Windows.
+pub(crate) fn system32() -> Option<PathBuf> {
+    system_dirs::system32()
+}
+
 /// Chemin d'un outil de `System32`, pour ne pas lancer en administrateur un
 /// programme de même nom trouvé ailleurs ; `name` seul hors de Windows.
-fn system_program(system32: Option<PathBuf>, folder: &[&str], name: &str) -> PathBuf {
+pub(crate) fn system_program(system32: Option<PathBuf>, folder: &[&str], name: &str) -> PathBuf {
     match system32 {
         Some(mut path) => {
             path.extend(folder);

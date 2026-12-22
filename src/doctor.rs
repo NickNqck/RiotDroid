@@ -2,6 +2,7 @@
 
 use crate::camera_install::{self, InstallState};
 use crate::config::Config;
+use crate::java;
 use crate::runner::{CommandRunner, Output};
 use crate::sdk::SdkPaths;
 use crate::setup::{env_refs, sdk_env};
@@ -117,7 +118,7 @@ fn powershell(r: &dyn CommandRunner, script: &str) -> Option<Output> {
         .filter(|o| o.status == 0)
 }
 
-fn ps_bool(r: &dyn CommandRunner, script: &str) -> Option<bool> {
+pub(crate) fn ps_bool(r: &dyn CommandRunner, script: &str) -> Option<bool> {
     powershell(r, script).and_then(|o| parse_bool(&o.stdout))
 }
 
@@ -137,17 +138,23 @@ struct ValidJava {
     home: Option<PathBuf>,
 }
 
-/// Cherche un Java ≥ 17 : d'abord `JAVA_HOME\bin\java.exe`, puis `java` du PATH.
+/// Cherche un Java ≥ 17 : d'abord `JAVA_HOME\bin\java.exe`, puis `java` du PATH,
+/// puis le Java de RiotDroid (`private`).
 /// En cas d'échec, rend la version du premier Java lisible (trop ancien) s'il y en a un.
 fn find_valid_java(
     r: &dyn CommandRunner,
     java_home: Option<&Path>,
+    private: &Path,
 ) -> Result<ValidJava, Option<u32>> {
     let mut candidates: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     if let Some(home) = java_home {
         candidates.push((home.join("bin").join("java.exe"), Some(home.to_path_buf())));
     }
     candidates.push((PathBuf::from("java"), None));
+    candidates.push((
+        private.join("bin").join("java.exe"),
+        Some(private.to_path_buf()),
+    ));
     let mut too_old = None;
     for (exe, home) in candidates {
         let Some(text) = java_output(r, &exe) else {
@@ -173,8 +180,12 @@ fn find_valid_java(
 
 /// Dossier du JDK (≥ 17) validé par le diagnostic : parent du dossier `bin` de
 /// son `java.exe`. Sert de `JAVA_HOME` aux outils du SDK.
-pub fn find_java_home(r: &dyn CommandRunner, java_home_env: Option<PathBuf>) -> Option<PathBuf> {
-    let java = find_valid_java(r, java_home_env.as_deref()).ok()?;
+pub fn find_java_home(
+    r: &dyn CommandRunner,
+    java_home_env: Option<PathBuf>,
+    private: &Path,
+) -> Option<PathBuf> {
+    let java = find_valid_java(r, java_home_env.as_deref(), private).ok()?;
     java.exe
         .parent()
         .filter(|bin| bin.file_name() == Some(OsStr::new("bin")))
@@ -184,8 +195,12 @@ pub fn find_java_home(r: &dyn CommandRunner, java_home_env: Option<PathBuf>) -> 
 }
 
 /// Vérifie Java et rend le `java.exe` validé (version ≥ 17).
-fn check_java(r: &dyn CommandRunner, java_home: Option<&Path>) -> (Check, Option<PathBuf>) {
-    match find_valid_java(r, java_home) {
+fn check_java(
+    r: &dyn CommandRunner,
+    java_home: Option<&Path>,
+    private: &Path,
+) -> (Check, Option<PathBuf>) {
+    match find_valid_java(r, java_home, private) {
         Ok(java) => (
             Check::Ok(format!("Java {} détecté.", java.major)),
             Some(java.exe),
@@ -286,7 +301,7 @@ pub fn run_doctor_with(
     } else {
         fail("L'hyperviseur Windows n'est pas actif.", FIX_HYPERVISOR)
     });
-    checks.push(check_java(r, java_home.as_deref()).0);
+    checks.push(check_java(r, java_home.as_deref(), &java::private_home(cfg)).0);
     checks.push(check_disk(r, cfg));
     if let Some(state) = camera.filter(|_| cfg.camera) {
         checks.push(check_camera(state));

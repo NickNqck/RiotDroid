@@ -19,6 +19,11 @@ fn cfg() -> Config {
     }
 }
 
+/// Dossier du Java de RiotDroid, où il n'y a rien.
+fn no_private() -> &'static std::path::Path {
+    std::path::Path::new("/pas/de/java")
+}
+
 const GIB: u64 = 1024 * 1024 * 1024;
 
 /// Programme un environnement sain, puis chaque test écrase ce qu'il veut
@@ -401,7 +406,7 @@ fn find_java_home_returns_validated_java_home_env() {
         &["-version"],
         java_out("openjdk version \"21.0.5\""),
     );
-    let home = find_java_home(&r, Some(PathBuf::from("/opt/jdk")));
+    let home = find_java_home(&r, Some(PathBuf::from("/opt/jdk")), no_private());
     assert_eq!(home, Some(PathBuf::from("/opt/jdk")));
 }
 
@@ -421,7 +426,7 @@ fn find_java_home_skips_too_old_java_home_and_uses_path_jdk() {
         ),
     );
     assert_eq!(
-        find_java_home(&r, Some(PathBuf::from("/opt/jdk8"))),
+        find_java_home(&r, Some(PathBuf::from("/opt/jdk8")), no_private()),
         Some(PathBuf::from("/usr/lib/jvm/jdk-21"))
     );
     // Le diagnostic valide aussi ce Java 21, sans échec.
@@ -440,7 +445,7 @@ fn find_java_home_none_when_only_old_java() {
             "Property settings:\n    java.home = /usr/lib/jvm/jdk8\n\njava version \"1.8.0_421\"",
         ),
     );
-    assert_eq!(find_java_home(&r, None), None);
+    assert_eq!(find_java_home(&r, None, no_private()), None);
 }
 
 #[test]
@@ -451,7 +456,7 @@ fn java_is_asked_for_its_properties() {
         &["-version"],
         java_out("openjdk version \"21.0.5\""),
     );
-    find_java_home(&r, None);
+    find_java_home(&r, None, no_private());
     let (_, args) = &r.calls()[0];
     assert_eq!(args, &["-XshowSettings:properties", "-version"]);
 }
@@ -500,4 +505,39 @@ fn doctor_reports_missing_and_outdated_camera() {
         ..cfg()
     };
     assert!(camera_checks(&off, Some(InstallState::Missing)).is_empty());
+}
+
+#[test]
+fn private_java_is_used_when_path_is_too_old() {
+    let cfg = cfg();
+    let private = riotdroid::java::private_home(&cfg);
+    let private_exe = private.join("bin").join("java.exe");
+    let java8 = "java version \"1.8.0_421\"";
+    let java21 = "openjdk version \"21.0.5\"";
+
+    // JAVA_HOME = Java 8, PATH = Java 8, privé = 21.
+    let r = FakeRunner::new();
+    r.expect(private_exe.to_str().unwrap(), &[], java_out(java21));
+    healthy(&r, "True", "True", Some(java8), 50 * GIB);
+    let jdk8 = Some(PathBuf::from("/opt/jdk8"));
+    assert_eq!(
+        find_java_home(&r, jdk8.clone(), &private),
+        Some(private.clone())
+    );
+    let checks = run_doctor_with(&r, &cfg, jdk8.clone(), None);
+    assert!(fails(&checks).is_empty(), "{checks:?}");
+
+    // PATH = 21 : il passe avant le Java de RiotDroid.
+    let r = FakeRunner::new();
+    r.expect(private_exe.to_str().unwrap(), &[], java_out(java21));
+    r.expect("jdk8/bin/java.exe", &[], java_out(java8));
+    r.expect(
+        "java",
+        &[],
+        java_out("    java.home = /usr/lib/jvm/jdk-21\nopenjdk version \"21.0.5\""),
+    );
+    assert_eq!(
+        find_java_home(&r, jdk8, &private),
+        Some(PathBuf::from("/usr/lib/jvm/jdk-21"))
+    );
 }

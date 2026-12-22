@@ -9,6 +9,7 @@ use riotdroid::doctor::{run_doctor, Check};
 use riotdroid::emulator;
 use riotdroid::instance::{instance_path, join, Role};
 use riotdroid::menu::{self, select_named, Selection};
+use riotdroid::prerequis::Ready;
 use riotdroid::run_all;
 use riotdroid::runner::SystemRunner;
 use riotdroid::setup::run_setup;
@@ -39,7 +40,11 @@ enum Command {
     /// Vérifie la machine (virtualisation, Java, SDK)
     Doctor,
     /// Installe le SDK Android et crée l'appareil virtuel
-    Setup,
+    Setup {
+        /// Attend Entrée à la fin (console ouverte par l'installateur)
+        #[arg(long, hide = true)]
+        attendre: bool,
+    },
     /// Crée le raccourci RiotDroid (ou celui d'un compte) sur le bureau
     Shortcut {
         /// Compte du raccourci (sans ce choix : raccourci du menu)
@@ -142,16 +147,14 @@ fn doctor() -> i32 {
     }
 }
 
-fn setup() -> i32 {
+fn setup(wait: bool) -> i32 {
     let result = Config::load_or_default(&default_config_path())
         .and_then(|cfg| run_setup(&SystemRunner, &cfg));
-    match result {
-        Ok(()) => 0,
-        Err(e) => {
-            eprintln!("✘ {e:#}");
-            1
-        }
+    let code = exit_code(result.map(|_| ()));
+    if wait {
+        wait_for_enter();
     }
+    code
 }
 
 fn shortcut(account: Option<&str>) -> i32 {
@@ -307,7 +310,7 @@ fn stop() -> i32 {
 /// Choisit le compte (`account`, sinon menu de la console). Si un RiotDroid est
 /// déjà ouvert, il le lui transmet ; sinon il démarre tout, affiche Riot Mobile,
 /// puis éteint l'émulateur qu'on a démarré.
-fn run(account: Option<&str>) -> i32 {
+fn run(account: Option<&str>, double_click: bool) -> i32 {
     let result = Config::load_or_default(&default_config_path()).and_then(|cfg| {
         // Registre lu et compte choisi avant le démarrage de l'émulateur : un
         // compte inconnu ou un registre illisible n'allume rien.
@@ -328,7 +331,7 @@ fn run(account: Option<&str>) -> i32 {
                     Selection::New(name) => name,
                 };
                 println!("RiotDroid est déjà ouvert : « {name} » s'y ouvre.");
-                return Ok(());
+                return Ok(Ready::Continue);
             }
             Role::First(instance) => Some(instance),
             Role::Alone(e) => {
@@ -381,7 +384,14 @@ fn run(account: Option<&str>) -> i32 {
         run_all(&SystemRunner, &cfg, &window, &sel, &closing)
     });
     match result {
-        Ok(()) => 0,
+        Ok(ready) => {
+            // Console ouverte par un double-clic : la demande de redémarrage
+            // doit rester lisible.
+            if double_click && ready == Ready::Reboot {
+                wait_for_enter();
+            }
+            0
+        }
         Err(e) => {
             eprintln!("✘ {e:#}");
             1
@@ -427,7 +437,7 @@ fn main() {
     }
     let code = match cli.command.unwrap_or(Command::Run) {
         Command::Doctor => doctor(),
-        Command::Setup => setup(),
+        Command::Setup { attendre } => setup(attendre),
         Command::Shortcut { compte } => shortcut(compte.as_deref()),
         Command::Camera { action } => camera_command(action),
         Command::Comptes => list_accounts(),
@@ -439,7 +449,7 @@ fn main() {
         } => remove_account(&nom),
         Command::Start => start(),
         Command::Stop => stop(),
-        Command::Run => run(cli.compte.as_deref()),
+        Command::Run => run(cli.compte.as_deref(), double_click),
         Command::Install { fichier } => install(&fichier),
     };
     // Fermeture normale : rien à lire, la console se ferme toute seule.

@@ -2,6 +2,7 @@ use riotdroid::avd::*;
 use riotdroid::camera_install::InstallState;
 use riotdroid::config::Config;
 use riotdroid::doctor::Check;
+use riotdroid::prerequis::Ready;
 use riotdroid::runner::CommandRunner;
 use riotdroid::runner::{FakeRunner, Output};
 use riotdroid::sdk::SdkPaths;
@@ -67,6 +68,13 @@ fn no_fetch(_: &Config) -> anyhow::Result<()> {
 fn no_camera(_: &dyn CommandRunner) -> anyhow::Result<()> {
     panic!("la caméra ne doit pas être installée");
 }
+
+/// L'accélération reste inutilisable : rien n'est activé.
+fn no_fix(_: &dyn CommandRunner) -> anyhow::Result<Ready> {
+    Ok(Ready::Continue)
+}
+
+fn no_app(_: &dyn CommandRunner) {}
 
 const LIST_ALL: &str = "Installed packages:\n  Path | Version | Description | Location\n  ------- | ------- | ------- | -------\n  emulator | 34.2.16 | Android Emulator | emulator\n  platform-tools | 35.0.2 | Platform-Tools | platform-tools\n  system-images;android-34;google_apis;x86_64 | 12 | Google APIs Intel x86_64 Atom System Image | system-images/android-34/google_apis/x86_64\n";
 
@@ -181,6 +189,8 @@ fn doctor_failure_stops_setup() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap_err();
     let msg = format!("{err:#}");
@@ -221,6 +231,8 @@ fn warning_does_not_stop_setup() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap();
 }
@@ -254,6 +266,8 @@ fn absent_tools_trigger_fetch() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap();
     assert_eq!(fetched.get(), 1);
@@ -283,6 +297,8 @@ fn present_tools_skip_fetch() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap();
 }
@@ -311,6 +327,8 @@ fn setup_never_auto_accepts_licenses() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap();
     // run_interactive est enregistré comme run(), donc on vérifie par la liste
@@ -401,6 +419,8 @@ fn licenses_use_inherited_stdio_runner() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap();
     assert_eq!(s.interactive.get(), 1);
@@ -423,6 +443,8 @@ fn refused_licenses_stop_setup() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap_err();
     assert_eq!(
@@ -462,6 +484,8 @@ fn installs_only_missing_packages_with_separate_args() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap();
     let calls = r.calls();
@@ -507,6 +531,8 @@ fn failed_install_reports_exit_code() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap_err();
     let msg = format!("{err:#}");
@@ -543,6 +569,8 @@ fn missing_config_ini_after_create_is_an_error() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap_err();
     assert!(format!("{err:#}").contains("config.ini"));
@@ -598,6 +626,8 @@ fn failed_avdmanager_reports_stderr() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap_err();
     assert!(format!("{err:#}").contains("paquet absent"));
@@ -627,6 +657,8 @@ fn existing_avd_gets_patched_and_not_recreated() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap();
     let text = std::fs::read_to_string(
@@ -671,6 +703,8 @@ fn second_setup_is_noop() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap();
     let ini = cfg.sdk_dir.join("avd/riotdroid.avd/config.ini");
@@ -686,6 +720,8 @@ fn second_setup_is_noop() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap();
     assert_eq!(std::fs::read_to_string(&ini).unwrap(), first);
@@ -821,6 +857,8 @@ fn creates_avd_with_no_on_stdin_and_patches_config() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap();
     assert_eq!(r.inner.stdin_calls(), vec!["no\n".to_string()]);
@@ -849,6 +887,8 @@ fn packages_are_installed_with_visible_progress() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap();
     let interactive = r.interactive.borrow();
@@ -883,6 +923,8 @@ fn incomplete_avd_is_recreated_with_force() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap();
     let calls = r.inner.calls();
@@ -937,6 +979,8 @@ fn unusable_acceleration_after_install_stops_setup() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap_err();
     let msg = format!("{err:#}");
@@ -965,6 +1009,8 @@ fn validated_java_home_is_given_to_sdk_tools() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap();
     for arg in ["--licenses", "--list_installed", "platform-tools", "create"] {
@@ -1010,7 +1056,7 @@ fn setup_creates_shortcut_and_survives_its_failure() {
         Ok(std::path::PathBuf::from("C:\\Bureau\\RiotDroid.lnk"))
     };
     run_setup_with(
-        &r, &cfg, &healthy, &no_fetch, None, &shortcut, &yes, None, &no_camera,
+        &r, &cfg, &healthy, &no_fetch, None, &shortcut, &yes, None, &no_camera, &no_fix, &no_app,
     )
     .unwrap();
     assert_eq!(calls.get(), 1);
@@ -1020,7 +1066,7 @@ fn setup_creates_shortcut_and_survives_its_failure() {
         Err(anyhow::anyhow!("Accès refusé"))
     };
     run_setup_with(
-        &r, &cfg, &healthy, &no_fetch, None, &failing, &yes, None, &no_camera,
+        &r, &cfg, &healthy, &no_fetch, None, &failing, &yes, None, &no_camera, &no_fix, &no_app,
     )
     .unwrap();
     assert_eq!(calls.get(), 2);
@@ -1096,6 +1142,8 @@ fn refused_migration_touches_nothing() {
         &no,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap_err();
     assert_eq!(format!("{err:#}"), REFUSED);
@@ -1148,6 +1196,8 @@ fn accepted_migration_recreates_and_uninstalls_old_image() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap();
     let calls: Vec<Vec<String>> = r.inner.calls().iter().map(|(_, a)| strs(a)).collect();
@@ -1197,6 +1247,8 @@ fn failed_uninstall_of_old_image_is_only_a_warning() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap();
     assert!(avd_complete(&cfg) && !uses_play_store(&cfg));
@@ -1244,6 +1296,8 @@ fn setup_offers_camera_once() {
             &confirm,
             state,
             &install,
+            &no_fix,
+            &no_app,
         )
         .unwrap();
         let expected: Vec<String> = asks.then(|| QUESTION.to_string()).into_iter().collect();
@@ -1299,6 +1353,8 @@ fn broken_device_with_data_is_kept_when_refused() {
         &no,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap_err();
     assert_eq!(
@@ -1343,6 +1399,8 @@ fn broken_device_with_data_is_recreated_when_accepted() {
         &accept,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap();
     assert_eq!(*asked.borrow(), [RECREATE.to_string()]);
@@ -1373,6 +1431,8 @@ fn broken_device_without_data_is_recreated_silently() {
         &never,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap();
     assert!(avd_complete(&cfg));
@@ -1412,6 +1472,8 @@ fn data_appearing_during_setup_is_not_erased() {
         &never,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap_err();
     assert!(
@@ -1451,6 +1513,8 @@ fn accepted_recreation_stops_the_emulator_first() {
         &yes,
         None,
         &no_camera,
+        &no_fix,
+        &no_app,
     )
     .unwrap();
     let calls: Vec<Vec<String>> = r.inner.calls().iter().map(|(_, a)| strs(a)).collect();
@@ -1461,4 +1525,137 @@ fn accepted_recreation_stops_the_emulator_first() {
             .unwrap_or_else(|| panic!("appel absent ({arg}) : {calls:?}"))
     };
     assert!(pos("devices") < pos("create"), "{calls:?}");
+}
+
+#[test]
+fn app_is_offered_only_for_a_new_device() {
+    for (existing, offers) in [(false, 1), (true, 0)] {
+        let tmp = TempDir::new().unwrap();
+        let cfg = cfg_in(tmp.path());
+        install_fake_tools(&cfg);
+        if existing {
+            make_avd(&cfg, "");
+        }
+        let r = Recorder::new(&cfg, true);
+        program_full_install(&r.inner);
+        let offered = Cell::new(0);
+        let offer = |_: &dyn CommandRunner| offered.set(offered.get() + 1);
+        let ready = run_setup_with(
+            &r,
+            &cfg,
+            &healthy,
+            &no_fetch,
+            None,
+            &ok_shortcut,
+            &yes,
+            None,
+            &no_camera,
+            &no_fix,
+            &offer,
+        )
+        .unwrap();
+        assert_eq!(ready, Ready::Continue);
+        assert_eq!(offered.get(), offers, "appareil existant : {existing}");
+    }
+}
+
+#[test]
+fn missing_acceleration_offers_the_hypervisor() {
+    // (réponse de l'activation, accélération ensuite) -> résultat
+    for (fixed, usable_after) in [
+        (Ready::Reboot, false),
+        (Ready::Continue, true),
+        (Ready::Continue, false),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let cfg = cfg_in(tmp.path());
+        install_fake_tools(&cfg);
+        let r = Recorder::new(&cfg, true);
+        r.inner
+            .expect("emulator.exe", &["-accel-check"], out(1, "", ""));
+        program_full_install(&r.inner);
+        let asked = Cell::new(0);
+        let fix = |_: &dyn CommandRunner| {
+            asked.set(asked.get() + 1);
+            Ok(match fixed {
+                Ready::Reboot => Ready::Reboot,
+                Ready::Continue => Ready::Continue,
+            })
+        };
+        // La seconde vérification réussit si l'activation a suffi.
+        let checks = Cell::new(0);
+        let runner = Accel {
+            inner: &r,
+            checks: &checks,
+            usable_after,
+        };
+        let result = run_setup_with(
+            &runner,
+            &cfg,
+            &healthy,
+            &no_fetch,
+            None,
+            &ok_shortcut,
+            &yes,
+            None,
+            &no_camera,
+            &fix,
+            &no_app,
+        );
+        assert_eq!(asked.get(), 1);
+        match fixed {
+            Ready::Reboot => {
+                assert_eq!(result.unwrap(), Ready::Reboot);
+                assert!(!avd_complete(&cfg));
+            }
+            Ready::Continue if usable_after => {
+                assert_eq!(result.unwrap(), Ready::Continue);
+                assert!(avd_complete(&cfg));
+            }
+            Ready::Continue => {
+                assert!(result.is_err());
+                assert!(!avd_complete(&cfg));
+            }
+        }
+    }
+}
+
+/// Comme `Recorder`, mais la seconde vérification de l'accélération peut réussir.
+struct Accel<'a> {
+    inner: &'a Recorder,
+    checks: &'a Cell<u32>,
+    usable_after: bool,
+}
+
+impl CommandRunner for Accel<'_> {
+    fn run(&self, p: &Path, a: &[&OsStr], e: &[(&str, &OsStr)]) -> anyhow::Result<Output> {
+        if a.iter().any(|x| *x == "-accel-check") {
+            self.checks.set(self.checks.get() + 1);
+            if self.checks.get() > 1 && self.usable_after {
+                return Ok(out(0, ACCEL_OK, ""));
+            }
+        }
+        self.inner.run(p, a, e)
+    }
+    fn run_with_stdin(
+        &self,
+        p: &Path,
+        a: &[&OsStr],
+        e: &[(&str, &OsStr)],
+        s: &str,
+    ) -> anyhow::Result<Output> {
+        self.inner.run_with_stdin(p, a, e, s)
+    }
+    fn run_interactive(&self, p: &Path, a: &[&OsStr], e: &[(&str, &OsStr)]) -> anyhow::Result<i32> {
+        self.inner.run_interactive(p, a, e)
+    }
+    fn spawn(
+        &self,
+        p: &Path,
+        a: &[&OsStr],
+        e: &[(&str, &OsStr)],
+        l: Option<&Path>,
+    ) -> anyhow::Result<Child> {
+        self.inner.spawn(p, a, e, l)
+    }
 }

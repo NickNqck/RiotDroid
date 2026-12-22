@@ -10,6 +10,7 @@ use crate::camera::{self, ActiveCamera};
 use crate::config::Config;
 use crate::emulator;
 use crate::menu::Selection;
+use crate::prerequis::Ready;
 use crate::runner::CommandRunner;
 use crate::sdk::SdkPaths;
 use crate::setup;
@@ -70,13 +71,16 @@ impl Drop for OnDrop<'_> {
 ///
 /// `closing` est appelé dès que la fermeture est décidée, quelle qu'en soit la
 /// cause, avant l'arrêt de l'émulateur. Il peut être appelé deux fois.
+///
+/// Rend `Reboot`, sans rien démarrer, si l'installation attend un redémarrage
+/// de Windows.
 pub fn run_all(
     r: &dyn CommandRunner,
     cfg: &Config,
     window: &dyn Fn(&Config) -> anyhow::Result<()>,
     sel: &Selection,
     closing: &dyn Fn(),
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Ready> {
     let reg_path =
         accounts_path().ok_or_else(|| anyhow::anyhow!("Dossier de configuration introuvable."))?;
     let shortcut = |name: &str| create_shortcut(r, &std::env::current_exe()?, Some(name));
@@ -101,17 +105,17 @@ pub fn run_all_with(
     r: &dyn CommandRunner,
     cfg: &Config,
     window: &dyn Fn(&Config) -> anyhow::Result<()>,
-    setup: &dyn Fn(&dyn CommandRunner, &Config) -> anyhow::Result<()>,
+    setup: &dyn Fn(&dyn CommandRunner, &Config) -> anyhow::Result<Ready>,
     start: &StartFn<'_>,
     camera: &CameraFn<'_>,
     enter: &EnterFn<'_>,
     sel: &Selection,
     closing: &dyn Fn(),
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Ready> {
     // Sorties avant que l'émulateur soit à nous (installation, démarrage).
     let _closing_early = OnDrop(closing);
-    if needs_setup(cfg) {
-        setup(r, cfg)?;
+    if needs_setup(cfg) && setup(r, cfg)? == Ready::Reboot {
+        return Ok(Ready::Reboot);
     }
     // Déclarée avant le garde de l'émulateur : détruite après lui, donc la
     // caméra n'est libérée qu'une fois l'émulateur arrêté.
@@ -149,7 +153,8 @@ pub fn run_all_with(
         account_name: Some(account.name),
         ..cfg.clone()
     };
-    app::launch(r, cfg).and_then(|()| window(&window_cfg))
+    app::launch(r, cfg).and_then(|()| window(&window_cfg))?;
+    Ok(Ready::Continue)
 }
 
 /// Arrête l'émulateur que RiotDroid a démarré quand il est détruit.

@@ -3,6 +3,7 @@ use riotdroid::camera::ActiveCamera;
 use riotdroid::config::Config;
 use riotdroid::flow::{needs_setup, ready_text, reuse_warning, run_all_with};
 use riotdroid::menu::Selection;
+use riotdroid::prerequis::Ready;
 use riotdroid::runner::{CommandRunner, FakeRunner, Output};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -66,7 +67,7 @@ fn running_fake(installed: bool) -> FakeRunner {
     r
 }
 
-fn no_setup(_: &dyn CommandRunner, _: &Config) -> anyhow::Result<()> {
+fn no_setup(_: &dyn CommandRunner, _: &Config) -> anyhow::Result<Ready> {
     panic!("setup ne devait pas être appelé");
 }
 
@@ -313,7 +314,7 @@ fn missing_avd_triggers_setup_before_start() {
         },
         &|_, _| {
             order.borrow_mut().push("setup");
-            Ok(())
+            Ok(Ready::Continue)
         },
         &|_, _| {
             order.borrow_mut().push("start");
@@ -326,6 +327,27 @@ fn missing_avd_triggers_setup_before_start() {
     )
     .unwrap();
     assert_eq!(*order.borrow(), ["setup", "start", "window"]);
+}
+
+#[test]
+fn reboot_request_stops_before_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installed_cfg(dir.path());
+    let r = FakeRunner::new();
+    std::fs::remove_dir_all(riotdroid::avd::avd_dir(&cfg)).unwrap();
+    let ready = run_all_with(
+        &r,
+        &cfg,
+        &|_| panic!("pas de fenêtre"),
+        &|_, _| Ok(Ready::Reboot),
+        &|_, _| panic!("pas de start"),
+        &|_, _| panic!("pas de caméra"),
+        &fake_enter,
+        &main_sel(),
+        &|| {},
+    )
+    .unwrap();
+    assert_eq!(ready, Ready::Reboot);
 }
 
 #[test]
@@ -465,7 +487,7 @@ fn camera_is_prepared_after_setup() {
         &|_| Ok(()),
         &|_, _| {
             order.borrow_mut().push("setup");
-            Ok(())
+            Ok(Ready::Continue)
         },
         &|_, _| {
             order.borrow_mut().push("start");

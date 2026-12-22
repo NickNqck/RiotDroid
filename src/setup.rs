@@ -1,5 +1,7 @@
-//! `riotdroid setup` : outils du SDK, licences, paquets et appareil virtuel.
+//! `riotdroid setup` : Java, hyperviseur, outils du SDK, licences, paquets,
+//! appareil virtuel et Riot Mobile.
 
+use crate::apk;
 use crate::avd::{
     avd_complete, avd_dir, avd_home, has_user_data, patch_config_ini, uses_play_store,
     AVD_OVERRIDES,
@@ -8,7 +10,9 @@ use crate::camera_install::{self, InstallState};
 use crate::config::Config;
 use crate::doctor::{accel_usable, find_java_home, run_doctor, Check, FIX_HYPERVISOR};
 use crate::download::download_verified;
-use crate::emulator::stop_if_installed;
+use crate::emulator::{stop_if_installed, with_running};
+use crate::java;
+use crate::prerequis::{offer_hypervisor, pick_app, prepare, Ready, REBOOT};
 use crate::runner::{CommandRunner, Output};
 use crate::sdk::{extract_cmdline_tools, SdkPaths, CMDLINE_TOOLS_SHA256, CMDLINE_TOOLS_URL};
 use crate::shortcut::create_shortcut;
@@ -104,49 +108,86 @@ fn failure(what: &str, o: &Output) -> anyhow::Error {
     )
 }
 
+/// Avancement d'un téléchargement, sur une seule ligne de la console.
+pub(crate) fn show_progress(done: u64, total: Option<u64>) {
+    let mo = done / (1024 * 1024);
+    match total {
+        Some(t) if t > 0 => print!(
+            "\rTéléchargement : {mo} Mo / {} Mo ({} %)   ",
+            t / (1024 * 1024),
+            done * 100 / t
+        ),
+        _ => print!("\rTéléchargement : {mo} Mo   "),
+    }
+    let _ = std::io::stdout().flush();
+}
+
 /// Télécharge, vérifie et extrait les outils en ligne de commande du SDK.
 pub fn fetch_tools_real(cfg: &Config) -> anyhow::Result<()> {
     let zip = cfg.sdk_dir.join("commandlinetools-win.zip");
     println!("Téléchargement des outils du SDK Android…");
-    let mut progress = |done: u64, total: Option<u64>| {
-        let mo = done / (1024 * 1024);
-        match total {
-            Some(t) if t > 0 => print!(
-                "\rTéléchargement : {mo} Mo / {} Mo ({} %)   ",
-                t / (1024 * 1024),
-                done * 100 / t
-            ),
-            _ => print!("\rTéléchargement : {mo} Mo   "),
-        }
-        let _ = std::io::stdout().flush();
-    };
-    download_verified(CMDLINE_TOOLS_URL, &zip, CMDLINE_TOOLS_SHA256, &mut progress)?;
+    download_verified(
+        CMDLINE_TOOLS_URL,
+        &zip,
+        CMDLINE_TOOLS_SHA256,
+        &mut show_progress,
+    )?;
     println!();
     let extracted = extract_cmdline_tools(&zip, &cfg.sdk_dir);
     let _ = std::fs::remove_file(&zip);
     extracted.context("Extraction des outils du SDK impossible")
 }
 
-pub fn run_setup(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
+/// Java et hyperviseur, puis installation. `Reboot` : Windows doit redémarrer
+/// avant la suite, le message est déjà affiché.
+pub fn run_setup(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<Ready> {
     let java_home_env = std::env::var_os("JAVA_HOME")
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from);
-    let java_home = find_java_home(r, java_home_env);
-    let camera_dir = camera_install::install_dir();
-    run_setup_with(
-        r,
-        cfg,
-        &|| run_doctor(r, cfg),
-        &fetch_tools_real,
-        java_home.as_deref(),
-        &|r| create_shortcut(r, &std::env::current_exe()?, None),
-        &ask_console,
-        camera_dir.as_deref().map(camera_install::state),
-        &|r| match &camera_dir {
-            Some(dir) => camera_install::request_install(r, &std::env::current_exe()?, dir),
-            None => Ok(()),
-        },
-    )
+    let private = java::private_home(cfg);
+    let java_found = find_java_home(r, java_home_env.clone(), &private).is_some();
+    let mut ready = prepare(r, cfg, java_found, &ask_console, &java::install)?;
+    if ready == Ready::Continue {
+        // Cherché de nouveau : Java vient peut-être d'être installé.
+        let java_home = find_java_home(r, java_home_env, &private);
+        let camera_dir = camera_install::install_dir();
+        ready = run_setup_with(
+            r,
+            cfg,
+            &|| run_doctor(r, cfg),
+            &fetch_tools_real,
+            java_home.as_deref(),
+            &|r| create_shortcut(r, &std::env::current_exe()?, None),
+            &ask_console,
+            camera_dir.as_deref().map(camera_install::state),
+            &|r| match &camera_dir {
+                Some(dir) => camera_install::request_install(r, &std::env::current_exe()?, dir),
+                None => Ok(()),
+            },
+            &|r| offer_hypervisor(r, &ask_console),
+            &|r| offer_app(r, cfg),
+        )?;
+    }
+    if ready == Ready::Reboot {
+        println!("{REBOOT}");
+    }
+    Ok(ready)
+}
+
+/// Fait choisir le fichier de Riot Mobile et l'installe. Annulé ou raté, un
+/// avertissement : le reste de l'installation est fait.
+fn offer_app(r: &dyn CommandRunner, cfg: &Config) {
+    const LATER: &str = "Plus tard : `riotdroid install <fichier>`.";
+    println!("Choisis le fichier Riot Mobile (.apk, .xapk ou .apkm) dans la fenêtre qui s'ouvre.");
+    let done = pick_app(r).and_then(|picked| match picked {
+        Some(file) => with_running(r, cfg, || apk::install(r, cfg, &file)).map(|()| true),
+        None => Ok(false),
+    });
+    match done {
+        Ok(true) => println!("Riot Mobile installé pour tous les comptes."),
+        Ok(false) => eprintln!("⚠ Aucun fichier choisi. {LATER}"),
+        Err(e) => eprintln!("⚠ Riot Mobile non installé : {e:#}\n  {LATER}"),
+    }
 }
 
 /// Pose la question dans la console : `o` ou `O` = oui, tout le reste = non.
@@ -166,7 +207,9 @@ fn ask_console(question: &str) -> bool {
 /// d'un appareil fait avec l'image Play Store, recréation d'un appareil
 /// incomplet qui contient des données, caméra). `camera` est l'état de la webcam
 /// (`None` hors de Windows) et `install_camera` l'installe si on l'accepte (son
-/// échec n'arrête pas l'installation).
+/// échec n'arrête pas l'installation). `fix_accel` est appelé si l'accélération
+/// manque après l'installation des paquets, et `offer_app` à la fin si
+/// l'appareil vient d'être créé.
 #[allow(clippy::too_many_arguments)]
 pub fn run_setup_with(
     r: &dyn CommandRunner,
@@ -178,7 +221,9 @@ pub fn run_setup_with(
     confirm: &dyn Fn(&str) -> bool,
     camera: Option<InstallState>,
     install_camera: &dyn Fn(&dyn CommandRunner) -> anyhow::Result<()>,
-) -> anyhow::Result<()> {
+    fix_accel: &dyn Fn(&dyn CommandRunner) -> anyhow::Result<Ready>,
+    offer_app: &dyn Fn(&dyn CommandRunner),
+) -> anyhow::Result<Ready> {
     // Appareil fait avec l'image Play Store : recréé seulement avec l'accord de
     // l'utilisateur ; un refus ne touche à rien.
     let migrate = uses_play_store(cfg);
@@ -270,14 +315,20 @@ pub fn run_setup_with(
     }
 
     if !accel_usable(r, cfg) {
-        bail!(
-            "L'émulateur ne peut pas utiliser l'accélération (WHPX), installation arrêtée. {FIX_HYPERVISOR}"
-        );
+        if fix_accel(r)? == Ready::Reboot {
+            return Ok(Ready::Reboot);
+        }
+        if !accel_usable(r, cfg) {
+            bail!(
+                "L'émulateur ne peut pas utiliser l'accélération (WHPX), installation arrêtée. {FIX_HYPERVISOR}"
+            );
+        }
     }
 
     let dir = avd_dir(cfg);
     // Appareil absent, incomplet (création interrompue) ou à migrer : recréé par-dessus.
-    if migrate || !avd_complete(cfg) {
+    let create = migrate || !avd_complete(cfg);
+    if create {
         // Contrôlé de nouveau : l'état a pu changer pendant les licences et le
         // téléchargement, et `--force` efface tout.
         if !may_erase && has_user_data(cfg) {
@@ -317,8 +368,11 @@ pub fn run_setup_with(
             Err(e) => eprintln!("⚠ Caméra non installée : {e:#}"),
         }
     }
+    if create {
+        offer_app(r);
+    }
     println!("Installation terminée.");
-    Ok(())
+    Ok(Ready::Continue)
 }
 
 /// Désinstalle l'image avec Play Store ; un échec n'est qu'un avertissement.
