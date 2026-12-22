@@ -312,10 +312,12 @@ fn run(account: Option<&str>) -> i32 {
             Some(name) => select_named(&reg, name)?,
             None => menu::choose(&reg, &mut std::io::stdin().lock(), &mut std::io::stdout())?,
         };
-        // Ctrl+C ou fermeture de la console : arrête notre appareil virtuel (sans
-        // effet s'il ne tourne pas, ni si adb n'est pas encore installé), ferme
-        // la caméra (l'assistant, lancé sans console, ne reçoit pas Ctrl+C),
-        // puis quitte avec le code habituel 130.
+        // Ctrl+C : arrête notre appareil virtuel (sans effet s'il ne tourne pas,
+        // ni si adb n'est pas encore installé), ferme la caméra (l'assistant,
+        // lancé sans console, ne reçoit pas Ctrl+C), puis quitte avec le code
+        // habituel 130. À la fermeture de la console, ce code est aussi appelé,
+        // mais Windows peut couper le processus avant la fin : rien n'est
+        // garanti (`riotdroid stop` arrête alors l'émulateur).
         let handler_cfg = cfg.clone();
         if let Err(e) = ctrlc::set_handler(move || {
             if let Err(e) = emulator::stop_if_installed(&SystemRunner, &handler_cfg) {

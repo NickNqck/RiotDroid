@@ -30,7 +30,7 @@ Réussite : souris posée sur le QR code du client Riot, Riot Mobile le scanne, 
 - **Image :** NV12, 1280 × 720, 30 images/s au plus. La zone est agrandie en 720 × 720 au centre, avec des bandes noires sur les côtés : Android coupe les côtés en portrait, ici il ne coupe que du noir. Le type 640 × 480 est proposé aussi, avec la zone en 480 × 480.
 - **Vie privée :** l'écran n'est filmé que pendant qu'une application utilise la webcam. Le cadre est donc aussi le témoin : pas de cadre, pas de capture. La webcam n'existe que pendant que RiotDroid tourne. Toute application du PC peut l'ouvrir pendant ce temps, comme n'importe quelle webcam ; le cadre apparaît alors aussi.
 - **Pas de blocage :** webcam non installée, Windows 10 ou échec → avertissement `⚠` qui dit quoi faire, et RiotDroid s'ouvre sans caméra.
-- **Démarrage complet :** avec la caméra, l'émulateur démarre avec `-no-snapshot`. L'appareil photo a planté après chargement d'un instantané ; aucun plantage sans. Cause probable, non prouvée. Coût : un démarrage un peu plus long.
+- **Démarrage complet :** l'émulateur démarre toujours avec `-no-snapshot`, avec ou sans caméra : aucun instantané n'est chargé ni enregistré. Sinon, un instantané pris sans caméra resterait, et le démarrage suivant sans caméra remettrait l'ancien disque : les utilisateurs Android (comptes) et les connexions créés depuis seraient perdus. De plus, l'appareil photo a planté après chargement d'un instantané ; aucun plantage sans (cause probable, non prouvée). Coût : tous les démarrages sont plus lents.
 
 ## Construction
 

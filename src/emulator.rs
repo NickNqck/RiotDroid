@@ -29,7 +29,7 @@ pub fn log_path(cfg: &Config) -> PathBuf {
     cfg.sdk_dir.join("emulator.log")
 }
 
-/// Arguments de l'émulateur : sans fenêtre, avec l'API gRPC.
+/// Arguments de l'émulateur : sans fenêtre, avec l'API gRPC, toujours à froid.
 pub fn emulator_args(cfg: &Config) -> Vec<OsString> {
     let mut args = vec![
         "-avd".to_string(),
@@ -43,6 +43,9 @@ pub fn emulator_args(cfg: &Config) -> Vec<OsString> {
         "-gpu".to_string(),
         cfg.gpu.clone(),
         "-no-audio".to_string(),
+        // Ni chargé ni enregistré : reprendre un instantané remettrait l'ancien
+        // disque, et les comptes et connexions créés depuis seraient perdus.
+        "-no-snapshot".to_string(),
     ];
     if let Some(webcam) = &cfg.camera_webcam {
         args.extend([
@@ -50,8 +53,6 @@ pub fn emulator_args(cfg: &Config) -> Vec<OsString> {
             webcam.clone(),
             "-camera-front".to_string(),
             webcam.clone(),
-            // Un instantané pris sans caméra ne doit pas être repris.
-            "-no-snapshot".to_string(),
         ]);
     }
     args.into_iter().map(OsString::from).collect()
@@ -295,7 +296,7 @@ pub fn stop(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
 }
 
 /// Comme `stop`, mais sans rien faire si adb n'est pas encore installé
-/// (Ctrl+C ou fermeture de la console pendant l'installation).
+/// (Ctrl+C pendant l'installation).
 pub fn stop_if_installed(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
     if !SdkPaths::new(&cfg.sdk_dir).adb.is_file() {
         return Ok(());

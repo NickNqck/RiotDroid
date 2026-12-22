@@ -42,7 +42,7 @@ Tout est installé dans `%LOCALAPPDATA%\RiotDroid` (environ 10 Go). `riotdroid s
 
 ## Utilisation
 
-Double-clique sur `riotdroid.exe`, ou lance `riotdroid` (équivalent à `riotdroid run`). RiotDroid te demande d'abord quel compte ouvrir (voir [Comptes Riot](#comptes-riot)), puis démarre l'émulateur sans fenêtre, attend la fin du démarrage d'Android (jusqu'à 180 s), ouvre Riot Mobile et affiche l'écran.
+Double-clique sur `riotdroid.exe`, ou lance `riotdroid` (équivalent à `riotdroid run`). RiotDroid te demande d'abord quel compte ouvrir (voir [Comptes Riot](#comptes-riot)), puis démarre l'émulateur sans fenêtre, attend la fin du démarrage d'Android (jusqu'à 180 s), ouvre Riot Mobile et affiche l'écran. L'émulateur démarre toujours à froid (sans instantané), avec ou sans caméra : le démarrage est plus long, mais un ancien instantané ne peut pas effacer les comptes et connexions créés depuis.
 
 Au double-clic (ou par un raccourci du bureau), la console reste ouverte à la fin (« Appuie sur Entrée pour fermer. ») pour que tu puisses lire un éventuel message d'erreur.
 
@@ -84,7 +84,9 @@ Si Riot Mobile n'est pas installé, RiotDroid s'arrête avec : « Riot Mobile n'
 
 Fermer la fenêtre éteint l'émulateur, mais seulement si RiotDroid l'a démarré lui-même. Un émulateur `riotdroid` déjà lancé (par `riotdroid start`) est réutilisé et laissé en marche.
 
-Ctrl+C dans la console, ou la fermeture de la console, arrête aussi l'appareil virtuel `riotdroid` (et lui seul, jamais l'émulateur d'un autre programme), même s'il avait été démarré avant RiotDroid.
+Ctrl+C dans la console arrête aussi l'appareil virtuel `riotdroid` (et lui seul, jamais l'émulateur d'un autre programme), même s'il avait été démarré avant RiotDroid.
+
+Si tu fermes la console avec la croix, Windows peut couper RiotDroid avant la fin de l'arrêt et l'émulateur peut rester en marche : `riotdroid stop` l'arrête.
 
 ## Installer Riot Mobile (sans Google)
 
@@ -152,6 +154,8 @@ Les premières versions de RiotDroid utilisaient l'image Android avec Play Store
 
 Pour scanner un QR code (connexion au client Riot sur PC, par exemple), Riot Mobile utilise comme caméra la zone de ton écran **autour de la souris**, délimitée par un cadre vert. RiotDroid a sa propre webcam, « RiotDroid Camera », qui marche pour tous les comptes. Elle demande **Windows 11**.
 
+Elle n'est pas encore essayée sur un vrai Windows : voir [à la fin de cette section](#pas-encore-essayé-sur-un-vrai-windows).
+
 ### Installation
 
 Une seule fois, RiotDroid fermé :
@@ -160,7 +164,7 @@ Une seule fois, RiotDroid fermé :
 riotdroid camera installer
 ```
 
-Windows demande les droits administrateur : la webcam est copiée dans `%ProgramFiles%\RiotDroid`. Quand `riotdroid setup` s'exécute, il la propose aussi à la fin (`o/N`). `riotdroid doctor` dit si elle est installée et à jour. Après une mise à jour de RiotDroid, s'il affiche « Caméra à mettre à jour », relance la même commande.
+Windows demande les droits administrateur : la webcam est copiée dans `%ProgramFiles%\RiotDroid`. Quand `riotdroid setup` s'exécute, il la propose aussi à la fin (`o/N`). Tant que la caméra est activée (`camera`, voir [Réglages](#réglages)), `riotdroid doctor` dit si elle est installée et à jour. Après une mise à jour de RiotDroid, si RiotDroid affiche au lancement « Caméra à mettre à jour », relance la même commande.
 
 ### Utilisation
 
@@ -192,7 +196,6 @@ camera = false
 
 ### À savoir
 
-- Avec la caméra, l'émulateur démarre à froid (sans instantané) : le **démarrage est un peu plus long**.
 - Si un émulateur `riotdroid` tournait déjà (lancé par `riotdroid start`, par exemple), il est réutilisé **sans la caméra** : elle sera active au prochain démarrage (`riotdroid stop` puis relance).
 - **Un seul RiotDroid à la fois** peut utiliser la caméra : un second s'ouvre sans elle.
 - Si la webcam n'est pas installée ou ne démarre pas, RiotDroid s'ouvre quand même, sans caméra, avec un message `⚠` qui dit ce qui ne va pas.

@@ -58,7 +58,8 @@ fn args_match_spec() {
             "-no-boot-anim",
             "-gpu",
             "host",
-            "-no-audio"
+            "-no-audio",
+            "-no-snapshot"
         ]
     );
 }
@@ -616,9 +617,9 @@ fn args_include_camera_only_when_set() {
 }
 
 #[test]
-fn no_snapshot_only_with_camera() {
+fn no_snapshot_on_every_start() {
     let none = texts(&emulator_args(&cfg()));
-    assert!(!none.contains(&"-no-snapshot".to_string()));
+    assert!(none.contains(&"-no-snapshot".to_string()));
     let with = Config {
         camera_webcam: Some("webcam1".to_string()),
         ..cfg()
