@@ -29,6 +29,8 @@ fn third_parties_are_listed() {
         "SIL OPEN FONT LICENSE",
         "UBUNTU FONT LICENCE",
         "Emil Ernerfeldt",
+        "// Copyright 2015 The Chromium Authors",
+        "accesskit-0.25.2/src/lib.rs, lignes 6 à 9",
         "Philip Degarmo and other contributors",
         "egui 0.38.1 (LICENSE-MIT",
         "accesskit 0.25.2 (LICENSE-MIT",

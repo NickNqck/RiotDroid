@@ -154,6 +154,39 @@ TEXTES_ABSENTS = {
     "profiling": PROFILING_MIT,
 }
 
+# LICENSE.chromium, absent de l'archive d'accesskit, recopié sans changement de
+# github.com/AccessKit/accesskit au commit f3026222559c7f5f46d8f25cb7404de68eb149f0.
+# Le code qui le cite est dans accesskit-0.25.2/src/lib.rs (lignes 6 à 9) ;
+# accesskit_consumer, s'il est un jour livré, cite le même.
+CHROMIUM_VERSION = "0.25.2"
+CHROMIUM = """// Copyright 2015 The Chromium Authors. All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are
+// met:
+//
+//    * Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//    * Redistributions in binary form must reproduce the above
+// copyright notice, this list of conditions and the following disclaimer
+// in the documentation and/or other materials provided with the
+// distribution.
+//    * Neither the name of Google Inc. nor the names of its
+// contributors may be used to endorse or promote products derived from
+// this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+// OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+// SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+// LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+// DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+// THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."""
+
 # Texte de COPYING.MinGW-w64-runtime.txt (mingw-w64 11.0.1).
 MINGW = r"""
 MinGW-w64 runtime licensing
@@ -564,7 +597,8 @@ def produire():
     def ajouter(texte, utilisateur):
         textes.setdefault(texte, []).append(utilisateur)
 
-    for p in paquets():
+    dependances = paquets()
+    for p in dependances:
         nom = f"{p['name']} {p['version']}"
         licence = p["license"]
         if not licence or not acceptee(licence):
@@ -583,6 +617,18 @@ def produire():
                 apache = texte
     if apache is None or "Apache License" not in apache:
         arret(f"texte d'Apache-2.0 introuvable dans {PAQUET_APACHE}")
+
+    livres = {p["name"]: p["version"] for p in dependances}
+    if livres.get("accesskit") != CHROMIUM_VERSION:
+        arret("accesskit a changé de version : revérifie la notice de Chromium")
+    chromium = (
+        f"accesskit {CHROMIUM_VERSION} (BSD), code venu de Chromium, cité dans "
+        f"accesskit-{CHROMIUM_VERSION}/src/lib.rs, lignes 6 à 9"
+    )
+    ajouter(normaliser(CHROMIUM), chromium)
+    if "accesskit_consumer" in livres:
+        consommateur = f"accesskit_consumer {livres['accesskit_consumer']}"
+        ajouter(normaliser(CHROMIUM), f"{consommateur} (BSD), code venu de Chromium")
 
     proto = "emulator_controller.proto (Apache-2.0)"
     droits = next(
@@ -609,6 +655,7 @@ def produire():
         "Autres composants\n\n"
         f"- {proto}, du projet Android, copié sans modification.\n  {droits}\n"
         f"- {std}\n"
+        f"- {chromium}\n"
         f"- {mingw}\n"
         f"- {gcc}",
     ]
