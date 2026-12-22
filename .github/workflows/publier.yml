@@ -92,7 +92,15 @@ jobs:
           $cle = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RiotDroid'
 
           function Lancer($fichier) {
-              $p = Start-Process -FilePath $fichier -ArgumentList '/S' -Wait -PassThru
+              # L'installateur lance Windows PowerShell 5.1, qui chargerait mal
+              # les modules du PSModulePath hérité de PowerShell 7.
+              $modules = $env:PSModulePath
+              $env:PSModulePath = $null
+              try {
+                  $p = Start-Process -FilePath $fichier -ArgumentList '/S' -Wait -PassThru
+              } finally {
+                  $env:PSModulePath = $modules
+              }
               if ($p.ExitCode -ne 0) { throw "$fichier rend le code $($p.ExitCode)." }
           }
           function DansLePath {
@@ -149,11 +157,24 @@ jobs:
           path: publication
       - name: Créer la version, puis la rendre visible
         run: |
-          # Brouillon laissé par un essai précédent interrompu. Une version déjà
-          # visible n'est jamais remplacée : la création échoue.
-          if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
-            gh release delete "$GITHUB_REF_NAME" --yes
-          fi
+          # Une version déjà visible n'est jamais touchée : relancer la
+          # publication de son étiquette échoue ici. Un brouillon laissé par un
+          # essai interrompu est supprimé, puis refait. La liste contient les
+          # brouillons ; une erreur de gh (réseau, droits) arrête tout.
+          etats=$(gh release list --limit 1000 --json tagName,isDraft \
+            --jq ".[] | select(.tagName == \"$GITHUB_REF_NAME\") | .isDraft")
+          case "$etats" in
+            "") ;;
+            *false*)
+              echo "::error::La version $GITHUB_REF_NAME est déjà publiée."
+              exit 1
+              ;;
+            *)
+              for _ in $etats; do
+                gh release delete "$GITHUB_REF_NAME" --yes
+              done
+              ;;
+          esac
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
             --title "RiotDroid ${GITHUB_REF_NAME#v}" \
             --notes "Télécharge RiotDroid-Installateur.exe et lance-le. Une copie déjà installée propose la mise à jour toute seule." \
@@ -161,4 +182,15 @@ jobs:
             publication/riotdroid.exe \
             publication/version.toml \
             publication/LICENCES-TIERCES.txt
-          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+          # « latest » ne recule jamais : une version plus haute déjà publiée
+          # le garde (correctif d'une ancienne branche, étiquette en retard).
+          publiees=$(gh release list --limit 1000 --exclude-drafts --exclude-pre-releases \
+            --json tagName --jq '.[].tagName')
+          plus_haute=$(printf '%s\n' "$publiees" "$GITHUB_REF_NAME" | sort -V | tail -n 1)
+          if [ "$plus_haute" = "$GITHUB_REF_NAME" ]; then
+            derniere=true
+          else
+            derniere=false
+            echo "::warning::$plus_haute est déjà publiée : $GITHUB_REF_NAME ne devient pas « latest »."
+          fi
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest=$derniere
