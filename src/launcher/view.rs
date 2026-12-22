@@ -3,8 +3,8 @@
 
 use egui::{
     Align, Button, CentralPanel, Color32, Context, CornerRadius, Event as Input, FontDefinitions,
-    FontFamily, Frame, Id, Key, Label, Layout, Margin, Panel, Popup, Response, RichText, Role,
-    ScrollArea, Sense, Stroke, TextEdit, Theme, Ui, UiBuilder, Visuals, WidgetInfo,
+    FontFamily, Frame, Id, Key, Label, Layout, Margin, Panel, Popup, PopupCloseBehavior, Response,
+    RichText, Role, ScrollArea, Sense, Stroke, TextEdit, Theme, Ui, UiBuilder, Visuals, WidgetInfo,
 };
 
 use crate::camera_install::InstallState;
@@ -316,6 +316,10 @@ fn footer(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
     let install = model.screen != Screen::Help && !missing_app_shown(model);
     // Le fond du bouton d'installation ne doit pas prendre de place à la liste.
     ui.spacing_mut().button_padding.y = 2.5;
+    // Resserré : les trois boutons et la version tiennent sur une ligne dans la
+    // plus petite fenêtre, sans rien prendre à la liste.
+    ui.spacing_mut().button_padding.x = 3.0;
+    ui.spacing_mut().item_spacing.x = 6.0;
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             match model.update.as_ref().filter(|update| update.quiet) {
@@ -341,9 +345,30 @@ fn footer(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
                         events.push(Event::ShowHelp);
                     }
                 }
+                settings_menu(ui, model, events);
             });
         });
     });
+}
+
+/// « Réglages » : deux cases, dans un menu qui reste ouvert quand on les coche.
+fn settings_menu(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
+    let button = ui.add(quiet_button("Réglages"));
+    Popup::menu(&button)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            let mut animations = model.settings.animations;
+            if ui.checkbox(&mut animations, "Animations").changed() {
+                events.push(Event::Animations(animations));
+            }
+            let mut preload = model.settings.preload;
+            if ui
+                .checkbox(&mut preload, "Préparer Android à l'avance")
+                .changed()
+            {
+                events.push(Event::Preload(preload));
+            }
+        });
 }
 
 fn missing_app(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {

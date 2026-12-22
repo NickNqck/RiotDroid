@@ -5,6 +5,7 @@ use riotdroid::app::NOT_INSTALLED;
 use riotdroid::launcher::model::{
     Available, Effect, Event, Facts, Model, Request, RowStatus, Screen, SITE,
 };
+use riotdroid::settings::Settings;
 use riotdroid::state::{Phase, State};
 use riotdroid::update::Version;
 
@@ -616,4 +617,36 @@ fn open_site_asks_the_window() {
         SITE,
         "https://www.apkmirror.com/apk/riot-games-inc/league-friends/"
     );
+}
+
+#[test]
+fn settings_are_changed_and_saved() {
+    let mut model = model();
+    assert_eq!(model.settings, Settings::default());
+    let without_animations = Settings {
+        animations: false,
+        preload: true,
+    };
+    assert_eq!(
+        model.handle(Event::Animations(false)),
+        Some(Effect::SaveSettings(without_animations))
+    );
+    assert_eq!(model.settings, without_animations);
+    let nothing = Settings {
+        animations: false,
+        preload: false,
+    };
+    assert_eq!(
+        model.handle(Event::Preload(false)),
+        Some(Effect::SaveSettings(nothing))
+    );
+    assert_eq!(model.settings, nothing);
+    // Ni un travail, ni un compte ouvert, ni une liste illisible ne les bloquent.
+    model.started(Request::InstallApp);
+    assert!(model.handle(Event::Animations(true)).is_some());
+    let mut model = Model::new(Facts {
+        accounts: Err("illisible".into()),
+        ..facts(&[])
+    });
+    assert!(model.handle(Event::Preload(false)).is_some());
 }

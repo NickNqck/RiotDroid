@@ -92,33 +92,38 @@ impl Publisher {
         let _ = std::fs::remove_file(&self.path);
     }
 
-    /// Fichier temporaire dans le même dossier, puis renommage.
     fn write(&self, state: &State) -> anyhow::Result<()> {
-        let dir = match self.path.parent() {
-            Some(d) if !d.as_os_str().is_empty() => d,
-            _ => Path::new("."),
-        };
-        std::fs::create_dir_all(dir)?;
         let text = toml::to_string(&Content {
             phase: state.phase.word().to_string(),
             account: state.account.clone(),
             message: state.message.clone(),
         })?;
-        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        tmp.write_all(text.as_bytes())?;
-        // Sous Windows, le renommage peut être refusé pendant que la fenêtre
-        // lit le fichier : sa lecture est brève, on réessaie.
-        for _ in 0..PERSIST_TRIES {
-            match tmp.persist(&self.path) {
-                Ok(_) => break,
-                Err(e) if e.error.kind() == ErrorKind::PermissionDenied => {
-                    tmp = e.file;
-                    thread::sleep(PERSIST_PAUSE);
-                }
-                Err(e) => return Err(e.error.into()),
+        write_atomically(&self.path, &text)
+    }
+}
+
+/// Fichier temporaire dans le même dossier, puis renommage.
+pub(crate) fn write_atomically(path: &Path, text: &str) -> anyhow::Result<()> {
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(text.as_bytes())?;
+    // Sous Windows, le renommage peut être refusé pendant qu'un autre programme
+    // lit le fichier : sa lecture est brève, on réessaie.
+    let mut tries = 1;
+    loop {
+        match tmp.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.error.kind() == ErrorKind::PermissionDenied && tries < PERSIST_TRIES => {
+                tries += 1;
+                tmp = e.file;
+                thread::sleep(PERSIST_PAUSE);
             }
+            Err(e) => return Err(e.error.into()),
         }
-        Ok(())
     }
 }
 

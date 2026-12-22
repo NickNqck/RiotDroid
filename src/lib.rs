@@ -23,6 +23,7 @@ pub mod menu;
 pub mod prerequis;
 pub mod runner;
 pub mod sdk;
+pub mod settings;
 pub mod setup;
 pub mod shortcut;
 pub mod state;

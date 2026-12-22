@@ -132,6 +132,7 @@ mod app {
         Available, Effect, Event, Facts, Model, Notice, Request, BUSY, SITE,
     };
     use riotdroid::launcher::view;
+    use riotdroid::settings::{settings_path, Settings};
     use riotdroid::state::{self, state_path, Phase, Publisher};
     use riotdroid::update::{self, Offer, Version};
     use std::fs::File;
@@ -165,6 +166,8 @@ mod app {
         pub config: PathBuf,
         /// Dossier de `comptes.toml`.
         pub config_dir: PathBuf,
+        /// `reglages.toml`.
+        pub settings: PathBuf,
         /// `riotdroid.exe`.
         pub console: PathBuf,
         /// Ce programme. Lu au départ : une mise à jour change son nom.
@@ -179,6 +182,7 @@ mod app {
             Ok(Paths {
                 config: default_config_path(),
                 config_dir: accounts.parent().context(NO_DIR)?.to_path_buf(),
+                settings: settings_path().context(NO_DIR)?,
                 console: window.with_file_name(CONSOLE_PROGRAM),
                 window,
                 sources: Sources {
@@ -340,6 +344,7 @@ mod app {
             let camera = paths.camera();
             let mut model = Model::new(paths.facts(camera));
             model.outside_work = outside_work;
+            model.settings = Settings::load(&paths.settings);
             App {
                 model,
                 paths,
@@ -425,6 +430,13 @@ mod app {
                     }
                 }
                 Effect::ClearFailure => self.paths.clear_failure(),
+                Effect::SaveSettings(settings) => {
+                    if let Err(e) = settings.save(&self.paths.settings) {
+                        self.notify(format!(
+                            "Les réglages n'ont pas pu être enregistrés : {e:#}"
+                        ));
+                    }
+                }
                 Effect::OpenSite => {
                     allow_foreground();
                     if open_url(SITE).is_err() {
@@ -678,6 +690,7 @@ mod app {
                 },
                 config: dir.join("config.toml"),
                 config_dir: dir.to_path_buf(),
+                settings: dir.join("reglages.toml"),
                 console: dir.join(CONSOLE_PROGRAM),
                 window: dir.join("riotdroidw.exe"),
             }
@@ -752,6 +765,33 @@ mod app {
 
         fn notice(app: &App) -> Option<&str> {
             app.model.notice.as_ref().map(|n| n.text.as_str())
+        }
+
+        #[test]
+        fn settings_are_read_at_opening_and_saved_on_click() {
+            let (dir, paths) = folder(true, "");
+            let file = dir.path().join("reglages.toml");
+            std::fs::write(&file, "animations = false\n").unwrap();
+            let mut app = App::new(paths, None, no_pick());
+            assert!(!app.model.settings.animations);
+            send(&mut app, Event::Preload(false));
+            let saved = Settings::load(&file);
+            assert_eq!((saved.animations, saved.preload), (false, false));
+            assert_eq!(notice(&app), None);
+        }
+
+        #[test]
+        fn unsaved_settings_are_told() {
+            let (dir, paths) = folder(true, "");
+            // Un dossier à la place du fichier : l'écriture échoue.
+            std::fs::create_dir(dir.path().join("reglages.toml")).unwrap();
+            let mut app = App::new(paths, None, no_pick());
+            send(&mut app, Event::Animations(false));
+            let text = notice(&app).unwrap();
+            assert!(
+                text.starts_with("Les réglages n'ont pas pu être enregistrés"),
+                "{text}"
+            );
         }
 
         #[test]

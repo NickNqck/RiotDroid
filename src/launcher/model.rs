@@ -7,6 +7,7 @@ use crate::accounts::{validate_name, Registry};
 use crate::app::NOT_INSTALLED;
 use crate::camera_install::InstallState;
 use crate::menu::{select_new, CLOSE_PROMPT};
+use crate::settings::Settings;
 use crate::state::{Phase, State};
 use crate::update::Version;
 
@@ -116,6 +117,10 @@ pub enum Event {
     Later,
     Setup,
     DismissNotice,
+    /// La case « Animations ».
+    Animations(bool),
+    /// La case « Préparer Android à l'avance ».
+    Preload(bool),
 }
 
 /// Ce que la fenêtre doit faire après un événement.
@@ -127,6 +132,8 @@ pub enum Effect {
     ClearFailure,
     /// Ouvrir `SITE` dans le navigateur.
     OpenSite,
+    /// Enregistrer `reglages.toml`.
+    SaveSettings(Settings),
 }
 
 /// Ce qu'une ligne de compte affiche.
@@ -174,6 +181,8 @@ pub struct Model {
     pub screen: Screen,
     pub notice: Option<Notice>,
     pub update: Option<Available>,
+    /// Les cases de « Réglages » ; la fenêtre les lit à son ouverture.
+    pub settings: Settings,
     /// Un travail lancé par une autre fenêtre, fermée depuis, dure encore.
     pub outside_work: bool,
     /// Programmes lancés et pas encore terminés.
@@ -210,6 +219,7 @@ impl Model {
             },
             notice: None,
             update: None,
+            settings: Settings::default(),
             outside_work: false,
             running: Vec::new(),
             clicked: None,
@@ -372,6 +382,15 @@ impl Model {
                     .and_then(|s| s.message.as_deref())
                     .map(Notice::from_message);
                 (failure == Some(notice)).then_some(Effect::ClearFailure)
+            }
+            // Toujours permis : ni un travail ni un compte ouvert n'en dépendent.
+            Event::Animations(on) => {
+                self.settings.animations = on;
+                Some(Effect::SaveSettings(self.settings))
+            }
+            Event::Preload(on) => {
+                self.settings.preload = on;
+                Some(Effect::SaveSettings(self.settings))
             }
         }
     }

@@ -1,6 +1,6 @@
 //! Dessin de la fenêtre des comptes, sans écran : clics, saisie et textes.
 
-use egui::accesskit::Role;
+use egui::accesskit::{Role, Toggled};
 use egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, HarnessBuilder};
@@ -9,6 +9,7 @@ use riotdroid::app::NOT_INSTALLED;
 use riotdroid::camera_install::InstallState;
 use riotdroid::launcher::model::{Available, Event, Facts, Model, Request, Screen};
 use riotdroid::launcher::view;
+use riotdroid::settings::Settings;
 use riotdroid::state::{Phase, State};
 use riotdroid::update::Version;
 
@@ -602,7 +603,7 @@ fn bottom_buttons_do_not_overlap() {
         quiet: true,
     });
     let h = harness(model);
-    let labels = [INSTALL, HELP, line.as_str()];
+    let labels = [INSTALL, HELP, "Réglages", line.as_str()];
     for (i, label) in labels.iter().enumerate() {
         assert!(inside_window(&h, label), "{label}");
         for other in &labels[i + 1..] {
@@ -627,5 +628,65 @@ fn worst_case_with_the_missing_app_stays_usable() {
     click(&mut h, ADD);
     for label in ["Nom du compte", "Créer et ouvrir", "Annuler"] {
         assert_above_footer(&h, label);
+    }
+}
+
+const SETTINGS: &str = "Réglages";
+const ANIMATIONS: &str = "Animations";
+const PRELOAD: &str = "Préparer Android à l'avance";
+
+fn checked(h: &Harness<'_, App>, label: &str) -> bool {
+    h.get_by_label(label).accesskit_node().toggled() == Some(Toggled::True)
+}
+
+#[test]
+fn settings_show_both_boxes_in_their_state() {
+    for size in SIZES {
+        for (animations, preload) in [(true, true), (false, true), (true, false)] {
+            let mut model = app_model(&["Test"], Some(true));
+            model.settings = Settings {
+                animations,
+                preload,
+            };
+            let mut h = sized(size, model);
+            assert!(!shows(&h, ANIMATIONS));
+            click(&mut h, SETTINGS);
+            assert_eq!(checked(&h, ANIMATIONS), animations);
+            assert_eq!(checked(&h, PRELOAD), preload);
+            for label in [ANIMATIONS, PRELOAD] {
+                assert!(inside(&h, label, size), "{size:?} {label}");
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_stay_open_while_boxes_are_clicked() {
+    let mut h = harness(model());
+    click(&mut h, SETTINGS);
+    click(&mut h, ANIMATIONS);
+    assert!(!checked(&h, ANIMATIONS));
+    click(&mut h, PRELOAD);
+    assert!(!checked(&h, PRELOAD));
+    assert_eq!(
+        h.state().events,
+        [Event::Animations(false), Event::Preload(false)]
+    );
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!shows(&h, ANIMATIONS));
+    assert_eq!(h.state().events.len(), 2);
+}
+
+#[test]
+fn settings_stay_active_during_work_and_with_an_open_account() {
+    let mut working = model();
+    working.started(Request::InstallApp);
+    for model in [working, Model::new(open_on(&["Test"], "Test"))] {
+        let mut h = harness(model);
+        assert!(!disabled(&h, SETTINGS));
+        click(&mut h, SETTINGS);
+        assert!(!disabled(&h, ANIMATIONS));
+        assert!(!disabled(&h, PRELOAD));
     }
 }
