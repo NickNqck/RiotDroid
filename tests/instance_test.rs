@@ -357,3 +357,17 @@ fn claim_removes_only_its_own_file() {
     instance.claim().remove_file();
     assert!(!path.exists());
 }
+
+#[test]
+fn is_open_follows_the_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("absent").join("instance.toml");
+    assert!(!is_open(&path));
+    assert!(!path.parent().unwrap().exists(), "rien n'est créé");
+    let instance = Instance::start(&path).unwrap();
+    assert!(is_open(&path));
+    drop(instance);
+    assert!(!is_open(&path));
+    // Le verrou n'est pas gardé.
+    Instance::start(&path).unwrap();
+}

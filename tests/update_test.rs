@@ -1,0 +1,646 @@
+use riotdroid::instance::Instance;
+use riotdroid::runner::{CommandRunner, FakeRunner, Output, SystemRunner};
+use riotdroid::update::*;
+use sha2::{Digest, Sha256};
+use std::ffi::{OsStr, OsString};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const DELAY: Duration = Duration::from_secs(3);
+const OLD: &[u8] = b"ancien programme";
+const NEW: &[u8] = b"nouveau programme";
+const ACCOUNTS: &str =
+    "[[compte]]\nnom = \"Test\"\nutilisateur = 10\n\n[[compte]]\nnom = \"Élise\"\nutilisateur = 11\n";
+const CONFIG: &str = "# mes réglages\ngrpc_port = 9000\n";
+
+fn v(text: &str) -> Version {
+    text.parse().unwrap()
+}
+
+fn sha(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Serveur local qui répond à une seule demande par `answer`. Rend son adresse
+/// et les chemins demandés.
+fn serve(answer: impl FnOnce(TcpStream) + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let seen = paths.clone();
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let path = request.split(' ').nth(1).unwrap_or_default().to_string();
+            seen.lock().unwrap().push(path);
+            answer(stream);
+        }
+    });
+    (base, paths)
+}
+
+fn serve_body(status: &str, body: &[u8]) -> (String, Arc<Mutex<Vec<String>>>) {
+    let mut reply = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    reply.extend_from_slice(body);
+    serve(move |mut stream| {
+        let _ = stream.write_all(&reply);
+    })
+}
+
+fn version_toml(version: &str, sha256: &str, size: u64) -> String {
+    // Mêmes lignes que `installateur/construire.sh`.
+    format!("version = \"{version}\"\nsha256 = \"{sha256}\"\ntaille = {size}\n")
+}
+
+fn fetch(status: &str, body: &str) -> anyhow::Result<Latest> {
+    let (base, _) = serve_body(status, body.as_bytes());
+    fetch_latest(&base, DELAY)
+}
+
+// --- Versions et recherche --------------------------------------------------
+
+#[test]
+fn version_parsing() {
+    assert_eq!(v("1.10.0"), Version(1, 10, 0));
+    assert!(v("1.10.0") > v("1.9.9"));
+    assert!(v("2.0.0") > v("1.99.99"));
+    assert_eq!(v("1.10.0").to_string(), "1.10.0");
+    for bad in [
+        "",
+        "1.0",
+        "1.0.0.0",
+        "v1.0.0",
+        "1.0.0-beta",
+        "1.0.0/../x",
+        "+1.0.0",
+        "1..0",
+        "1.0.0 ",
+        "01.0.0",
+        "1.0.4294967296",
+        "1.0.٣",
+    ] {
+        assert!(bad.parse::<Version>().is_err(), "{bad:?}");
+    }
+    assert_eq!(current().to_string(), env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
+fn fetch_reads_the_latest() {
+    let sha256 = "aB".repeat(32);
+    let (base, paths) = serve_body("200 OK", version_toml("1.1.0", &sha256, 1234).as_bytes());
+    assert_eq!(
+        fetch_latest(&base, DELAY).unwrap(),
+        Latest {
+            version: Version(1, 1, 0),
+            sha256,
+            size: 1234
+        }
+    );
+    assert_eq!(*paths.lock().unwrap(), ["/latest/download/version.toml"]);
+}
+
+#[test]
+fn fetch_rejects_html_page() {
+    let sha256 = "a".repeat(64);
+    let good = version_toml("1.1.0", &sha256, 100_000_000);
+    assert!(fetch("200 OK", &good).is_ok());
+    assert!(fetch("200 OK", "<!DOCTYPE html><html>Connexion à l'hôtel</html>").is_err());
+    assert!(fetch("404 Not Found", &good).is_err());
+    for bad in [
+        version_toml("1.1.0", &"a".repeat(63), 10),
+        version_toml("1.1.0", &"g".repeat(64), 10),
+        version_toml("1.1.0", &sha256, 100_000_001),
+        version_toml("1.1.0", &sha256, 0),
+        version_toml("1.1.0/../..", &sha256, 10),
+        format!("{good}# {}\n", "x".repeat(4096)),
+    ] {
+        assert!(fetch("200 OK", &bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn fetch_rejects_slow_server() {
+    // Muet, puis au compte-gouttes : le délai vaut pour toute la réponse.
+    let silent = |stream: TcpStream| {
+        std::thread::sleep(Duration::from_secs(10));
+        drop(stream);
+    };
+    let drip = |mut stream: TcpStream| {
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n");
+        while stream.write_all(b"#").is_ok() {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    };
+    for base in [serve(silent).0, serve(drip).0] {
+        let begin = Instant::now();
+        assert!(fetch_latest(&base, DELAY).is_err());
+        assert!(begin.elapsed() < Duration::from_secs(4));
+    }
+}
+
+#[test]
+fn offer_cases() {
+    let (old, new, newer) = (v("1.0.0"), v("1.1.0"), v("1.2.0"));
+    assert_eq!(offer(old, new, None), Offer::Ask);
+    assert_eq!(offer(old, new, Some(new)), Offer::Remind);
+    assert_eq!(offer(old, newer, Some(new)), Offer::Ask);
+    assert_eq!(offer(old, old, None), Offer::Nothing);
+    assert_eq!(offer(new, old, None), Offer::Nothing);
+    assert_eq!(offer(new, new, Some(new)), Offer::Nothing);
+}
+
+#[test]
+fn skipped_version_is_remembered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("RiotDroid");
+    assert_eq!(skipped(&dir), None);
+    skip(&dir, v("1.1.0")).unwrap();
+    assert_eq!(skipped(&dir), Some(v("1.1.0")));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("maj.toml")).unwrap(),
+        "ignoree = \"1.1.0\"\n"
+    );
+    skip(&dir, v("1.2.0")).unwrap();
+    assert_eq!(skipped(&dir), Some(v("1.2.0")));
+    std::fs::write(dir.join("maj.toml"), "abîmé").unwrap();
+    assert_eq!(skipped(&dir), None);
+}
+
+// --- Pose -------------------------------------------------------------------
+
+/// Copie installée, avec ses comptes, dans des dossiers temporaires.
+struct Pc {
+    _tmp: tempfile::TempDir,
+    program: PathBuf,
+    config: PathBuf,
+}
+
+impl Pc {
+    fn new() -> Pc {
+        let tmp = tempfile::tempdir().unwrap();
+        let program = tmp.path().join("Programs é").join("RiotDroid");
+        let config = tmp.path().join("Roaming").join("RiotDroid");
+        std::fs::create_dir_all(&program).unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(program.join("riotdroid.exe"), OLD).unwrap();
+        std::fs::write(program.join("Desinstaller.exe"), "").unwrap();
+        std::fs::write(config.join("comptes.toml"), ACCOUNTS).unwrap();
+        std::fs::write(config.join("config.toml"), CONFIG).unwrap();
+        Pc {
+            _tmp: tmp,
+            program,
+            config,
+        }
+    }
+
+    fn exe(&self) -> PathBuf {
+        self.program.join("riotdroid.exe")
+    }
+
+    fn read(&self, name: &str) -> Vec<u8> {
+        std::fs::read(self.program.join(name)).unwrap()
+    }
+
+    /// Met à jour vers la 1.1.0, servie avec le contenu `NEW`.
+    fn apply(&self, r: &dyn CommandRunner) -> anyhow::Result<()> {
+        self.apply_latest(r, &latest(v("1.1.0")))
+    }
+
+    fn apply_latest(&self, r: &dyn CommandRunner, latest: &Latest) -> anyhow::Result<()> {
+        let (base, _) = serve_body("200 OK", NEW);
+        apply(r, &base, &self.exe(), &self.config, latest)
+    }
+
+    /// L'ancien programme marche toujours, les comptes n'ont pas bougé et il ne
+    /// reste rien de l'essai.
+    fn assert_untouched(&self) {
+        assert_eq!(self.read("riotdroid.exe"), OLD);
+        let mut names: Vec<_> = std::fs::read_dir(&self.program)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Desinstaller.exe", "riotdroid.exe"]);
+        self.assert_accounts_untouched();
+    }
+
+    fn assert_accounts_untouched(&self) {
+        let read = |name: &str| std::fs::read(self.config.join(name)).unwrap();
+        assert_eq!(read("comptes.toml"), ACCOUNTS.as_bytes());
+        assert_eq!(read("config.toml"), CONFIG.as_bytes());
+    }
+}
+
+fn latest(version: Version) -> Latest {
+    Latest {
+        version,
+        sha256: sha(NEW),
+        size: NEW.len() as u64,
+    }
+}
+
+fn out(status: i32, stdout: &str) -> Output {
+    Output {
+        status,
+        stdout: stdout.to_string(),
+        stderr: String::new(),
+    }
+}
+
+/// Nouveau programme qui répond `version` et `accounts`.
+fn new_exe(version: &str, accounts: Output) -> FakeRunner {
+    let r = FakeRunner::new();
+    r.expect("riotdroid.nouveau.exe", &["--version"], out(0, version));
+    r.expect("riotdroid.nouveau.exe", &["comptes"], accounts);
+    r.expect("reg", &["add"], out(0, ""));
+    r
+}
+
+fn good_exe() -> FakeRunner {
+    new_exe("riotdroid 1.1.0\r\n", out(0, "Test\r\nÉlise\r\n"))
+}
+
+#[test]
+fn apply_swaps_after_checks() {
+    let pc = Pc::new();
+    let r = good_exe();
+    let (base, paths) = serve_body("200 OK", NEW);
+    apply(&r, &base, &pc.exe(), &pc.config, &latest(v("1.1.0"))).unwrap();
+    assert_eq!(pc.read("riotdroid.exe"), NEW);
+    assert_eq!(pc.read("riotdroid.ancien.exe"), OLD);
+    assert!(!pc.program.join("riotdroid.nouveau.exe").exists());
+    assert_eq!(*paths.lock().unwrap(), ["/download/v1.1.0/riotdroid.exe"]);
+    let (_, reg) = r.calls().pop().unwrap();
+    let expected = [
+        "add",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\RiotDroid",
+        "/v",
+        "DisplayVersion",
+        "/t",
+        "REG_SZ",
+        "/d",
+        "1.1.0",
+        "/f",
+    ];
+    assert_eq!(reg, expected.map(OsString::from));
+
+    clean_old(&pc.exe());
+    assert!(!pc.program.join("riotdroid.ancien.exe").exists());
+    clean_old(&pc.exe());
+    assert_eq!(pc.read("riotdroid.exe"), NEW);
+}
+
+#[test]
+fn apply_succeeds_without_the_registry() {
+    let pc = Pc::new();
+    let r = FakeRunner::new();
+    r.expect(
+        "riotdroid.nouveau.exe",
+        &["--version"],
+        out(0, "riotdroid 1.1.0\n"),
+    );
+    r.expect(
+        "riotdroid.nouveau.exe",
+        &["comptes"],
+        out(0, "Test\nÉlise\n"),
+    );
+    pc.apply(&r).unwrap();
+    assert_eq!(pc.read("riotdroid.exe"), NEW);
+}
+
+#[test]
+fn apply_backs_up_accounts() {
+    let pc = Pc::new();
+    pc.apply(&good_exe()).unwrap();
+    let saved = pc.config.join("sauvegardes").join(current().to_string());
+    let read = |name: &str| std::fs::read(saved.join(name)).unwrap();
+    assert_eq!(read("comptes.toml"), ACCOUNTS.as_bytes());
+    assert_eq!(read("config.toml"), CONFIG.as_bytes());
+    pc.assert_accounts_untouched();
+}
+
+#[test]
+fn apply_stops_without_a_backup() {
+    let pc = Pc::new();
+    // Un fichier à la place du dossier des sauvegardes.
+    std::fs::write(pc.config.join("sauvegardes"), "").unwrap();
+    assert!(pc.apply(&good_exe()).is_err());
+    pc.assert_untouched();
+}
+
+#[test]
+fn apply_without_any_account() {
+    let pc = Pc::new();
+    std::fs::remove_file(pc.config.join("comptes.toml")).unwrap();
+    std::fs::remove_file(pc.config.join("config.toml")).unwrap();
+    pc.apply(&new_exe("riotdroid 1.1.0\n", out(0, "Aucun compte.\n")))
+        .unwrap();
+    assert_eq!(pc.read("riotdroid.exe"), NEW);
+    assert!(!pc.config.join("comptes.toml").exists());
+}
+
+#[test]
+fn apply_refuses_unreadable_accounts() {
+    let pc = Pc::new();
+    std::fs::write(pc.config.join("comptes.toml"), "abîmé").unwrap();
+    let err = pc
+        .apply(&new_exe("riotdroid 1.1.0\n", out(0, "Aucun compte.\n")))
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("comptes.toml illisible"));
+    assert_eq!(pc.read("riotdroid.exe"), OLD);
+    assert_eq!(
+        std::fs::read(pc.config.join("comptes.toml")).unwrap(),
+        "abîmé".as_bytes()
+    );
+}
+
+#[test]
+fn apply_refuses_bad_hash() {
+    let pc = Pc::new();
+    let r = good_exe();
+    let mut bad = latest(v("1.1.0"));
+    bad.sha256 = "0".repeat(64);
+    let err = format!("{:#}", pc.apply_latest(&r, &bad).unwrap_err());
+    assert!(
+        err.contains("corrompu") && err.contains("riotdroid maj"),
+        "{err}"
+    );
+    assert!(!err.contains("setup"), "{err}");
+    pc.assert_untouched();
+    let launched =
+        |(program, _): &(PathBuf, Vec<OsString>)| program.ends_with("riotdroid.nouveau.exe");
+    assert!(
+        !r.calls().iter().any(launched),
+        "programme non vérifié lancé"
+    );
+}
+
+#[test]
+fn apply_refuses_interrupted_download() {
+    let pc = Pc::new();
+    let (base, _) = serve(|mut stream| {
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 17\r\n\r\nnouveau");
+    });
+    let latest = latest(v("1.1.0"));
+    assert!(apply(&good_exe(), &base, &pc.exe(), &pc.config, &latest).is_err());
+    pc.assert_untouched();
+}
+
+#[test]
+fn apply_refuses_wrong_version() {
+    for r in [
+        new_exe("riotdroid 1.0.9\n", out(0, "Test\nÉlise\n")),
+        new_exe("autre 1.1.0\n", out(0, "Test\nÉlise\n")),
+        new_exe("riotdroid 1.1.0-beta\n", out(0, "Test\nÉlise\n")),
+    ] {
+        let pc = Pc::new();
+        assert!(pc.apply(&r).is_err());
+        pc.assert_untouched();
+    }
+}
+
+#[test]
+fn apply_refuses_when_accounts_differ() {
+    let version = "riotdroid 1.1.0\n";
+    for accounts in [
+        out(0, "Test\n"),
+        out(0, "Test\nElise\n"),
+        out(0, "Test\nÉlise\nSmurf\n"),
+        out(0, "Aucun compte.\n"),
+        out(1, "Test\nÉlise\n"),
+    ] {
+        let pc = Pc::new();
+        assert!(pc.apply(&new_exe(version, accounts)).is_err());
+        pc.assert_untouched();
+    }
+    // Aucune réponse programmée : le nouveau programme ne démarre pas.
+    let pc = Pc::new();
+    assert!(pc.apply(&FakeRunner::new()).is_err());
+    pc.assert_untouched();
+}
+
+/// Lance `then` après la liste des comptes, dernier contrôle avant l'échange.
+struct AfterChecks<F: Fn()> {
+    inner: FakeRunner,
+    then: F,
+}
+
+impl<F: Fn()> CommandRunner for AfterChecks<F> {
+    fn run(
+        &self,
+        program: &Path,
+        args: &[&OsStr],
+        env: &[(&str, &OsStr)],
+    ) -> anyhow::Result<Output> {
+        let out = self.inner.run(program, args, env);
+        if args == [OsStr::new("comptes")] {
+            (self.then)();
+        }
+        out
+    }
+
+    fn run_with_stdin(
+        &self,
+        _: &Path,
+        _: &[&OsStr],
+        _: &[(&str, &OsStr)],
+        _: &str,
+    ) -> anyhow::Result<Output> {
+        unreachable!()
+    }
+
+    fn run_interactive(&self, _: &Path, _: &[&OsStr], _: &[(&str, &OsStr)]) -> anyhow::Result<i32> {
+        unreachable!()
+    }
+
+    fn spawn(
+        &self,
+        _: &Path,
+        _: &[&OsStr],
+        _: &[(&str, &OsStr)],
+        _: Option<&Path>,
+    ) -> anyhow::Result<Child> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn apply_rolls_back_failed_swap() {
+    let pc = Pc::new();
+    let new = pc.program.join("riotdroid.nouveau.exe");
+    // Un antivirus retire le nouveau programme : le second renommage échoue.
+    let r = AfterChecks {
+        inner: good_exe(),
+        then: || std::fs::remove_file(&new).unwrap(),
+    };
+    assert!(pc.apply(&r).is_err());
+    pc.assert_untouched();
+}
+
+/// Un antivirus examine le nouveau programme juste après son essai.
+#[cfg(windows)]
+#[test]
+fn apply_waits_for_a_file_held_by_windows() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let hold = |file: PathBuf, time: Duration| {
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(file)
+            .unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(time);
+            drop(held);
+        });
+    };
+    // Un instant : la mise à jour réussit. Trop longtemps : l'ancien reste.
+    for (seconds, updated) in [(1, true), (5, false)] {
+        let pc = Pc::new();
+        let new = pc.program.join("riotdroid.nouveau.exe");
+        let r = AfterChecks {
+            inner: good_exe(),
+            then: || hold(new.clone(), Duration::from_secs(seconds)),
+        };
+        assert_eq!(pc.apply(&r).is_ok(), updated);
+        if updated {
+            assert_eq!(pc.read("riotdroid.exe"), NEW);
+        } else {
+            pc.assert_untouched();
+        }
+    }
+}
+
+#[test]
+fn apply_keeps_the_program_when_the_old_name_is_taken() {
+    let pc = Pc::new();
+    // Un dossier porte le nom : ni supprimé, ni remplacé.
+    let old = pc.program.join("riotdroid.ancien.exe");
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join("x"), "").unwrap();
+    assert!(pc.apply(&good_exe()).is_err());
+    assert_eq!(pc.read("riotdroid.exe"), OLD);
+    assert!(!pc.program.join("riotdroid.nouveau.exe").exists());
+}
+
+#[test]
+fn apply_survives_leftovers() {
+    let pc = Pc::new();
+    for name in [
+        "riotdroid.nouveau.exe",
+        "riotdroid.nouveau.exe.part",
+        "riotdroid.ancien.exe",
+    ] {
+        std::fs::write(pc.program.join(name), "reste").unwrap();
+    }
+    pc.apply(&good_exe()).unwrap();
+    assert_eq!(pc.read("riotdroid.exe"), NEW);
+    assert_eq!(pc.read("riotdroid.ancien.exe"), OLD);
+    assert!(!pc.program.join("riotdroid.nouveau.exe").exists());
+    assert!(!pc.program.join("riotdroid.nouveau.exe.part").exists());
+}
+
+#[test]
+fn only_one_update_at_a_time() {
+    let pc = Pc::new();
+    // Même verrou que l'instance : `maj.lock`, à côté de `maj.toml`.
+    let held = Instance::start(&pc.config.join("maj.toml")).unwrap();
+    let r = good_exe();
+    let err = pc.apply(&r).unwrap_err();
+    assert_eq!(err.to_string(), "Une mise à jour est déjà en cours.");
+    assert!(r.calls().is_empty());
+    pc.assert_untouched();
+    drop(held);
+    pc.apply(&r).unwrap();
+}
+
+#[test]
+fn second_yes_does_not_update_again() {
+    let pc = Pc::new();
+    pc.apply(&good_exe()).unwrap();
+    let saved = pc.config.join("sauvegardes").join(current().to_string());
+    std::fs::write(saved.join("comptes.toml"), "première copie").unwrap();
+    // Un autre RiotDroid, encore en 1.0.0, avait posé la même question.
+    let r = good_exe();
+    r.expect("riotdroid.exe", &["--version"], out(0, "riotdroid 1.1.0\n"));
+    apply(
+        &r,
+        "http://127.0.0.1:1",
+        &pc.exe(),
+        &pc.config,
+        &latest(v("1.1.0")),
+    )
+    .unwrap();
+    assert_eq!(pc.read("riotdroid.exe"), NEW);
+    assert_eq!(pc.read("riotdroid.ancien.exe"), OLD);
+    assert_eq!(
+        std::fs::read_to_string(saved.join("comptes.toml")).unwrap(),
+        "première copie"
+    );
+}
+
+#[test]
+fn only_the_installed_copy_is_updated() {
+    let pc = Pc::new();
+    let latest = latest(v("1.1.0"));
+    let old = pc.program.join("riotdroid.ancien.exe");
+    std::fs::write(&old, OLD).unwrap();
+    assert!(apply(&good_exe(), "http://127.0.0.1:1", &old, &pc.config, &latest).is_err());
+    std::fs::remove_file(&old).unwrap();
+    std::fs::remove_file(pc.program.join("Desinstaller.exe")).unwrap();
+    let err = pc.apply(&good_exe()).unwrap_err();
+    assert!(err.to_string().contains("installateur"), "{err}");
+    assert_eq!(pc.read("riotdroid.exe"), OLD);
+    assert!(!pc.config.join("sauvegardes").exists());
+}
+
+/// Le vrai programme, copié sous le nom d'essai, répond ce que `apply` attend.
+#[test]
+fn real_program_passes_the_version_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    let copy = tmp.path().join("riotdroid.nouveau.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_riotdroid"), &copy).unwrap();
+    let version = SystemRunner
+        .run(&copy, &[OsStr::new("--version")], &[])
+        .unwrap();
+    let pc = Pc::new();
+    pc.apply_latest(
+        &new_exe(&version.stdout, out(0, "Test\nÉlise\n")),
+        &latest(current()),
+    )
+    .unwrap();
+}
+
+/// `comptes` lit un dossier temporaire (`XDG_CONFIG_HOME`), jamais le vrai.
+#[cfg(target_os = "linux")]
+#[test]
+fn real_program_passes_the_accounts_check() {
+    for with_accounts in [true, false] {
+        let pc = Pc::new();
+        if !with_accounts {
+            std::fs::remove_file(pc.config.join("comptes.toml")).unwrap();
+        }
+        let list = SystemRunner
+            .run(
+                Path::new(env!("CARGO_BIN_EXE_riotdroid")),
+                &[OsStr::new("comptes")],
+                &[("XDG_CONFIG_HOME", pc.config.parent().unwrap().as_os_str())],
+            )
+            .unwrap();
+        assert_eq!(list.stdout.contains("Élise"), with_accounts);
+        pc.apply(&new_exe("riotdroid 1.1.0\n", list)).unwrap();
+    }
+}

@@ -25,6 +25,7 @@ pub mod setup;
 pub mod shortcut;
 pub mod switch;
 pub mod title;
+pub mod update;
 pub mod users;
 pub mod window;
 pub use flow::run_all;

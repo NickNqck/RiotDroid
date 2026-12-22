@@ -119,7 +119,7 @@ impl Inbox {
 
 /// Prend le verrou à côté de `path` ; `None` si un autre RiotDroid le tient.
 /// Il est rendu à la fermeture du fichier. (`File::try_lock` demande Rust 1.89.)
-fn lock(path: &Path) -> std::io::Result<Option<File>> {
+pub(crate) fn lock(path: &Path) -> std::io::Result<Option<File>> {
     let path = path.with_extension("lock");
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
@@ -127,6 +127,11 @@ fn lock(path: &Path) -> std::io::Result<Option<File>> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(false);
     open_locked(options, &path)
+}
+
+/// Vrai si un RiotDroid tient le verrou à côté de `path`. Ne crée rien.
+pub fn is_open(path: &Path) -> bool {
+    path.with_extension("lock").exists() && matches!(lock(path), Ok(None))
 }
 
 #[cfg(windows)]

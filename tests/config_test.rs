@@ -128,3 +128,14 @@ fn account_name_is_never_read_from_file() {
     std::fs::write(&path, "account_name = \"x\"\n").unwrap();
     assert_eq!(Config::load_or_default(&path).unwrap().account_name, None);
 }
+
+#[test]
+fn config_without_maj_is_enabled() {
+    assert!(Config::default().maj);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "grpc_port = 9000\n").unwrap();
+    assert!(Config::load_or_default(&path).unwrap().maj);
+    std::fs::write(&path, "maj = false\n").unwrap();
+    assert!(!Config::load_or_default(&path).unwrap().maj);
+}

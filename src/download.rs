@@ -7,6 +7,11 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// Le fichier reçu n'a pas l'empreinte attendue.
+#[derive(Debug, thiserror::Error)]
+#[error("Téléchargement corrompu, relance `riotdroid setup`")]
+pub struct Corrupted;
+
 fn part_path(dest: &Path) -> PathBuf {
     let mut name = dest.as_os_str().to_owned();
     name.push(".part");
@@ -87,7 +92,7 @@ pub fn download_verified(
         if verify_sha256(&part, sha256_hex)? {
             Ok(())
         } else {
-            bail!("Téléchargement corrompu, relance `riotdroid setup`")
+            bail!(Corrupted)
         }
     });
     match result {

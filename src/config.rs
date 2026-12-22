@@ -23,6 +23,8 @@ pub struct Config {
     pub camera: bool,
     /// Côté de cette zone, en pixels réels (200 à 1000).
     pub camera_zone: u32,
+    /// Cherche une mise à jour de RiotDroid au lancement.
+    pub maj: bool,
     /// Webcam de l'émulateur à utiliser (déterminée à l'exécution, jamais lue du fichier).
     #[serde(skip)]
     pub camera_webcam: Option<String>,
@@ -49,6 +51,7 @@ impl Default for Config {
             gpu: "host".to_string(),
             camera: true,
             camera_zone: 400,
+            maj: true,
             camera_webcam: None,
             account_name: None,
         }
