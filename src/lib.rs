@@ -14,6 +14,7 @@ pub mod emulator;
 pub mod flow;
 pub mod grpc;
 pub mod input;
+pub mod installation;
 pub mod instance;
 pub mod java;
 pub mod menu;

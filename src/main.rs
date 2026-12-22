@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand};
+use directories::BaseDirs;
 use riotdroid::account_ops;
 use riotdroid::accounts::{accounts_path, Registry};
 use riotdroid::apk;
@@ -7,6 +8,7 @@ use riotdroid::camera_install;
 use riotdroid::config::{default_config_path, Config};
 use riotdroid::doctor::{run_doctor, Check};
 use riotdroid::emulator;
+use riotdroid::installation::{after_install, before_uninstall, After, DataDirs};
 use riotdroid::instance::{instance_path, join, Role};
 use riotdroid::menu::{self, select_named, Selection};
 use riotdroid::prerequis::Ready;
@@ -73,6 +75,24 @@ enum Command {
     Install {
         /// Fichier téléchargé (.apk, .xapk ou .apkm)
         fichier: PathBuf,
+    },
+    /// Commandes de l'installateur
+    #[command(hide = true)]
+    Installation {
+        #[command(subcommand)]
+        action: InstallationAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum InstallationAction {
+    /// Raccourcis et commande `riotdroid`, après la pose des fichiers
+    Apres,
+    /// Retrait avant la désinstallation
+    Retrait {
+        /// Efface aussi Android et les comptes
+        #[arg(long)]
+        donnees: bool,
     },
 }
 
@@ -172,6 +192,71 @@ fn shortcut(account: Option<&str>) -> i32 {
         println!("Raccourci créé : {}", lnk.display());
         Ok(())
     })())
+}
+
+/// Appelée par l'installateur : 0 fait, 1 échec partiel, 3 autre copie trouvée.
+fn installation_after() -> i32 {
+    let mut code = 0;
+    // Registre illisible : compté comme vide, et jamais touché.
+    let reg = registry_path()
+        .and_then(|path| Registry::load(&path))
+        .unwrap_or_else(|e| {
+            code = exit_code(Err(e));
+            Registry::default()
+        });
+    let home = BaseDirs::new().map(|d| d.home_dir().to_path_buf());
+    let done = std::env::current_exe()
+        .map_err(anyhow::Error::from)
+        .and_then(|exe| after_install(&SystemRunner, &exe, &reg, home.as_deref()));
+    match done {
+        Ok(After::Done) => code,
+        Ok(After::OtherCopy(copy)) => {
+            println!("Autre copie de RiotDroid : {}", copy.display());
+            if code == 0 {
+                3
+            } else {
+                code
+            }
+        }
+        Err(e) => exit_code(Err(e)),
+    }
+}
+
+/// Appelée par le désinstalleur : 0, ou 1 s'il y a des avertissements.
+fn installation_removal(erase: bool) -> i32 {
+    let mut warnings = Vec::new();
+    // Rien ne bloque la désinstallation : illisible, on continue sans.
+    let cfg = Config::load_or_default(&default_config_path()).unwrap_or_else(|e| {
+        warnings.push(format!("{e:#}"));
+        Config::default()
+    });
+    let reg = registry_path()
+        .and_then(|path| Registry::load(&path))
+        .unwrap_or_else(|e| {
+            warnings.push(format!("{e:#}"));
+            Registry::default()
+        });
+    let data = BaseDirs::new().map(|d| DataDirs {
+        local: d.data_local_dir().join("RiotDroid"),
+        roaming: d.config_dir().join("RiotDroid"),
+    });
+    if erase && data.is_none() {
+        warnings.push("Dossiers de données introuvables : rien n'est effacé.".to_string());
+    }
+    match std::env::current_exe() {
+        Ok(exe) => warnings.extend(before_uninstall(
+            &SystemRunner,
+            &cfg,
+            &exe,
+            &reg,
+            data.as_ref().filter(|_| erase),
+        )),
+        Err(e) => warnings.push(e.to_string()),
+    }
+    for warning in &warnings {
+        eprintln!("⚠ {warning}");
+    }
+    i32::from(!warnings.is_empty())
 }
 
 /// Installe ou retire la webcam : relance RiotDroid en administrateur, qui fait
@@ -451,6 +536,12 @@ fn main() {
         Command::Stop => stop(),
         Command::Run => run(cli.compte.as_deref(), double_click),
         Command::Install { fichier } => install(&fichier),
+        Command::Installation {
+            action: InstallationAction::Apres,
+        } => installation_after(),
+        Command::Installation {
+            action: InstallationAction::Retrait { donnees },
+        } => installation_removal(donnees),
     };
     // Fermeture normale : rien à lire, la console se ferme toute seule.
     if double_click && code != 0 {

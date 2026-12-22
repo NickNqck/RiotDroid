@@ -164,3 +164,44 @@ fn remove_shortcut_failure_is_french_error() {
     assert!(e.contains("raccourci"), "{e}");
     assert!(e.contains("Accès refusé"), "{e}");
 }
+
+#[test]
+fn account_shortcuts_lists_names_from_the_real_desktop() {
+    let r = FakeRunner::new();
+    r.expect(
+        "powershell",
+        &[],
+        out(0, "\u{feff}Test\r\nÉlise\r\n\r\n", ""),
+    );
+    assert_eq!(account_shortcuts(&r).unwrap(), ["Test", "Élise"]);
+    let args = arg_texts(&r);
+    assert!(args.contains(&LIST_SHORTCUTS_SCRIPT.to_string()));
+    assert!(LIST_SHORTCUTS_SCRIPT.contains("GetFolderPath('Desktop')"));
+    assert!(LIST_SHORTCUTS_SCRIPT.contains("'RiotDroid - *.lnk'"));
+    assert!(LIST_SHORTCUTS_SCRIPT.contains("UTF8"));
+}
+
+#[test]
+fn account_shortcuts_failure_is_french_error() {
+    let r = FakeRunner::new();
+    r.expect("powershell", &[], out(1, "", "Accès refusé"));
+    let e = format!("{:#}", account_shortcuts(&r).unwrap_err());
+    assert!(e.contains("raccourci"), "{e}");
+    assert!(e.contains("Accès refusé"), "{e}");
+}
+
+#[test]
+fn remove_menu_shortcut_only_targets_the_menu() {
+    let r = FakeRunner::new();
+    r.expect("powershell", &[], out(0, "", ""));
+    remove_menu_shortcut(&r).unwrap();
+    assert!(arg_texts(&r).contains(&REMOVE_MENU_SHORTCUT_SCRIPT.to_string()));
+    assert!(REMOVE_MENU_SHORTCUT_SCRIPT.contains("'RiotDroid.lnk'"));
+    assert!(REMOVE_MENU_SHORTCUT_SCRIPT.contains("-LiteralPath"));
+    assert!(REMOVE_MENU_SHORTCUT_SCRIPT.contains("GetFolderPath('Desktop')"));
+
+    let r = FakeRunner::new();
+    r.expect("powershell", &[], out(1, "", "Accès refusé"));
+    let e = format!("{:#}", remove_menu_shortcut(&r).unwrap_err());
+    assert!(e.contains("Accès refusé"), "{e}");
+}

@@ -53,6 +53,21 @@ $desktop = [Environment]::GetFolderPath('Desktop')
 $lnk = Join-Path $desktop ('RiotDroid - ' + $env:RIOTDROID_ACCOUNT + '.lnk')
 if (Test-Path -LiteralPath $lnk) { Remove-Item -LiteralPath $lnk -Force }"#;
 
+/// Script qui écrit les noms des comptes ayant un raccourci sur le bureau, un par
+/// ligne (12 = longueur de « RiotDroid - »).
+pub const LIST_SHORTCUTS_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+$desktop = [Environment]::GetFolderPath('Desktop')
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Get-ChildItem -LiteralPath $desktop -Filter 'RiotDroid - *.lnk' -File |
+    Where-Object { $_.Extension -eq '.lnk' } |
+    ForEach-Object { Write-Output $_.BaseName.Substring(12) }"#;
+
+/// Script qui supprime le raccourci du menu ; déjà absent, pas une erreur.
+pub const REMOVE_MENU_SHORTCUT_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+$desktop = [Environment]::GetFolderPath('Desktop')
+$lnk = Join-Path $desktop 'RiotDroid.lnk'
+if (Test-Path -LiteralPath $lnk) { Remove-Item -LiteralPath $lnk -Force }"#;
+
 /// Nom du fichier du raccourci : `RiotDroid.lnk` ou `RiotDroid - <nom>.lnk`.
 pub fn shortcut_name(account: Option<&str>) -> String {
     match account {
@@ -61,7 +76,7 @@ pub fn shortcut_name(account: Option<&str>) -> String {
     }
 }
 
-fn powershell(
+pub(crate) fn powershell(
     r: &dyn CommandRunner,
     script: &str,
     env: &[(&str, &OsStr)],
@@ -76,7 +91,7 @@ fn powershell(
     r.run(Path::new("powershell"), &args, env)
 }
 
-fn detail(o: &crate::runner::Output) -> &str {
+pub(crate) fn detail(o: &crate::runner::Output) -> &str {
     if o.stderr.trim().is_empty() {
         o.stdout.trim()
     } else {
@@ -125,6 +140,37 @@ pub fn remove_shortcut(r: &dyn CommandRunner, account: &str) -> anyhow::Result<(
         REMOVE_SHORTCUT_SCRIPT,
         &[(ACCOUNT_ENV, OsStr::new(account))],
     )?;
+    if o.status != 0 {
+        bail!(
+            "Impossible de supprimer le raccourci du bureau : {}",
+            detail(&o)
+        );
+    }
+    Ok(())
+}
+
+/// Noms des comptes qui ont un « RiotDroid - <nom>.lnk » sur le bureau réel.
+pub fn account_shortcuts(r: &dyn CommandRunner) -> anyhow::Result<Vec<String>> {
+    let o = powershell(r, LIST_SHORTCUTS_SCRIPT, &[])?;
+    if o.status != 0 {
+        bail!(
+            "Impossible de lister les raccourcis du bureau : {}",
+            detail(&o)
+        );
+    }
+    Ok(o.stdout
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        // Un nom qui n'est pas un nom de compte n'est pas un raccourci de RiotDroid.
+        .filter(|name| validate_name(name).is_ok())
+        .map(str::to_string)
+        .collect())
+}
+
+/// Supprime `RiotDroid.lnk` du bureau réel ; absent = Ok.
+pub fn remove_menu_shortcut(r: &dyn CommandRunner) -> anyhow::Result<()> {
+    let o = powershell(r, REMOVE_MENU_SHORTCUT_SCRIPT, &[])?;
     if o.status != 0 {
         bail!(
             "Impossible de supprimer le raccourci du bureau : {}",
