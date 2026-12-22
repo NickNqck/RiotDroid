@@ -18,6 +18,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Même Rust que celui des essais (un Rust plus récent ajoute des avertissements clippy)
+        run: rustup default 1.97.0
       - name: L'étiquette correspond à la version de Cargo.toml
         run: |
           $version = (cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json).packages[0].version
@@ -50,6 +52,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      - name: Même Rust que celui des essais (un Rust plus récent ajoute des avertissements clippy)
+        run: rustup default 1.97.0
       - name: Installer NSIS et mingw-w64
         run: |
           sudo apt-get update

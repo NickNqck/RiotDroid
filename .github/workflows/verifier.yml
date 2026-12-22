@@ -16,6 +16,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Même Rust que celui des essais (un Rust plus récent ajoute des avertissements clippy)
+        run: rustup default 1.97.0
       - run: cargo test --locked
 
   linux:
@@ -23,6 +25,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      - name: Même Rust que celui des essais (un Rust plus récent ajoute des avertissements clippy)
+        run: rustup default 1.97.0
       - name: Installer mingw-w64 et la cible Windows
         run: |
           sudo apt-get update
@@ -44,6 +48,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      - name: Même Rust que celui des essais (un Rust plus récent ajoute des avertissements clippy)
+        run: rustup default 1.97.0
       - name: Installer Wine, NSIS, mingw-w64 et la cible Windows
         run: |
           sudo apt-get update
