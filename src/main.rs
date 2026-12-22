@@ -562,11 +562,13 @@ struct Stage<'a> {
 /// plus tard. Appelés dans le fil de travail.
 struct Steps<'a> {
     /// Le compte déjà choisi, nommé par un échec survenu avant son ouverture.
+    /// Sans lui, ceux demandés pendant le démarrage d'Android sont suivis.
     chosen: Option<&'a Selection>,
     /// Android va démarrer.
     starting: &'a (dyn Fn(&Stage) + Sync),
-    /// Android est prêt : le compte à ouvrir ; `None` : tout éteindre.
-    choose: &'a (dyn Fn(&Stage) -> Option<Selection> + Sync),
+    /// Android est prêt : le compte à ouvrir ; `None` : tout éteindre. Reçoit
+    /// le dernier compte demandé pendant le démarrage, fenêtre encore ouverte.
+    choose: &'a (dyn Fn(&Stage, Option<Selection>) -> Option<Selection> + Sync),
 }
 
 /// Démarre tout, ouvre le compte choisi, affiche Riot Mobile, puis éteint
@@ -643,49 +645,97 @@ fn session(
     }) {
         eprintln!("Ctrl+C ne pourra pas arrêter l'émulateur : {e}");
     }
-    let open_cfg = cfg.clone();
-    let mut open: OpenAccount = Arc::new(move |sel: &Selection| {
-        let shortcut = |n: &str| create_shortcut(&SystemRunner, &std::env::current_exe()?, Some(n));
-        open_account(&SystemRunner, &open_cfg, &reg_path, sel, &shortcut)
-    });
-    if let Some(publisher) = &publisher {
-        open = published(open, publisher.clone());
-    }
     let chosen = Mutex::new(steps.chosen.cloned());
+    let choose = |sel: &Selection| {
+        *chosen.lock().unwrap_or_else(PoisonError::into_inner) = Some(sel.clone());
+    };
+    let android_ready = AtomicBool::new(false);
+    // « Ouvrir » pendant qu'Android démarre : la fenêtre s'ouvre tout de suite.
+    let follow_early = |screen: &WindowScreen, inbox: &Inbox| {
+        let early = preload::follow_early(inbox, &android_ready, &|sel| {
+            choose(sel);
+            publish(Phase::Starting, Some(sel.name()));
+            screen.show(Step::Android(Some(sel.name().to_string())));
+        });
+        if early.is_some() && screen.closed() {
+            // Annulé : Android ne s'éteindra qu'une fois démarré.
+            publish(Phase::Closing, None);
+        }
+        early
+    };
     // La fenêtre tourne sur ce fil ; tout le reste se fait dans un autre.
     let result = with_window(settings_path(), inbox.clone(), |screen| {
         let stage = Stage {
             screen,
             publish: &publish,
         };
-        run_all(
-            &SystemRunner,
-            cfg,
-            &Hooks {
-                starting: &|| (steps.starting)(&stage),
-                choose: &|| {
-                    let sel = (steps.choose)(&stage)?;
-                    *chosen.lock().unwrap_or_else(PoisonError::into_inner) = Some(sel.clone());
-                    Some(sel)
+        let closed = screen.closed_check();
+        let mut open: OpenAccount = {
+            let (cfg, closed) = (cfg.clone(), closed.clone());
+            Arc::new(move |sel: &Selection| {
+                let shortcut =
+                    |n: &str| create_shortcut(&SystemRunner, &std::env::current_exe()?, Some(n));
+                open_account(&SystemRunner, &cfg, &reg_path, sel, &shortcut, &*closed)
+            })
+        };
+        if let Some(publisher) = &publisher {
+            open = published(open, publisher.clone(), closed);
+        }
+        std::thread::scope(|scope| {
+            // Fini avec la boîte, que `closing` ferme quoi qu'il arrive.
+            let follower = RefCell::new(None);
+            run_all(
+                &SystemRunner,
+                cfg,
+                &Hooks {
+                    starting: &|| {
+                        (steps.starting)(&stage);
+                        if let (None, Some(inbox)) = (steps.chosen, &inbox) {
+                            let screen = screen.clone();
+                            let follow_early = &follow_early;
+                            follower
+                                .replace(Some(scope.spawn(move || follow_early(&screen, inbox))));
+                        }
+                    },
+                    choose: &|| {
+                        android_ready.store(true, Ordering::SeqCst);
+                        let early = follower.take().and_then(|thread| {
+                            thread
+                                .join()
+                                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                        });
+                        if early.is_some() && screen.closed() {
+                            return None;
+                        }
+                        let sel = (steps.choose)(&stage, early)?;
+                        choose(&sel);
+                        Some(sel)
+                    },
+                    closed: &|| {
+                        let closed = screen.closed();
+                        if !closed {
+                            // Riot Mobile est lancé juste après.
+                            screen.show(Step::App);
+                        }
+                        closed
+                    },
+                    window: &|c| {
+                        // Fermée pendant le lancement : rien à annoncer.
+                        if screen.closed() {
+                            return Ok(());
+                        }
+                        publish(Phase::Open, c.account_name.as_deref());
+                        screen.run(c, inbox.clone(), open.clone())
+                    },
+                    // Après un échec aussi, la fenêtre se ferme sans attendre
+                    // l'arrêt d'Android.
+                    closing: &|| {
+                        closing();
+                        screen.close();
+                    },
                 },
-                closed: &|| screen.closed(),
-                window: &|c| {
-                    // Fermée pendant le lancement : rien à annoncer.
-                    if screen.closed() {
-                        return Ok(());
-                    }
-                    screen.show(Step::App);
-                    publish(Phase::Open, c.account_name.as_deref());
-                    screen.run(c, inbox.clone(), open.clone())
-                },
-                // Après un échec aussi, la fenêtre se ferme sans attendre
-                // l'arrêt d'Android.
-                closing: &|| {
-                    closing();
-                    screen.close();
-                },
-            },
-        )
+            )
+        })
     })
     .and_then(|result| result);
     // Avant la destruction de l'instance, donc tant que le verrou est tenu.
@@ -702,6 +752,12 @@ fn session(
         }
     }
     result
+}
+
+/// Annonce l'ouverture de `sel`, dans l'état publié et dans la fenêtre.
+fn open_step(stage: &Stage, sel: &Selection) {
+    (stage.publish)(Phase::Opening, Some(sel.name()));
+    stage.screen.show(Step::Account(sel.name().to_string()));
 }
 
 /// Démarre Android à l'avance, puis attend le compte que la fenêtre des comptes
@@ -732,7 +788,11 @@ fn preload_command() -> i32 {
             &Steps {
                 chosen: None,
                 starting: &|stage| (stage.publish)(Phase::Warming, None),
-                choose: &|stage| {
+                choose: &|stage, early| {
+                    if let Some(sel) = early {
+                        open_step(stage, &sel);
+                        return Some(sel);
+                    }
                     if let Ok(installed) = app::is_installed(&SystemRunner, &cfg) {
                         app::remember(&cfg, installed);
                     }
@@ -752,8 +812,7 @@ fn preload_command() -> i32 {
                         (stage.publish)(Phase::Closing, None);
                         return None;
                     };
-                    (stage.publish)(Phase::Opening, Some(sel.name()));
-                    stage.screen.show(Step::Account(sel.name().to_string()));
+                    open_step(stage, &sel);
                     Some(sel)
                 },
             },
@@ -804,9 +863,9 @@ fn run(choice: Choice<'_>, double_click: bool) -> i32 {
                 chosen: Some(&sel),
                 starting: &|stage| {
                     (stage.publish)(Phase::Starting, Some(name));
-                    stage.screen.show(Step::Android);
+                    stage.screen.show(Step::Android(Some(name.to_string())));
                 },
-                choose: &|stage| {
+                choose: &|stage, _| {
                     if stage.screen.closed() {
                         return None;
                     }

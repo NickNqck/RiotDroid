@@ -178,6 +178,7 @@ fn clear_removes_the_file() {
 /// vu pendant l'ouverture et l'état laissé après.
 fn open_published(
     open: fn() -> anyhow::Result<Account>,
+    closed: bool,
 ) -> (anyhow::Result<Account>, Option<State>, Option<State>) {
     let (_dir, file, instance) = files();
     let _held = hold(&instance);
@@ -189,19 +190,33 @@ fn open_published(
             open()
         })
     };
-    let result = published(inner, Publisher::new(file.clone()))(&Selection::New("Test".into()));
+    let result = published(
+        inner,
+        Publisher::new(file.clone()),
+        Arc::new(move || closed),
+    )(&Selection::New("Test".into()));
     let during = during.lock().unwrap().take();
     (result, during, read(&file, &instance))
 }
 
+fn opened() -> anyhow::Result<Account> {
+    Ok(Account {
+        name: "Test".into(),
+        user: 10,
+    })
+}
+
+/// Fenêtre fermée pendant le changement : le compte n'est pas annoncé ouvert.
+#[test]
+fn published_open_after_closing() {
+    let (result, _, after) = open_published(opened, true);
+    assert_eq!(result.unwrap().name, "Test");
+    assert_eq!(after, Some(state(Phase::Opening, Some("Test"), None)));
+}
+
 #[test]
 fn published_open_success() {
-    let (result, during, after) = open_published(|| {
-        Ok(Account {
-            name: "Test".into(),
-            user: 10,
-        })
-    });
+    let (result, during, after) = open_published(opened, false);
     assert_eq!(result.unwrap().name, "Test");
     assert_eq!(during, Some(state(Phase::Opening, Some("Test"), None)));
     assert_eq!(after, Some(state(Phase::Open, Some("Test"), None)));
@@ -209,7 +224,7 @@ fn published_open_success() {
 
 #[test]
 fn published_open_failure() {
-    let (result, during, after) = open_published(|| Err(anyhow::anyhow!("adb: x")));
+    let (result, during, after) = open_published(|| Err(anyhow::anyhow!("adb: x")), false);
     assert_eq!(result.unwrap_err().to_string(), "adb: x");
     assert_eq!(during, Some(state(Phase::Opening, Some("Test"), None)));
     assert_eq!(after, Some(state(Phase::Open, None, Some("adb: x"))));

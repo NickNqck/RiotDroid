@@ -6,7 +6,7 @@
 
 use crate::instance::{instance_path, is_open};
 use crate::menu::Selection;
-use crate::window::OpenAccount;
+use crate::window::{Closed, OpenAccount};
 use serde::{Deserialize, Serialize};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -181,7 +181,7 @@ pub fn read(state_file: &Path, instance_file: &Path) -> Option<State> {
 
 /// `open`, avec chaque changement de compte publié : « ouverture », puis
 /// « ouvert » sur ce compte, ou sur aucun avec le texte de l'erreur.
-pub fn published(open: OpenAccount, publisher: Publisher) -> OpenAccount {
+pub fn published(open: OpenAccount, publisher: Publisher, closed: Closed) -> OpenAccount {
     Arc::new(move |sel: &Selection| {
         let name = match sel {
             Selection::Existing(account) => &account.name,
@@ -193,6 +193,10 @@ pub fn published(open: OpenAccount, publisher: Publisher) -> OpenAccount {
             message: None,
         });
         let result = open(sel);
+        // Fenêtre fermée entre-temps : Riot Mobile n'a pas à être dit ouvert.
+        if result.is_ok() && closed() {
+            return result;
+        }
         publisher.publish(&State {
             phase: Phase::Open,
             account: result.as_ref().ok().map(|account| account.name.clone()),

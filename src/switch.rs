@@ -23,18 +23,21 @@ pub enum SwitchEvent {
 }
 
 /// Ouvre dans Android le compte demandé, avec le registre relu, puis lance
-/// Riot Mobile.
+/// Riot Mobile, sauf si `closed` dit que la fenêtre a été fermée entre-temps.
 pub fn open_account(
     r: &dyn CommandRunner,
     cfg: &Config,
     reg_path: &Path,
     sel: &Selection,
     shortcut: &ShortcutFn,
+    closed: &dyn Fn() -> bool,
 ) -> anyhow::Result<Account> {
     let sel = resolve(&Registry::load(reg_path)?, sel)?;
     let account =
         enter(r, cfg, reg_path, &sel, shortcut).inspect_err(|e| app::remember_refusal(cfg, e))?;
-    app::launch(r, cfg)?;
+    if !closed() {
+        app::launch(r, cfg)?;
+    }
     Ok(account)
 }
 

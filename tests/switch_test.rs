@@ -188,9 +188,8 @@ fn args(r: &FakeRunner) -> Vec<String> {
 }
 
 fn open(r: &FakeRunner, path: &Path, sel: &Selection) -> anyhow::Result<Account> {
-    open_account(r, &Config::default(), path, sel, &|_| {
-        panic!("aucun raccourci attendu")
-    })
+    let shortcut = |_: &str| panic!("aucun raccourci attendu");
+    open_account(r, &Config::default(), path, sel, &shortcut, &|| false)
 }
 
 #[test]
@@ -232,9 +231,22 @@ fn missing_app_is_remembered() {
     };
     std::fs::create_dir_all(riotdroid::avd::avd_dir(&cfg)).unwrap();
     riotdroid::app::remember(&cfg, true);
-    open_account(&r, &cfg, &path, &existing("Main"), &|_| {
-        panic!("aucun raccourci attendu")
-    })
-    .unwrap_err();
+    let shortcut = |_: &str| panic!("aucun raccourci attendu");
+    open_account(&r, &cfg, &path, &existing("Main"), &shortcut, &|| false).unwrap_err();
     assert_eq!(riotdroid::app::remembered(&cfg), Some(false));
+}
+
+/// La fenêtre se ferme pendant que le compte s'ouvre : Riot Mobile n'est pas
+/// lancé.
+#[test]
+fn closing_during_a_switch_launches_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, r) = android(dir.path(), &format!("package:{PKG}\n"));
+    let shortcut = |_: &str| panic!("aucun raccourci attendu");
+    let closed = || args(&r).iter().any(|c| c.contains("switch-user"));
+    let cfg = Config::default();
+    open_account(&r, &cfg, &path, &existing("Main"), &shortcut, &closed).unwrap();
+    let calls = args(&r);
+    assert!(calls.iter().any(|c| c.contains("switch-user")), "{calls:?}");
+    assert!(!calls.iter().any(|c| c.contains("monkey")), "{calls:?}");
 }

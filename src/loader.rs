@@ -23,7 +23,8 @@ const PROGRESS_SECONDS: f32 = 0.4;
 /// Où en est l'ouverture d'un compte.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
-    Android,
+    /// Le compte demandé, s'il est déjà connu.
+    Android(Option<String>),
     Account(String),
     App,
 }
@@ -31,7 +32,7 @@ pub enum Step {
 impl Step {
     pub fn text(&self) -> String {
         match self {
-            Step::Android => "Démarrage d'Android…".to_owned(),
+            Step::Android(_) => "Démarrage d'Android…".to_owned(),
             Step::Account(name) => format!("Ouverture de « {name} »…"),
             Step::App => "Lancement de Riot Mobile…".to_owned(),
         }
@@ -39,7 +40,7 @@ impl Step {
 
     pub fn progress(&self) -> f32 {
         match self {
-            Step::Android => 1.0 / 3.0,
+            Step::Android(_) => 1.0 / 3.0,
             Step::Account(_) => 2.0 / 3.0,
             Step::App => 1.0,
         }
@@ -62,7 +63,7 @@ impl Loader {
     pub fn new(start: Instant) -> Loader {
         Loader {
             start,
-            step: Step::Android,
+            step: Step::Android(None),
             account: None,
             progress_from: 0.0,
             changed_at: start,
@@ -78,7 +79,7 @@ impl Loader {
         self.progress_from = self.progress(now);
         self.changed_at = now;
         match &step {
-            Step::Android => self.account = None,
+            Step::Android(name) => self.account = name.clone(),
             Step::Account(name) => self.account = Some(name.clone()),
             Step::App => {}
         }

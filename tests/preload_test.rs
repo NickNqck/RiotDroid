@@ -1,12 +1,12 @@
 use riotdroid::accounts::Account;
 use riotdroid::instance::{hand_over, lock, Handover, Instance};
 use riotdroid::menu::Selection;
-use riotdroid::preload::{failure, gone, wait_choice, watch};
+use riotdroid::preload::{failure, follow_early, gone, wait_choice, watch};
 use riotdroid::state::{Phase, State};
 use std::cell::RefCell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -80,6 +80,55 @@ fn account_is_waited_for_while_the_window_is_open() {
         Some(account("Test"))
     );
     sender.join().unwrap();
+}
+
+/// Suit les demandes pendant qu'Android démarre ; `asked` est appelé avec le
+/// nombre de demandes déjà vues. Rend les noms vus et le compte retenu.
+fn early(
+    instance: &Instance,
+    ready: &AtomicBool,
+    asked: &dyn Fn(usize),
+) -> (Vec<String>, Option<Selection>) {
+    let seen = RefCell::new(Vec::new());
+    let latest = follow_early(&instance.inbox, ready, &|sel| {
+        seen.borrow_mut().push(sel.name().to_string());
+        asked(seen.borrow().len());
+    });
+    (seen.into_inner(), latest)
+}
+
+#[test]
+fn accounts_requested_while_android_starts_are_seen_at_once_and_the_latest_wins() {
+    let (_dir, path, instance) = start();
+    let ready = AtomicBool::new(false);
+    send(&path, "Test");
+    let (seen, latest) = early(&instance, &ready, &|count| match count {
+        1 => send(&path, "Autre"),
+        _ => ready.store(true, Ordering::SeqCst),
+    });
+    assert_eq!(seen, ["Test", "Autre"]);
+    assert_eq!(latest, Some(account("Autre")));
+    // La boîte doit encore suivre les changements de compte.
+    send(&path, "Test");
+    assert_eq!(instance.inbox.next(), Some(account("Test")));
+}
+
+#[test]
+fn nothing_is_shown_while_android_starts_without_a_request() {
+    let (_dir, _path, instance) = start();
+    let (seen, latest) = early(&instance, &AtomicBool::new(true), &|_| {});
+    assert!(seen.is_empty());
+    assert_eq!(latest, None);
+}
+
+#[test]
+fn closing_the_window_ends_the_early_wait() {
+    let (_dir, path, instance) = start();
+    send(&path, "Test");
+    let (seen, _) = early(&instance, &AtomicBool::new(false), &|_| {
+        instance.inbox.close()
+    });
+    assert_eq!(seen, ["Test"]);
 }
 
 #[test]
@@ -252,7 +301,7 @@ mod program {
                      time.sleep(60)\n\""
                 ),
             );
-            // Android met une seconde à démarrer.
+            // Android met une seconde à démarrer, ou attend la fin de `bloque`.
             script(
                 &paths.adb,
                 &format!(
@@ -260,12 +309,34 @@ mod program {
                      case \"$*\" in\n\
                      devices) printf 'List of devices attached\\nemulator-{console}\\tdevice\\n';;\n\
                      *'avd name') printf 'riotdroid\\nOK\\n';;\n\
-                     *boot_completed) sleep 1; echo 1;;\n\
+                     *boot_completed) sleep 1; [ -e '{home}/bloque' ] || echo 1;;\n\
                      *'emu kill') kill \"$(cat '{home}/pid')\";;\n\
                      *'pm list packages'*) echo package:com.riotgames.mobile.leagueconnect;;\n\
                      esac"
                 ),
             );
+        }
+
+        /// Android ne finit pas de démarrer avant `unblock_android`.
+        fn block_android(&self) {
+            std::fs::write(self.dir.path().join("bloque"), "").unwrap();
+        }
+
+        fn unblock_android(&self) {
+            std::fs::remove_file(self.dir.path().join("bloque")).unwrap();
+        }
+
+        fn phase(&self, word: &str) -> bool {
+            self.state()
+                .is_some_and(|text| text.contains(&format!("phase = \"{word}\"")))
+        }
+
+        fn add_account(&self) {
+            std::fs::write(
+                self.file("comptes.toml"),
+                "[[compte]]\nnom = \"Test\"\nutilisateur = 10\n",
+            )
+            .unwrap();
         }
 
         fn preload(&self) -> Command {
@@ -419,6 +490,105 @@ mod program {
         assert!(state.contains("phase = \"echec\""), "{state}");
         assert!(state.contains("compte = \"Test\""), "{state}");
         assert_eq!(home.calls().matches("emu kill").count(), 1);
+    }
+
+    /// Nombre de fenêtres de RiotDroid à l'écran ; `close` : demande leur
+    /// fermeture, comme la croix.
+    fn windows(close: bool) -> usize {
+        const SCRIPT: &str = r#"
+import ctypes, sys
+from ctypes import byref, c_char_p, c_int, c_long, c_uint, c_ulong, c_void_p
+x = ctypes.CDLL('libX11.so.6')
+x.XOpenDisplay.restype = c_void_p
+x.XDefaultRootWindow.argtypes = [c_void_p]
+x.XDefaultRootWindow.restype = c_ulong
+x.XInternAtom.argtypes = [c_void_p, c_char_p, c_int]
+x.XInternAtom.restype = c_ulong
+x.XQueryTree.argtypes = [c_void_p, c_ulong] + [c_void_p] * 4
+x.XFetchName.argtypes = [c_void_p, c_ulong, c_void_p]
+x.XSendEvent.argtypes = [c_void_p, c_ulong, c_int, c_long, c_void_p]
+x.XSync.argtypes = [c_void_p, c_int]
+class Message(ctypes.Structure):
+    _fields_ = [('type', c_int), ('serial', c_ulong), ('sent', c_int), ('display', c_void_p),
+                ('window', c_ulong), ('kind', c_ulong), ('format', c_int), ('data', c_long * 5)]
+class Event(ctypes.Union):
+    _fields_ = [('message', Message), ('pad', c_long * 24)]
+d = x.XOpenDisplay(None)
+a, b, count = c_ulong(), c_ulong(), c_uint()
+children = ctypes.POINTER(c_ulong)()
+x.XQueryTree(d, x.XDefaultRootWindow(d), byref(a), byref(b), byref(children), byref(count))
+found = 0
+for window in children[:count.value]:
+    name = c_char_p()
+    x.XFetchName(d, window, byref(name))
+    if not (name.value or b'').startswith(b'RiotDroid'):
+        continue
+    found += 1
+    if sys.argv[1] == 'fermer':
+        event = Event()
+        event.message.type = 33
+        event.message.window = window
+        event.message.kind = x.XInternAtom(d, b'WM_PROTOCOLS', 0)
+        event.message.format = 32
+        event.message.data[0] = x.XInternAtom(d, b'WM_DELETE_WINDOW', 0)
+        x.XSendEvent(d, window, 0, 0, byref(event))
+x.XSync(d, 0)
+print(found)
+"#;
+        let out = Command::new("python3")
+            .args(["-c", SCRIPT, if close { "fermer" } else { "compter" }])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    /// « Ouvrir » pendant « Android se prépare… » : la fenêtre de Riot Mobile
+    /// s'ouvre tout de suite. La fermer annule l'ouverture.
+    #[test]
+    #[ignore = "demande un écran : xvfb-run cargo test --test preload_test -- --ignored"]
+    fn window_opens_at_the_click_while_warming_and_closing_it_cancels() {
+        let home = Home::new();
+        home.install_android();
+        home.add_account();
+        home.block_android();
+        let mut child = home.preload().spawn().unwrap();
+        wait(&mut child, "prechauffage", |_| home.phase("prechauffage"));
+        thread::sleep(Duration::from_secs(1));
+        assert_eq!(windows(false), 0, "aucun compte demandé");
+
+        let sent = home_run(&home);
+        assert_eq!(sent.status.code(), Some(0), "{sent:?}");
+        // Android est toujours bloqué.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while windows(false) == 0 {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                panic!("pas de fenêtre avant la fin du démarrage d'Android");
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let state = home.state().unwrap();
+        assert!(state.contains("phase = \"demarrage\""), "{state}");
+        assert!(state.contains("compte = \"Test\""), "{state}");
+
+        assert_eq!(windows(true), 1);
+        // La ligne du compte ne reste pas sur « Démarrage… ».
+        wait(&mut child, "fermeture", |_| home.phase("fermeture"));
+        assert!(!home.calls().contains("emu kill"), "Android démarre encore");
+        home.unblock_android();
+        wait(&mut child, "fin", |c| c.try_wait().unwrap().is_some());
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+        let calls = home.calls();
+        for call in ["root", "switch-user", "monkey"] {
+            assert!(!calls.contains(call), "{call} : {calls}");
+        }
+        assert_eq!(calls.matches("emu kill").count(), 1);
+        assert_eq!(home.state(), None);
     }
 
     /// `riotdroid --compte Test`.

@@ -62,6 +62,21 @@ pub fn gone(
     }
 }
 
+/// Suit les comptes demandés pendant qu'Android démarre : `asked` reçoit chacun,
+/// aussitôt. Rend le dernier, une fois Android prêt (`ready`) ou la boîte fermée.
+pub fn follow_early(
+    inbox: &Inbox,
+    ready: &AtomicBool,
+    asked: &dyn Fn(&Selection),
+) -> Option<Selection> {
+    let mut latest = None;
+    while let Some(sel) = inbox.next_until(&|| ready.load(Ordering::SeqCst)) {
+        asked(&sel);
+        latest = Some(sel);
+    }
+    latest
+}
+
 /// Attend le compte à ouvrir ; `None` quand `gone` est vrai (plus de fenêtre ou
 /// plus d'Android) sans compte demandé. La boîte est alors fermée ; sinon elle
 /// reste ouverte, pour les changements de compte.

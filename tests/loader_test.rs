@@ -53,13 +53,13 @@ fn light(pixel: u32) -> bool {
 
 #[test]
 fn steps_have_the_spec_texts_and_thirds() {
-    assert_eq!(Step::Android.text(), "Démarrage d'Android…");
+    assert_eq!(Step::Android(None).text(), "Démarrage d'Android…");
     assert_eq!(
         Step::Account("Test".into()).text(),
         "Ouverture de « Test »…"
     );
     assert_eq!(Step::App.text(), "Lancement de Riot Mobile…");
-    assert_eq!(Step::Android.progress(), 1.0 / 3.0);
+    assert_eq!(Step::Android(None).progress(), 1.0 / 3.0);
     assert_eq!(Step::Account("Test".into()).progress(), 2.0 / 3.0);
     assert_eq!(Step::App.progress(), 1.0);
 }
@@ -145,9 +145,18 @@ fn a_name_too_long_ends_with_an_ellipsis_and_stays_during_the_app_step() {
     image(&mut loader, 459, 918, 1.0, start, false);
     assert_eq!(loader.shown_name(), Some("Test"));
 
-    loader.set_step(Step::Android, start);
+    loader.set_step(Step::Android(None), start);
     image(&mut loader, 459, 918, 1.0, start, false);
     assert_eq!(loader.shown_name(), None);
+}
+
+#[test]
+fn the_account_is_named_while_android_starts() {
+    let start = Instant::now();
+    let mut loader = Loader::new(start);
+    loader.set_step(Step::Android(Some("Test".into())), start);
+    image(&mut loader, 459, 918, 1.0, start, false);
+    assert_eq!(loader.shown_name(), Some("Test"));
 }
 
 #[test]
@@ -257,7 +266,7 @@ fn save_images() {
     std::fs::create_dir_all(&folder).unwrap();
     let start = Instant::now();
     let steps = [
-        ("android", Step::Android),
+        ("android", Step::Android(Some("Test".into()))),
         ("compte", Step::Account("Test".into())),
         ("appli", Step::App),
     ];

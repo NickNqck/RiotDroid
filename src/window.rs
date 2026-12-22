@@ -93,6 +93,9 @@ pub enum UserEvent {
 /// Ouvre dans Android le compte demandé et lance Riot Mobile.
 pub type OpenAccount = Arc<dyn Fn(&Selection) -> anyhow::Result<Account> + Send + Sync>;
 
+/// Vrai une fois la fenêtre fermée.
+pub type Closed = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// Faux pendant un changement de compte ou un chargement : rien ne doit partir
 /// vers Android.
 pub fn accepts_input(title: &Title, loading: bool) -> bool {
@@ -388,6 +391,12 @@ impl WindowScreen {
     /// Vrai une fois la fenêtre fermée, par l'utilisateur ou par une erreur.
     pub fn closed(&self) -> bool {
         self.shared.closed()
+    }
+
+    /// `closed`, à garder par un compte qui s'ouvre.
+    pub fn closed_check(&self) -> Closed {
+        let shared = Arc::clone(&self.shared);
+        Arc::new(move || shared.closed())
     }
 
     /// Ferme la fenêtre, sans attendre.

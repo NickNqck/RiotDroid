@@ -92,7 +92,7 @@ Seule la préparation d'Android ouvre une fenêtre noire où tu as quelque chose
 
 ### Ouvrir et changer de compte
 
-Clique sur « Ouvrir » (ou double-clique sur la ligne du compte). La fenêtre de Riot Mobile s'ouvre avec un [écran de chargement](#écran-de-chargement), et la ligne passe à « Ouvert » quand le compte est prêt. Si Android est déjà prêt (« Android est prêt. », voir [Android à l'avance](#android-à-lavance)), il n'y a pas à attendre son démarrage. Si tu cliques pendant « Android se prépare… », la ligne affiche « Démarrage… » et la fenêtre de Riot Mobile s'ouvre dès qu'Android est prêt, sans second clic. RiotDroid attend le démarrage d'Android 180 s au plus, puis abandonne.
+Clique sur « Ouvrir » (ou double-clique sur la ligne du compte). La fenêtre de Riot Mobile s'ouvre avec un [écran de chargement](#écran-de-chargement), et la ligne passe à « Ouvert » quand le compte est prêt. Si Android est déjà prêt (« Android est prêt. », voir [Android à l'avance](#android-à-lavance)), il n'y a pas à attendre son démarrage. Si tu cliques pendant « Android se prépare… », la fenêtre de Riot Mobile s'ouvre tout de suite aussi, avec le nom du compte et « Démarrage d'Android… », et la ligne affiche « Démarrage… » ; le compte s'ouvre dès qu'Android est prêt, sans second clic. RiotDroid attend le démarrage d'Android 180 s au plus, puis abandonne.
 
 Pour changer de compte, clique sur « Ouvrir » à côté d'un autre : la fenêtre de Riot Mobile bascule dessus, et sa ligne passe par « Ouverture… » avant « Ouvert ». Sur le compte ouvert, le bouton devient « Afficher » et ramène Riot Mobile au premier plan.
 
@@ -151,7 +151,7 @@ Pour qu'un compte s'ouvre plus vite, la fenêtre des comptes démarre Android en
 
 La fenêtre de Riot Mobile affiche, pendant qu'un compte s'ouvre, une animation avec le nom du compte, l'étape en cours (« Démarrage d'Android… », « Ouverture de « Test »… », « Lancement de Riot Mobile… ») et un trait de progression, puis fond vers l'écran d'Android. Le même écran couvre un changement de compte. La case « Animations » (voir [Réglages](#réglages)) le rend immobile.
 
-Fermer la fenêtre pendant le premier chargement annule l'ouverture : Riot Mobile n'est pas lancé et Android s'éteint (à la fin de son démarrage, s'il n'est pas terminé).
+Fermer la fenêtre pendant le premier chargement annule l'ouverture : Riot Mobile n'est pas lancé et Android s'éteint (à la fin de son démarrage, s'il n'est pas terminé). La fermer pendant un changement de compte ne lance pas non plus Riot Mobile sur le nouveau compte.
 
 ### Mettre à jour
 
