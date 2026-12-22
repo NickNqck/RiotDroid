@@ -233,3 +233,9 @@ gpu = "swiftshader_indirect"
 2. Si tu as installé la webcam : `riotdroid camera desinstaller` (droits administrateur), **avant** de supprimer `riotdroid.exe`. Les fichiers encore utilisés par Windows sont supprimés au prochain redémarrage.
 3. Supprime le dossier `%LOCALAPPDATA%\RiotDroid` (SDK, image système et appareil virtuel, avec les données de tous les comptes).
 4. Supprime si présent `%APPDATA%\RiotDroid` (configuration et liste des comptes), `riotdroid.exe` et les raccourcis « RiotDroid » du bureau.
+
+## Licence
+
+RiotDroid est sous licence MIT : voir [LICENSE](LICENSE). Les programmes contiennent aussi des composants d'autres auteurs, dont les licences sont réunies dans [LICENCES-TIERCES.txt](LICENCES-TIERCES.txt) (écrit par `python3 tools/licences.py`, à relancer après tout changement de dépendance).
+
+Riot Mobile, Android et Java gardent leurs propres licences et ne sont pas fournis avec RiotDroid.
