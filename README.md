@@ -44,7 +44,7 @@ Tout est installé dans `%LOCALAPPDATA%\RiotDroid` (environ 10 Go). `riotdroid s
 
 Double-clique sur `riotdroid.exe`, ou lance `riotdroid` (équivalent à `riotdroid run`). RiotDroid te demande d'abord quel compte ouvrir (voir [Comptes Riot](#comptes-riot)), puis démarre l'émulateur sans fenêtre, attend la fin du démarrage d'Android (jusqu'à 180 s), ouvre Riot Mobile et affiche l'écran. L'émulateur démarre toujours à froid (sans instantané), avec ou sans caméra : le démarrage est plus long, mais un ancien instantané ne peut pas effacer les comptes et connexions créés depuis.
 
-Au double-clic (ou par un raccourci du bureau), la console reste ouverte à la fin (« Appuie sur Entrée pour fermer. ») pour que tu puisses lire un éventuel message d'erreur.
+Au double-clic (ou par un raccourci du bureau), la console reste ouverte en cas d'erreur (« Appuie sur Entrée pour fermer. ») pour que tu puisses lire le message.
 
 ### Premier lancement
 
@@ -199,15 +199,15 @@ camera = false
 - **Un seul RiotDroid à la fois** peut utiliser la caméra : un second s'ouvre sans elle.
 - Si la webcam n'est pas installée ou ne démarre pas, RiotDroid s'ouvre quand même, sans caméra, avec un message `⚠` qui dit ce qui ne va pas.
 
-### Pas encore essayé sur un vrai Windows
+### Pas encore essayé
 
-Un premier essai a montré que l'émulateur voit une webcam virtuelle et que l'appareil photo d'Android affiche son image. La caméra actuelle, elle, reste à essayer, en particulier :
+L'installation, le cadre et l'image dans le scan de Riot Mobile fonctionnent sur un vrai Windows 11. Reste à essayer :
 
 - le scan d'un vrai QR code par Riot Mobile ;
 - la position du cadre avec plusieurs écrans ou une mise à l'échelle (125 %, 150 %) ;
 - la disparition du cadre et de la webcam à la fermeture (fenêtre, Ctrl+C, console) ;
 - un second RiotDroid lancé en même temps, ou une autre webcam virtuelle active ;
-- le refus de la demande de droits, la mise à jour et le retrait de la webcam.
+- le refus de la demande de droits et le retrait de la webcam.
 
 ### Tu avais utilisé la caméra avec OBS ?
 
