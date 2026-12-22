@@ -25,6 +25,9 @@ fn third_parties_are_listed() {
         "reqwest",
         "emulator_controller.proto",
         "mingw-w64",
+        "egui",
+        "SIL OPEN FONT LICENSE",
+        "UBUNTU FONT LICENCE",
     ] {
         assert!(tiers.contains(nom), "{nom} absent");
     }

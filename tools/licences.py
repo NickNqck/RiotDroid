@@ -20,6 +20,19 @@ PROTO = RACINE / "proto" / "emulator_controller.proto"
 ACCEPTEES = {
     "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "0BSD",
     "BSL-1.0", "Unicode-3.0", "Unlicense", "MPL-2.0", "CDLA-Permissive-2.0",
+    "OFL-1.1", "Ubuntu-font-1.0",
+}
+
+# Textes de licence dont le nom ne commence pas comme les autres : les polices
+# d'egui, contenues dans la fenêtre des comptes.
+AUTRES_TEXTES = {
+    "epaint_default_fonts": (
+        "fonts/OFL.txt",
+        "fonts/UFL.txt",
+        "fonts/Hack-Regular.txt",
+        "fonts/egui-icons.txt",
+        "fonts/emoji-icon-font-mit-license.txt",
+    ),
 }
 
 # Paquet dont le fichier LICENSE donne le texte d'Apache-2.0 pour le fichier proto.
@@ -445,6 +458,10 @@ def fichiers_de_licence(paquet):
         for f in dossier.rglob("*")
         if re.match(r"(?i)(license|licence|copying|notice)", f.name) and f.is_file()
     }
+    for nom in AUTRES_TEXTES.get(paquet["name"], ()):
+        if not (dossier / nom).is_file():
+            arret(f"texte de licence introuvable dans {paquet['name']} : {nom}")
+        trouves[nom] = dossier / nom
     return [
         (nom, normaliser(trouves[nom].read_text(encoding="utf-8-sig", errors="replace")))
         for nom in sorted(trouves)
