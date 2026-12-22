@@ -1,0 +1,186 @@
+; Installateur de RiotDroid (NSIS 3.09). Construit par construire.sh, qui donne
+; VERSION (X.Y.Z), EXE (riotdroid.exe) et SORTIE (dossier de sortie).
+;
+; Il pose les fichiers et appelle riotdroid.exe, qui fait le reste. Rien n'est
+; jamais écrit dans les dossiers de données (%LOCALAPPDATA%\RiotDroid et
+; %APPDATA%\RiotDroid).
+
+Unicode true
+Target amd64-unicode
+SetCompressor /SOLID lzma
+RequestExecutionLevel user
+
+!include MUI2.nsh
+!include LogicLib.nsh
+!include WinVer.nsh
+!include x64.nsh
+!include FileFunc.nsh
+
+!define RACINE "${__FILEDIR__}/.."
+!define CLE "Software\Microsoft\Windows\CurrentVersion\Uninstall\RiotDroid"
+
+Name "RiotDroid"
+OutFile "${SORTIE}/RiotDroid-Installateur.exe"
+InstallDir "$LOCALAPPDATA\Programs\RiotDroid"
+BrandingText "RiotDroid ${VERSION}"
+
+; --- Pages ------------------------------------------------------------------
+
+; Textes par défaut remplacés : ils vouvoient.
+!define MUI_ICON "${RACINE}/assets/riotdroid.ico"
+!define MUI_UNICON "${RACINE}/assets/riotdroid.ico"
+
+!define MUI_WELCOMEPAGE_TITLE "Installation de RiotDroid ${VERSION}"
+!define MUI_WELCOMEPAGE_TEXT "RiotDroid affiche Riot Mobile sur ton PC.$\r$\n$\r$\nIl s'installe pour toi seul, sans droits administrateur. Tes comptes sont gardés si tu l'avais déjà.$\r$\n$\r$\nClique sur Installer pour continuer."
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW BoutonInstaller
+!insertmacro MUI_PAGE_WELCOME
+
+!define MUI_PAGE_HEADER_SUBTEXT "Copie de RiotDroid sur ton PC."
+!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "RiotDroid est installé."
+!define MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT "RiotDroid n'a pas été installé."
+!insertmacro MUI_PAGE_INSTFILES
+
+!define MUI_FINISHPAGE_TITLE "RiotDroid est installé"
+!define MUI_FINISHPAGE_TEXT "Pour l'ouvrir, utilise le raccourci RiotDroid du bureau."
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "Préparer Android maintenant (environ 10 Go)"
+!define MUI_FINISHPAGE_RUN_FUNCTION PreparerAndroid
+!insertmacro MUI_PAGE_FINISH
+
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "RiotDroid va être retiré de ce dossier. Clique sur Désinstaller pour continuer."
+!insertmacro MUI_UNPAGE_CONFIRM
+; MUI ne le retire pas de lui-même après la page.
+!undef MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT
+!define MUI_PAGE_HEADER_SUBTEXT "Retrait de RiotDroid de ton PC."
+!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "RiotDroid est désinstallé."
+!define MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT "RiotDroid n'a pas été désinstallé."
+!insertmacro MUI_UNPAGE_INSTFILES
+
+!insertmacro MUI_LANGUAGE "French"
+
+; --- Informations de version (les mêmes que celles de riotdroid.exe) --------
+
+VIProductVersion "${VERSION}.0"
+VIFileVersion "${VERSION}.0"
+VIAddVersionKey /LANG=${LANG_FRENCH} "CompanyName" "NickNqck"
+VIAddVersionKey /LANG=${LANG_FRENCH} "FileDescription" "RiotDroid"
+VIAddVersionKey /LANG=${LANG_FRENCH} "FileVersion" "${VERSION}"
+VIAddVersionKey /LANG=${LANG_FRENCH} "LegalCopyright" "Copyright (c) 2026 NickNqck"
+VIAddVersionKey /LANG=${LANG_FRENCH} "OriginalFilename" "RiotDroid-Installateur.exe"
+VIAddVersionKey /LANG=${LANG_FRENCH} "ProductName" "RiotDroid"
+VIAddVersionKey /LANG=${LANG_FRENCH} "ProductVersion" "${VERSION}"
+
+; --- Commun -----------------------------------------------------------------
+
+; Windows refuse d'ouvrir en écriture un programme en cours d'exécution :
+; c'est ainsi qu'on sait que RiotDroid est ouvert. En silencieux : code 2.
+!macro VERIFIER_FERME prefixe
+Function ${prefixe}VerifierFerme
+    ${IfNot} ${FileExists} "$INSTDIR\riotdroid.exe"
+        Return
+    ${EndIf}
+    essai:
+    ClearErrors
+    FileOpen $0 "$INSTDIR\riotdroid.exe" a
+    ${IfNot} ${Errors}
+        FileClose $0
+        Return
+    ${EndIf}
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "RiotDroid est ouvert. Ferme-le, puis clique sur Réessayer." /SD IDCANCEL IDRETRY essai
+    SetErrorLevel 2
+    Abort
+FunctionEnd
+!macroend
+!insertmacro VERIFIER_FERME ""
+!insertmacro VERIFIER_FERME "un."
+
+; --- Installation -----------------------------------------------------------
+
+Function .onInit
+    ; Toujours ce dossier, même avec /D= : ainsi jamais dans les données.
+    StrCpy $INSTDIR "$LOCALAPPDATA\Programs\RiotDroid"
+
+    ; Sous Wine en silencieux (essai-wine.sh), la version de Windows n'est pas
+    ; exigée.
+    System::Call 'kernel32::GetModuleHandle(t "ntdll.dll") p .r0'
+    System::Call 'kernel32::GetProcAddress(p r0, m "wine_get_version") p .r1'
+    ${If} $1 P<> 0
+    ${AndIf} ${Silent}
+        Return
+    ${EndIf}
+
+    ${IfNot} ${AtLeastBuild} 22000
+    ${OrIfNot} ${IsNativeAMD64}
+        MessageBox MB_OK|MB_ICONSTOP "RiotDroid demande Windows 11 64 bits (processeur x64)." /SD IDOK
+        SetErrorLevel 2
+        Abort
+    ${EndIf}
+FunctionEnd
+
+Function BoutonInstaller
+    GetDlgItem $0 $HWNDPARENT 1
+    SendMessage $0 ${WM_SETTEXT} 0 "STR:Installer"
+FunctionEnd
+
+Function PreparerAndroid
+    Exec '"$INSTDIR\riotdroid.exe" setup --attendre'
+FunctionEnd
+
+Section
+    Call VerifierFerme
+
+    SetOutPath "$INSTDIR"
+    File "/oname=riotdroid.exe" "${EXE}"
+    File "/oname=LICENSE.txt" "${RACINE}/LICENSE"
+    File "/oname=LICENCES-TIERCES.txt" "${RACINE}/LICENCES-TIERCES.txt"
+    WriteUninstaller "$INSTDIR\Desinstaller.exe"
+
+    WriteRegStr HKCU "${CLE}" "DisplayName" "RiotDroid"
+    WriteRegStr HKCU "${CLE}" "DisplayVersion" "${VERSION}"
+    WriteRegStr HKCU "${CLE}" "Publisher" "NickNqck"
+    WriteRegStr HKCU "${CLE}" "DisplayIcon" "$INSTDIR\riotdroid.exe"
+    WriteRegStr HKCU "${CLE}" "InstallLocation" "$INSTDIR"
+    WriteRegStr HKCU "${CLE}" "UninstallString" '"$INSTDIR\Desinstaller.exe"'
+    WriteRegStr HKCU "${CLE}" "QuietUninstallString" '"$INSTDIR\Desinstaller.exe" /S'
+    ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+    IntFmt $0 "0x%08X" $0
+    WriteRegDWORD HKCU "${CLE}" "EstimatedSize" $0
+    WriteRegDWORD HKCU "${CLE}" "NoModify" 1
+    WriteRegDWORD HKCU "${CLE}" "NoRepair" 1
+
+    ; Raccourcis et commande « riotdroid », sans fenêtre.
+    nsExec::ExecToLog '"$INSTDIR\riotdroid.exe" installation apres'
+    Pop $0
+    ${If} $0 == "3"
+        MessageBox MB_OK|MB_ICONEXCLAMATION "Une autre copie de RiotDroid existe (installée avec cargo). Pour éviter les mélanges, lance « cargo uninstall riotdroid »." /SD IDOK
+    ${ElseIf} $0 != "0"
+        MessageBox MB_OK|MB_ICONEXCLAMATION "RiotDroid est installé, mais un raccourci ou la commande « riotdroid » n'a pas pu être créé." /SD IDOK
+    ${EndIf}
+SectionEnd
+
+; --- Désinstallation --------------------------------------------------------
+
+Section Uninstall
+    Call un.VerifierFerme
+
+    StrCpy $1 ""
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Effacer aussi Android et tous tes comptes Riot enregistrés dans RiotDroid ? C'est définitif." /SD IDNO IDNO retrait
+    StrCpy $1 " --donnees"
+    retrait:
+    nsExec::ExecToLog '"$INSTDIR\riotdroid.exe" installation retrait$1'
+    Pop $0
+    ${If} $0 != "0"
+        MessageBox MB_OK|MB_ICONEXCLAMATION "RiotDroid va être désinstallé, mais tout n'a pas pu être retiré (raccourcis, commande « riotdroid », webcam ou données). Ce qui reste des données est dans %LOCALAPPDATA%\RiotDroid et %APPDATA%\RiotDroid." /SD IDOK
+    ${EndIf}
+
+    ; Seulement les fichiers de RiotDroid, puis le dossier s'il est vide.
+    Delete "$INSTDIR\riotdroid.exe"
+    Delete "$INSTDIR\riotdroid.ancien.exe"
+    Delete "$INSTDIR\riotdroid.nouveau.exe"
+    Delete "$INSTDIR\LICENSE.txt"
+    Delete "$INSTDIR\LICENCES-TIERCES.txt"
+    Delete "$INSTDIR\Desinstaller.exe"
+    SetOutPath "$TEMP"
+    RMDir "$INSTDIR"
+    DeleteRegKey HKCU "${CLE}"
+SectionEnd

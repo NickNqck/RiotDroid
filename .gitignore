@@ -1,3 +1,4 @@
 target/
 config.toml
 .superpowers/
+installateur/sortie/
