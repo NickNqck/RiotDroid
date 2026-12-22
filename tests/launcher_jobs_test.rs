@@ -79,7 +79,7 @@ fn setup_alone_opens_a_console() {
 #[cfg(unix)]
 mod job {
     use riotdroid::instance::{is_open, lock};
-    use riotdroid::launcher::jobs::Job;
+    use riotdroid::launcher::jobs::{Job, Warm};
     use riotdroid::launcher::model::Request;
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
@@ -289,5 +289,56 @@ mod job {
             let mut job = Job::start(&script, Request::Camera, None, work).unwrap();
             assert_eq!(wait(|| job.poll()), (0, expected.to_string()));
         }
+    }
+
+    /// Le programme `prechauffe` : note ses arguments, puis attend la fin de son
+    /// entrée.
+    fn warm(dir: &TempDir, end: &str) -> Warm {
+        let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+        let body = format!(
+            "cd '{}'; echo \"$@\" > neuf; mv neuf appel; cat; {end}",
+            dir.path().display()
+        );
+        Warm::start(&script(dir.path(), &body)).unwrap()
+    }
+
+    fn call(dir: &TempDir) -> String {
+        wait(|| std::fs::read_to_string(dir.path().join("appel")).ok())
+    }
+
+    #[test]
+    fn warm_android_lasts_until_it_is_released() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut warm = warm(&dir, "echo un; echo deux >&2; exit 4");
+        assert_eq!(call(&dir), "prechauffe\n");
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(warm.poll(), None);
+        assert!(!warm.is_released());
+        warm.release();
+        assert!(warm.is_released());
+        assert_eq!(wait(|| warm.poll()), (4, "un\ndeux\n".to_string()));
+    }
+
+    #[test]
+    fn dropped_warm_closes_its_pipe_and_lets_the_program_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let warm = warm(&dir, "sleep 0.5; echo fin; touch fini");
+        call(&dir);
+        drop(warm);
+        assert!(!dir.path().join("fini").exists());
+        wait(|| dir.path().join("fini").exists().then_some(()));
+    }
+
+    #[test]
+    fn warm_receives_no_marker_and_a_missing_program_is_an_error() {
+        std::env::set_var("RIOTDROID_MAJ", "1");
+        let dir = tempfile::tempdir().unwrap();
+        let mut warm = warm(
+            &dir,
+            "echo \"${RIOTDROID_MAJ-absente} ${RIOTDROID_TRAVAIL-absente}\"",
+        );
+        warm.release();
+        assert_eq!(wait(|| warm.poll()), (0, "absente absente\n".to_string()));
+        assert!(Warm::start(&dir.path().join("absent")).is_err());
     }
 }

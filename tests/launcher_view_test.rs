@@ -690,3 +690,61 @@ fn settings_stay_active_during_work_and_with_an_open_account() {
         assert!(!disabled(&h, PRELOAD));
     }
 }
+
+#[test]
+fn android_text_fits_above_the_bottom_buttons() {
+    for (phase, text) in [
+        (Phase::Warming, "Android se prépare…"),
+        (Phase::Ready, "Android est prêt."),
+    ] {
+        let mut h = harness(Model::new(Facts {
+            state: Some(State {
+                phase,
+                account: None,
+                message: None,
+            }),
+            camera: Some(InstallState::Missing),
+            ..facts(&["Test", "Test2", "Test3"])
+        }));
+        h.run();
+        let camera = h
+            .get_by_label("La caméra (scan du QR code) n'est pas installée.")
+            .rect();
+        let line = h.get_by_label(text).rect();
+        let button = h.get_by_label(INSTALL).rect();
+        assert!(camera.max.y <= line.min.y, "{camera} {line}");
+        assert!(line.max.y <= button.min.y, "{line} {button}");
+        for label in [text, INSTALL, "Réglages", ADD, "Ouvrir Test", "Installer"] {
+            assert!(inside_window(&h, label), "{label}");
+        }
+        // Android à l'avance ne grise rien.
+        for label in [INSTALL, "Installer", "Ouvrir Test"] {
+            assert!(!disabled(&h, label), "{label}");
+        }
+        let add = h.get_by_label(ADD).rect();
+        assert!(add.max.y <= camera.min.y, "{add} {camera}");
+    }
+    let h = harness(model());
+    assert!(!shows(&h, "Android se prépare…") && !shows(&h, "Android est prêt."));
+}
+
+#[test]
+fn android_text_leaves_the_worst_case_usable() {
+    let (mut model, _) = worst_case();
+    model.facts.state = Some(State {
+        phase: Phase::Warming,
+        account: None,
+        message: None,
+    });
+    let mut h = harness(model);
+    for label in ["Android se prépare…", INSTALL, "Installer", "OK"] {
+        assert!(inside_window(&h, label), "{label}");
+    }
+    h.get_by_label(ADD).scroll_to_me();
+    h.run();
+    assert_above_footer(&h, ADD);
+    click(&mut h, ADD);
+    for label in ["Nom du compte", "Créer et ouvrir", "Annuler"] {
+        assert_above_footer(&h, label);
+    }
+}

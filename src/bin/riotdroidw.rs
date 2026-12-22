@@ -127,9 +127,9 @@ mod app {
     use riotdroid::installation::installed_dir;
     use riotdroid::instance::{instance_path, is_open, lock};
     use riotdroid::launcher::facts::{camera_state, read_facts, Sources};
-    use riotdroid::launcher::jobs::{lock_within, Job};
+    use riotdroid::launcher::jobs::{lock_within, Job, Warm};
     use riotdroid::launcher::model::{
-        Available, Effect, Event, Facts, Model, Notice, Request, BUSY, SITE,
+        Available, Effect, Event, Facts, Model, Notice, Request, BUSY, CLOSE_FIRST, SITE,
     };
     use riotdroid::launcher::view;
     use riotdroid::settings::{settings_path, Settings};
@@ -217,10 +217,13 @@ mod app {
             }
         }
 
-        /// Vrai si un RiotDroid annonce qu'il est ouvert.
+        fn phase(&self) -> Option<Phase> {
+            state::read(&self.sources.state, &self.sources.instance).map(|state| state.phase)
+        }
+
+        /// Vrai si un RiotDroid annonce un compte ouvert, qui s'ouvre ou se ferme.
         fn riot_open(&self) -> bool {
-            state::read(&self.sources.state, &self.sources.instance)
-                .is_some_and(|state| state.phase != Phase::Failed)
+            self.phase().is_some_and(Phase::is_session)
         }
 
         fn camera(&self) -> Option<InstallState> {
@@ -274,6 +277,15 @@ mod app {
             let request = Request::Open(account.name.clone());
             let mut job = Job::start(&paths.console, request, None, None)?;
             wait_for(&mut job, || paths.riot_open());
+            // Transmis à un Android prêt : ce programme a fini avant que l'état
+            // nomme le compte, et un travail pourrait encore commencer.
+            let deadline = Instant::now() + HANDOVER;
+            while job.poll().is_some_and(|(code, _)| code == 0)
+                && paths.phase() == Some(Phase::Ready)
+                && Instant::now() < deadline
+            {
+                thread::sleep(HANDOVER_PAUSE);
+            }
         }
         Ok(())
     }
@@ -323,6 +335,16 @@ mod app {
         model: Model,
         camera: Option<InstallState>,
         jobs: Vec<Job>,
+        /// Android démarré à l'avance ; détruit avec la fenêtre, il s'éteint.
+        warm: Option<Warm>,
+        /// Un compte s'est ouvert dans cet Android : sa fin est à montrer.
+        warm_used: bool,
+        /// Android est à préparer dès que rien ne s'en sert.
+        preload_due: bool,
+        /// Le dernier réglage « Préparer Android à l'avance ».
+        preload: bool,
+        /// Le travail affiché qui attend qu'Android soit prêt, ou éteint.
+        queued: Option<(Request, Option<PathBuf>)>,
         pick: Pick,
         /// La réponse attendue du choix de fichier ouvert.
         picking: Option<Receiver<anyhow::Result<Option<PathBuf>>>>,
@@ -346,10 +368,15 @@ mod app {
             model.outside_work = outside_work;
             model.settings = Settings::load(&paths.settings);
             App {
+                preload: model.settings.preload,
                 model,
                 paths,
                 camera,
                 jobs: Vec::new(),
+                warm: None,
+                warm_used: false,
+                preload_due: true,
+                queued: None,
                 pick,
                 picking: None,
                 searching: None,
@@ -366,7 +393,7 @@ mod app {
             match registry.find(name).map(|account| account.name.clone()) {
                 Some(name) => {
                     if let Some(Effect::Run(request)) = self.model.handle(Event::Open(name)) {
-                        self.start(request, None);
+                        self.submit(request, None);
                     }
                 }
                 None => self.notify(format!("Compte « {name} » inconnu.")),
@@ -400,10 +427,16 @@ mod app {
                 return false;
             }
             let updated = self.follow_jobs();
+            self.follow_warm();
             self.follow_outside_work();
             self.model.set_facts(self.paths.facts(self.camera));
             self.read_at = Instant::now();
-            updated && self.relaunch()
+            if updated && self.relaunch() {
+                return true;
+            }
+            self.follow_queue();
+            self.follow_preload();
+            false
         }
 
         pub fn draw(&mut self, ui: &mut Ui) {
@@ -423,7 +456,7 @@ mod app {
             match effect {
                 // Le fichier d'abord : sans lui, `riotdroid install` est refusé.
                 Effect::Run(Request::InstallApp) => self.pick_file(ctx),
-                Effect::Run(request) => self.start(request, None),
+                Effect::Run(request) => self.submit(request, None),
                 Effect::SkipVersion(version) => {
                     if let Err(e) = update::skip(&self.paths.config_dir, version) {
                         self.notify(format!("{e:#}"));
@@ -431,6 +464,13 @@ mod app {
                 }
                 Effect::ClearFailure => self.paths.clear_failure(),
                 Effect::SaveSettings(settings) => {
+                    if settings.preload != self.preload {
+                        self.preload = settings.preload;
+                        self.preload_due = settings.preload;
+                        if !settings.preload {
+                            self.release_android();
+                        }
+                    }
                     if let Err(e) = settings.save(&self.paths.settings) {
                         self.notify(format!(
                             "Les réglages n'ont pas pu être enregistrés : {e:#}"
@@ -474,15 +514,123 @@ mod app {
                 // Un compte a pu être ouvert pendant le choix.
                 Ok(Some(file)) => match self.model.blocked(&Request::InstallApp) {
                     Some(reason) => self.notify(reason.to_string()),
-                    None => self.start(Request::InstallApp, Some(&file)),
+                    None => self.submit(Request::InstallApp, Some(file)),
                 },
                 Err(e) => self.failed(&Request::InstallApp, &e),
             }
         }
 
+        /// Lance `request`, ou l'affiche et la met en attente tant qu'Android
+        /// n'est pas prêt pour elle.
+        fn submit(&mut self, request: Request, file: Option<PathBuf>) {
+            if !opens(&request) {
+                self.model.set_facts(self.paths.facts(self.camera));
+                if self.model.blocked(&request).is_none() && self.must_wait(&request) {
+                    if !uses_android(&request) {
+                        self.release_android();
+                    }
+                    self.model.started(request.clone());
+                    self.queued = Some((request, file));
+                    return;
+                }
+            }
+            self.start(request, file.as_deref());
+        }
+
+        /// Vrai si `request` échouerait sur l'Android démarré à l'avance, dans
+        /// son état actuel : il démarre, s'arrête, ou doit d'abord s'arrêter.
+        fn must_wait(&self, request: &Request) -> bool {
+            let phase = self.model.facts.state.as_ref().map(|s| s.phase);
+            match phase {
+                // Rendu, ou laissé par une fenêtre fermée : il va s'éteindre.
+                Some(Phase::Ready) if uses_android(request) => {
+                    self.warm.as_ref().is_none_or(Warm::is_released)
+                }
+                Some(Phase::Warming | Phase::Ready | Phase::Closing) => true,
+                _ => self.warm.is_some(),
+            }
+        }
+
+        /// Lance le travail en attente dès qu'il le peut. Un compte ouvert
+        /// entre-temps l'annule.
+        fn follow_queue(&mut self) {
+            let Some((request, _)) = &self.queued else {
+                return;
+            };
+            let cancelled = self.session_running();
+            if !cancelled && (self.model.outside_work || self.must_wait(request)) {
+                return;
+            }
+            let Some((request, file)) = self.queued.take() else {
+                return;
+            };
+            self.model.withdrawn(&request);
+            if cancelled {
+                self.failed(&request, &anyhow::anyhow!(CLOSE_FIRST));
+            } else {
+                // Android est peut-être éteint : à refaire, même si rien ne part.
+                self.preload_due = true;
+                self.start(request, file.as_deref());
+            }
+        }
+
+        /// Vrai si un compte est ouvert ou s'ouvre. La fermeture ne compte pas :
+        /// c'est aussi celle d'un Android qui n'a servi à personne.
+        fn session_running(&self) -> bool {
+            self.model
+                .facts
+                .state
+                .as_ref()
+                .is_some_and(|s| s.phase.is_session() && s.phase != Phase::Closing)
+        }
+
+        /// Démarre Android à l'avance s'il le faut, une seule fois : ni un échec
+        /// ni la fermeture de Riot Mobile ne le redemandent.
+        fn follow_preload(&mut self) {
+            if !self.preload_due {
+                return;
+            }
+            let held = self.warm.as_ref().is_some_and(|w| !w.is_released());
+            if held || self.session_running() {
+                self.preload_due = false;
+            } else if self.warm.is_none() && self.model.may_preload() {
+                self.preload_due = false;
+                self.warm_used = false;
+                // Personne ne l'a demandé : « Ouvrir » dira l'erreur.
+                self.warm = Warm::start(&self.paths.console).ok();
+            }
+        }
+
+        /// Suit l'Android démarré à l'avance. Sa fin n'est montrée que s'il a
+        /// servi à un compte ; l'échec d'un compte demandé est dans `etat.toml`.
+        fn follow_warm(&mut self) {
+            let Some(warm) = &mut self.warm else {
+                return;
+            };
+            self.warm_used |= self
+                .model
+                .facts
+                .state
+                .as_ref()
+                .is_some_and(|s| s.phase.is_session() && s.account.is_some());
+            if let Some((code, output)) = warm.poll() {
+                self.warm = None;
+                if self.warm_used {
+                    self.model.warm_ended(code, &output);
+                }
+            }
+        }
+
+        fn release_android(&mut self) {
+            if let Some(warm) = &mut self.warm {
+                warm.release();
+            }
+        }
+
         /// Lance `riotdroid.exe` pour `request`.
         fn start(&mut self, request: Request, file: Option<&Path>) {
-            if matches!(request, Request::Open(_) | Request::Create(_)) {
+            if opens(&request) {
+                self.preload_due = false;
                 allow_foreground();
                 let job = Job::start(&self.paths.console, request.clone(), file, None);
                 return self.follow(request, job);
@@ -546,6 +694,7 @@ mod app {
             let mut updated = false;
             for (request, code, output) in &ended {
                 self.model.finished(request, *code, output);
+                self.preload_due |= !opens(request);
                 updated |= *request == Request::Update && *code == 0;
             }
             if !ended.is_empty() {
@@ -557,10 +706,9 @@ mod app {
         /// `travail.lock` tenu sans travail d'ici : celui d'une fenêtre fermée
         /// depuis, ou une seconde fenêtre qui lance un compte.
         fn follow_outside_work(&mut self) {
-            let ours = self
-                .jobs
-                .iter()
-                .any(|job| !matches!(job.request, Request::Open(_) | Request::Create(_)));
+            // Un Android rendu tient aussi ce verrou, le temps d'annoncer son arrêt.
+            let ours = self.jobs.iter().any(|job| !opens(&job.request))
+                || self.warm.as_ref().is_some_and(Warm::is_released);
             let before = self.model.outside_work;
             self.model.outside_work = !ours && is_open(&self.paths.work_file());
             if before && !self.model.outside_work {
@@ -584,6 +732,17 @@ mod app {
             }
             launched.is_ok()
         }
+    }
+
+    /// Vrai si cette demande ouvre un compte ; toute autre interdit le reste.
+    fn opens(request: &Request) -> bool {
+        matches!(request, Request::Open(_) | Request::Create(_))
+    }
+
+    /// Vrai si ce travail se sert d'un Android déjà prêt. Les autres demandent
+    /// qu'il soit éteint.
+    fn uses_android(request: &Request) -> bool {
+        matches!(request, Request::Remove(_) | Request::InstallApp)
     }
 
     /// Fait `work` dans un fil à part, puis réveille la fenêtre. Sans résultat, la
@@ -666,6 +825,8 @@ mod app {
                 format!("sdk_dir = {:?}\nmaj = false\n", sdk.to_str().unwrap()),
             )
             .unwrap();
+            // Android à l'avance a ses propres essais (`warm_folder`).
+            std::fs::write(dir.join("reglages.toml"), "prechargement = false\n").unwrap();
             if ready {
                 ready_sdk(&sdk);
             }
@@ -784,6 +945,7 @@ mod app {
         fn unsaved_settings_are_told() {
             let (dir, paths) = folder(true, "");
             // Un dossier à la place du fichier : l'écriture échoue.
+            std::fs::remove_file(dir.path().join("reglages.toml")).unwrap();
             std::fs::create_dir(dir.path().join("reglages.toml")).unwrap();
             let mut app = App::new(paths, None, no_pick());
             send(&mut app, Event::Animations(false));
@@ -1121,6 +1283,318 @@ mod app {
             app.execute(Effect::OpenSite, &Context::default());
             let notice = app.model.notice.unwrap();
             assert!(notice.text.contains(SITE), "{}", notice.text);
+        }
+
+        /// Le faux `prechauffe`, jusqu'à `$end`. Il publie son état comme le vrai
+        /// et note sa fin. L'essai dit quand Android est prêt (fichier `pret`) ;
+        /// comme le vrai, il finit de démarrer avant de regarder son entrée.
+        fn warm_body(end: &str, other: &str) -> String {
+            format!(
+                "cd \"$(dirname \"$0\")\"\n\
+                 phase() {{ echo \"phase = \\\"$1\\\"\" > neuf; mv neuf etat.toml; }}\n\
+                 if [ \"$1\" = prechauffe ]; then\n\
+                 exec 8>>instance.lock; flock 8; phase prechauffage\n\
+                 while [ -e instance.lock ] && [ ! -e pret ]; do sleep 0.02; done\n\
+                 phase pret; {end}; phase fermeture; sleep 0.7\n\
+                 echo fin >> appels; rm etat.toml; exit 0\n\
+                 fi\n{other}"
+            )
+        }
+
+        /// Comme `folder`, avec le réglage coché et un faux `prechauffe`.
+        fn warm_folder(other: &str) -> (TempDir, Paths) {
+            let (dir, paths) = folder(true, &warm_body("cat", other));
+            std::fs::remove_file(&paths.settings).unwrap();
+            (dir, paths)
+        }
+
+        fn android_is_ready(dir: &TempDir) {
+            std::fs::write(dir.path().join("pret"), "").unwrap();
+        }
+
+        fn in_phase(app: &App, phase: Phase) -> bool {
+            app.model.facts.state.as_ref().map(|s| s.phase) == Some(phase)
+        }
+
+        /// Laisse à la fenêtre le temps de lancer ce qu'elle ne devrait pas.
+        fn settle(app: &mut App) {
+            let end = Instant::now() + 3 * REFRESH;
+            run_until(app, |_| Instant::now() >= end);
+        }
+
+        fn publish(dir: &TempDir, phase: Phase, account: Option<&str>) {
+            Publisher::new(dir.path().join("etat.toml")).publish(&State {
+                phase,
+                account: account.map(str::to_string),
+                message: None,
+            });
+        }
+
+        #[test]
+        fn opens_with_android_warming() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (dir, paths) = warm_folder("sleep 2");
+            let mut app = App::new(paths, None, no_pick());
+            run_until(&mut app, |app| in_phase(app, Phase::Warming));
+            android_is_ready(&dir);
+            run_until(&mut app, |app| in_phase(app, Phase::Ready));
+            settle(&mut app);
+            assert_eq!(calls(&dir), ["prechauffe"]);
+            // Fermée, elle rend le tube : Android s'éteint.
+            drop(app);
+            wait_calls(&dir, &["prechauffe", "fin"]);
+
+            // Ouverte par un raccourci : le compte seulement.
+            let (dir, paths) = warm_folder("sleep 1");
+            let mut app = App::new(paths, None, no_pick());
+            app.open_account("Test");
+            run_until(&mut app, |app| app.jobs.is_empty());
+            settle(&mut app);
+            assert_eq!(calls(&dir), ["--compte=Test"]);
+        }
+
+        /// Attend que les programmes aient noté exactement ces lignes.
+        fn wait_calls(dir: &TempDir, expected: &[&str]) {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while calls(dir) != expected {
+                assert!(Instant::now() < deadline, "{:?}", calls(dir));
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        #[test]
+        fn install_waits_until_android_is_ready() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (dir, paths) = warm_folder("");
+            let pick: Pick = Arc::new(|| Ok(Some("/a.apk".into())));
+            let mut app = App::new(paths, None, pick);
+            run_until(&mut app, |app| in_phase(app, Phase::Warming));
+            send(&mut app, Event::InstallApp);
+            run_until(&mut app, |app| app.picking.is_none());
+            let text = "Installation de Riot Mobile… (quelques minutes)";
+            assert_eq!(app.model.busy_text().as_deref(), Some(text));
+            settle(&mut app);
+            assert_eq!(calls(&dir), ["prechauffe"]);
+            assert_eq!(app.model.busy_text().as_deref(), Some(text));
+
+            android_is_ready(&dir);
+            run_until(&mut app, |app| app.model.busy_text().is_none());
+            // Android sert encore : il n'est ni éteint ni relancé.
+            settle(&mut app);
+            assert_eq!(calls(&dir), ["prechauffe", "install -- /a.apk"]);
+            assert_eq!(notice(&app), None);
+        }
+
+        #[test]
+        fn removal_uses_a_ready_android_at_once() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (dir, paths) = warm_folder("");
+            android_is_ready(&dir);
+            let mut app = App::new(paths, None, no_pick());
+            run_until(&mut app, |app| in_phase(app, Phase::Ready));
+            app.execute(
+                Effect::Run(Request::Remove("Test".to_string())),
+                &Context::default(),
+            );
+            assert_eq!(app.jobs.len(), 1);
+            run_until(&mut app, |app| app.jobs.is_empty());
+            assert_eq!(calls(&dir), ["prechauffe", "compte supprimer -- Test"]);
+        }
+
+        #[test]
+        fn removal_waits_for_an_android_that_is_stopping() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (dir, paths) = warm_folder("");
+            android_is_ready(&dir);
+            let mut app = App::new(paths, None, no_pick());
+            run_until(&mut app, |app| in_phase(app, Phase::Ready));
+            // Décochée juste avant : l'état dit encore « prêt ».
+            app.release_android();
+            app.preload = false;
+            app.model.settings.preload = false;
+            app.execute(
+                Effect::Run(Request::Remove("Test".to_string())),
+                &Context::default(),
+            );
+            assert!(app.jobs.is_empty() && app.model.busy_text().is_some());
+            run_until(&mut app, |app| app.model.busy_text().is_none());
+            let expected = ["prechauffe", "fin", "compte supprimer -- Test"];
+            assert_eq!(calls(&dir), expected);
+        }
+
+        #[test]
+        fn update_stops_android_first() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (dir, paths) = warm_folder("exit 1");
+            let mut app = App::new(paths, None, no_pick());
+            run_until(&mut app, |app| in_phase(app, Phase::Warming));
+            send(&mut app, Event::Update);
+            let text = "Mise à jour de RiotDroid…";
+            assert_eq!(app.model.busy_text().as_deref(), Some(text));
+            settle(&mut app);
+            assert_eq!(calls(&dir), ["prechauffe"]);
+            android_is_ready(&dir);
+            run_until(&mut app, |app| app.model.busy_text().is_none());
+            assert_eq!(calls(&dir)[..3], ["prechauffe", "fin", "maj"]);
+            // Ratée : Android est de nouveau préparé.
+            run_until(&mut app, |_| calls(&dir).len() == 4);
+            assert_eq!(calls(&dir)[3], "prechauffe");
+        }
+
+        #[test]
+        fn camera_stops_a_ready_android_first() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (dir, paths) = warm_folder("");
+            android_is_ready(&dir);
+            let mut app = App::new(paths, None, no_pick());
+            run_until(&mut app, |app| in_phase(app, Phase::Ready));
+            send(&mut app, Event::Camera);
+            assert!(app.model.busy_text().is_some());
+            run_until(&mut app, |app| app.model.busy_text().is_none());
+            assert_eq!(notice(&app), None);
+            assert_eq!(calls(&dir)[..3], ["prechauffe", "fin", "camera installer"]);
+        }
+
+        #[test]
+        fn unchecking_releases_android() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (dir, paths) = warm_folder("");
+            android_is_ready(&dir);
+            let mut app = App::new(paths, None, no_pick());
+            run_until(&mut app, |app| in_phase(app, Phase::Ready));
+            // L'autre case n'y change rien.
+            send(&mut app, Event::Animations(false));
+            settle(&mut app);
+            assert_eq!(calls(&dir), ["prechauffe"]);
+            send(&mut app, Event::Preload(false));
+            run_until(&mut app, |app| {
+                calls(&dir).len() == 2 && app.model.facts.state.is_none()
+            });
+            settle(&mut app);
+            assert_eq!(calls(&dir), ["prechauffe", "fin"]);
+            assert_eq!(notice(&app), None);
+        }
+
+        #[test]
+        fn checking_again_starts_it() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (dir, paths) = warm_folder("");
+            std::fs::write(&paths.settings, "prechargement = false\n").unwrap();
+            android_is_ready(&dir);
+            let mut app = App::new(paths, None, no_pick());
+            settle(&mut app);
+            assert!(calls(&dir).is_empty());
+            send(&mut app, Event::Animations(false));
+            settle(&mut app);
+            assert!(calls(&dir).is_empty());
+            send(&mut app, Event::Preload(true));
+            run_until(&mut app, |app| in_phase(app, Phase::Ready));
+            // Décochée puis recochée aussitôt : l'ancien finit d'abord.
+            send(&mut app, Event::Preload(false));
+            send(&mut app, Event::Preload(true));
+            run_until(&mut app, |_| calls(&dir).len() == 3);
+            assert_eq!(calls(&dir), ["prechauffe", "fin", "prechauffe"]);
+        }
+
+        #[test]
+        fn failed_preload_is_not_retried() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (dir, paths) = folder(
+                true,
+                "[ \"$1\" = prechauffe ] && { echo '✘ Port pris' >&2; exit 1; }; exit 0",
+            );
+            std::fs::remove_file(&paths.settings).unwrap();
+            let mut app = App::new(paths, None, no_pick());
+            run_until(&mut app, |_| !calls(&dir).is_empty());
+            settle(&mut app);
+            settle(&mut app);
+            assert_eq!(calls(&dir), ["prechauffe"]);
+            assert_eq!(notice(&app), None);
+
+            send(&mut app, Event::Camera);
+            settle(&mut app);
+            settle(&mut app);
+            assert_eq!(
+                calls(&dir),
+                ["prechauffe", "camera installer", "prechauffe"]
+            );
+            assert_eq!(notice(&app), None);
+
+            // « Ouvrir » marche encore, sans nouvel essai ensuite.
+            send(&mut app, Event::Open("Test".to_string()));
+            settle(&mut app);
+            assert_eq!(calls(&dir).len(), 4);
+        }
+
+        #[test]
+        fn closing_riot_mobile_does_not_warm_again() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            // Celui-ci sert à un compte : il finit quand l'essai le dit.
+            let session = "while [ -e instance.lock ] && [ ! -e fini ]; do sleep 0.02; done";
+            let (dir, paths) = folder(true, &warm_body(session, ""));
+            std::fs::remove_file(&paths.settings).unwrap();
+            android_is_ready(&dir);
+            let mut app = App::new(paths, None, no_pick());
+            run_until(&mut app, |app| in_phase(app, Phase::Ready));
+            send(&mut app, Event::Open("Test".to_string()));
+            assert_eq!(app.model.row("Test"), RowStatus::Starting);
+            run_until(&mut app, |app| app.jobs.is_empty());
+            assert_eq!(app.model.row("Test"), RowStatus::Starting);
+            publish(&dir, Phase::Open, Some("Test"));
+            run_until(&mut app, |app| app.model.row("Test") == RowStatus::Open);
+            std::fs::write(dir.path().join("fini"), "").unwrap();
+            run_until(&mut app, |app| app.model.facts.state.is_none());
+            settle(&mut app);
+            assert_eq!(calls(&dir), ["prechauffe", "--compte=Test", "fin"]);
+        }
+
+        #[test]
+        fn riot_mobile_open_before_the_window_does_not_warm_after_it() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (dir, paths) = warm_folder("");
+            let riot = lock(&paths.sources.instance).unwrap();
+            publish(&dir, Phase::Open, Some("Test"));
+            let mut app = App::new(paths, None, no_pick());
+            settle(&mut app);
+            drop(riot);
+            settle(&mut app);
+            assert!(calls(&dir).is_empty());
+        }
+
+        #[test]
+        fn account_opened_elsewhere_cancels_the_waiting_work() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (dir, paths) = warm_folder("");
+            let mut app = App::new(paths, None, no_pick());
+            run_until(&mut app, |app| in_phase(app, Phase::Warming));
+            send(&mut app, Event::Update);
+            assert!(app.model.busy_text().is_some());
+            // Demandé dans un terminal juste avant l'arrêt.
+            publish(&dir, Phase::Opening, Some("Test"));
+            run_until(&mut app, |app| app.model.busy_text().is_none());
+            assert_eq!(notice(&app), Some("Ferme d'abord Riot Mobile."));
+            assert_eq!(calls(&dir), ["prechauffe"]);
+        }
+
+        #[test]
+        fn second_window_waits_until_the_ready_android_names_its_account() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            // Le compte est transmis tout de suite, et nommé un peu après.
+            let (dir, paths) = folder(true, "");
+            let _riot = lock(&paths.sources.instance).unwrap();
+            publish(&dir, Phase::Ready, None);
+            assert!(!paths.riot_open());
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    while calls(&dir).is_empty() {
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    thread::sleep(Duration::from_millis(500));
+                    publish(&dir, Phase::Opening, Some("Test"));
+                });
+                open_in_first(&paths, Some("Test")).unwrap();
+                assert!(paths.riot_open());
+            });
         }
     }
 }

@@ -189,7 +189,8 @@ pub struct Model {
     running: Vec<Request>,
     /// Compte cliqué dont rien n'a encore bougé : un second clic est ignoré.
     clicked: Option<String>,
-    /// Dernier compte lancé, tant que l'état publié ne le nomme pas.
+    /// Dernier compte lancé, ou transmis à un Android qui se prépare, tant que
+    /// l'état publié ne le nomme pas.
     pending: Option<String>,
     /// Dernier compte nommé par l'état : la fermeture ne le redit pas.
     last_open: Option<String>,
@@ -266,6 +267,15 @@ impl Model {
                 }
             }
             _ => self.last_open = None,
+        }
+        // Un compte transmis attend la fin du démarrage d'Android. Sans lui ni
+        // programme qui l'ouvre encore, plus rien ne l'ouvrira.
+        let warming = matches!(
+            facts.state.as_ref().map(|s| s.phase),
+            Some(Phase::Warming | Phase::Ready)
+        );
+        if !warming && !self.running.iter().any(|r| r.opens().is_some()) {
+            self.pending = None;
         }
 
         if let (Screen::Removing { account, .. }, Ok(reg)) = (&self.screen, &facts.accounts) {
@@ -423,35 +433,87 @@ impl Model {
 
     /// Le programme de cette demande est terminé, avec ce code et cette sortie.
     pub fn finished(&mut self, request: &Request, code: i32, output: &str) {
-        if let Some(i) = self.running.iter().position(|r| r == request) {
-            self.running.remove(i);
-        }
+        self.withdrawn(request);
         if let Some(name) = request.opens() {
-            for waiting in [&mut self.clicked, &mut self.pending] {
-                if waiting.as_deref().is_some_and(|w| same_name(w, name)) {
-                    *waiting = None;
-                }
+            let is =
+                |waiting: &Option<String>| waiting.as_deref().is_some_and(|w| same_name(w, name));
+            if is(&self.clicked) {
+                self.clicked = None;
+            }
+            // Réussi : le compte a pu être transmis à un Android qui se prépare.
+            // Il reste attendu, jusqu'à ce que `set_facts` en décide.
+            if code != 0 && is(&self.pending) {
+                self.pending = None;
             }
         }
         if code == 0 {
-            let warnings: Vec<&str> = output
-                .lines()
-                .filter_map(|l| l.strip_prefix("⚠ "))
-                .collect();
-            if !warnings.is_empty() {
-                self.notice = Some(Notice::from_message(&warnings.join("\n")));
-            }
-            return;
+            self.warnings(output);
+        } else if request.opens().is_some() {
+            self.session_failed(code, output);
+        } else {
+            self.notice = Some(Notice::from_message(&error_text(code, output)));
         }
+    }
+
+    /// L'Android démarré à l'avance s'est arrêté après avoir servi à un compte.
+    pub fn warm_ended(&mut self, code: i32, output: &str) {
+        if code == 0 {
+            self.warnings(output);
+        } else {
+            self.session_failed(code, output);
+        }
+    }
+
+    /// Cette demande, mise en attente, n'attend plus.
+    pub fn withdrawn(&mut self, request: &Request) {
+        if let Some(i) = self.running.iter().position(|r| r == request) {
+            self.running.remove(i);
+        }
+    }
+
+    /// Montre les avertissements d'un programme réussi.
+    pub fn warnings(&mut self, output: &str) {
+        let warnings: Vec<&str> = output
+            .lines()
+            .filter_map(|l| l.strip_prefix("⚠ "))
+            .collect();
+        if !warnings.is_empty() {
+            self.notice = Some(Notice::from_message(&warnings.join("\n")));
+        }
+    }
+
+    /// L'échec d'un compte est aussi publié dans `etat.toml` : un seul avis.
+    fn session_failed(&mut self, code: i32, output: &str) {
         let text = error_text(code, output);
-        if request.opens().is_some() {
-            // Le même échec est aussi publié dans `etat.toml` : un seul avis.
-            if self.reported.as_deref() == Some(text.as_str()) {
-                return;
-            }
-            self.reported = Some(text.clone());
+        if self.reported.as_deref() != Some(text.as_str()) {
+            self.notice = Some(Notice::from_message(&text));
+            self.reported = Some(text);
         }
-        self.notice = Some(Notice::from_message(&text));
+    }
+
+    /// Vrai si Android peut être démarré à l'avance : le réglage le veut, il est
+    /// installé et rien ne s'en sert. Un ancien échec n'occupe rien.
+    pub fn may_preload(&self) -> bool {
+        self.settings.preload
+            && self.facts.accounts.is_ok()
+            && !self.facts.needs_setup
+            && self
+                .facts
+                .state
+                .as_ref()
+                .is_none_or(|s| s.phase == Phase::Failed)
+            && !self.outside_work
+            && self.running.is_empty()
+            && self.pending.is_none()
+    }
+
+    /// Où en est l'Android démarré à l'avance.
+    pub fn android_text(&self) -> Option<&'static str> {
+        match self.facts.state.as_ref()?.phase {
+            Phase::Warming => Some("Android se prépare…"),
+            Phase::Ready => Some("Android est prêt."),
+            _ => None,
+        }
     }
 
     /// Vrai s'il faut mettre en avant l'installation de Riot Mobile : il est
@@ -476,7 +538,8 @@ impl Model {
             .facts
             .state
             .as_ref()
-            .is_some_and(|s| s.phase != Phase::Failed)
+            .is_some_and(|s| s.phase.is_session())
+            || self.pending.is_some()
             || self.running.iter().any(|r| r.opens().is_some());
         (riot_open && request.opens().is_none()).then_some(CLOSE_FIRST)
     }

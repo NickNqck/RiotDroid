@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -138,19 +138,12 @@ impl Job {
             new_console(&mut command);
             None
         } else {
-            // Un fichier, jamais un tube : la fenêtre fermée, un tube cassé
-            // ferait planter Riot Mobile.
-            let output = tempfile::tempfile().with_context(failed)?;
-            command
-                .stdout(output.try_clone().with_context(failed)?)
-                .stderr(output.try_clone().with_context(failed)?)
-                .stdin(if launch.stdin.is_some() {
-                    Stdio::piped()
-                } else {
-                    Stdio::null()
-                });
-            no_window(&mut command);
-            Some(output)
+            command.stdin(if launch.stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            });
+            Some(without_console(&mut command).with_context(failed)?)
         };
         let mut child = command.spawn().with_context(failed)?;
         if let (Some(mut input), Some(text)) = (child.stdin.take(), launch.stdin) {
@@ -167,21 +160,79 @@ impl Job {
 
     /// Le code et la sortie du programme s'il est terminé, sans attendre.
     pub fn poll(&mut self) -> Option<(i32, String)> {
-        let code = match self.child.try_wait() {
-            Ok(None) => return None,
-            // Sans code (arrêté par un signal) ou impossible à suivre : -1.
-            Ok(Some(status)) => status.code().unwrap_or(-1),
-            Err(_) => -1,
-        };
-        let mut bytes = Vec::new();
-        if let Some(output) = &mut self.output {
-            // Sortie illisible : il reste le code.
-            let _ = output
-                .rewind()
-                .and_then(|()| output.read_to_end(&mut bytes));
-        }
-        Some((code, String::from_utf8_lossy(&bytes).into_owned()))
+        ended(&mut self.child, self.output.as_mut())
     }
+}
+
+/// `riotdroid prechauffe` : Android démarré à l'avance, gardé tant que ce tube
+/// est ouvert. Le détruire ferme le tube sans arrêter le programme, qui éteint
+/// Android lui-même si aucun compte ne s'en sert.
+pub struct Warm {
+    child: Child,
+    /// Son entrée ; `None` une fois rendue.
+    pipe: Option<ChildStdin>,
+    output: File,
+}
+
+impl Warm {
+    pub fn start(program: &Path) -> anyhow::Result<Warm> {
+        let failed = || format!("Impossible de lancer {}", program.display());
+        let mut command = Command::new(program);
+        command
+            .arg("prechauffe")
+            .env_remove(UPDATED_VAR)
+            .env_remove(WORK_VAR)
+            .stdin(Stdio::piped());
+        let output = without_console(&mut command).with_context(failed)?;
+        let mut child = command.spawn().with_context(failed)?;
+        Ok(Warm {
+            pipe: child.stdin.take(),
+            child,
+            output,
+        })
+    }
+
+    /// Ferme le tube : sans compte demandé, Android s'éteint.
+    pub fn release(&mut self) {
+        self.pipe = None;
+    }
+
+    pub fn is_released(&self) -> bool {
+        self.pipe.is_none()
+    }
+
+    /// Le code et la sortie du programme s'il est terminé, sans attendre.
+    pub fn poll(&mut self) -> Option<(i32, String)> {
+        ended(&mut self.child, Some(&mut self.output))
+    }
+}
+
+/// Sans console, les deux sorties dans un même fichier, qui est rendu. Jamais un
+/// tube : la fenêtre fermée, un tube cassé ferait planter Riot Mobile.
+fn without_console(command: &mut Command) -> std::io::Result<File> {
+    let output = tempfile::tempfile()?;
+    command
+        .stdout(output.try_clone()?)
+        .stderr(output.try_clone()?);
+    no_window(command);
+    Ok(output)
+}
+
+fn ended(child: &mut Child, output: Option<&mut File>) -> Option<(i32, String)> {
+    let code = match child.try_wait() {
+        Ok(None) => return None,
+        // Sans code (arrêté par un signal) ou impossible à suivre : -1.
+        Ok(Some(status)) => status.code().unwrap_or(-1),
+        Err(_) => -1,
+    };
+    let mut bytes = Vec::new();
+    if let Some(output) = output {
+        // Sortie illisible : il reste le code.
+        let _ = output
+            .rewind()
+            .and_then(|()| output.read_to_end(&mut bytes));
+    }
+    Some((code, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 #[cfg(windows)]

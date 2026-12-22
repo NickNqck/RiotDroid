@@ -650,3 +650,125 @@ fn settings_are_changed_and_saved() {
     });
     assert!(model.handle(Event::Preload(false)).is_some());
 }
+
+#[test]
+fn android_ahead_blocks_nothing() {
+    for phase in [Phase::Warming, Phase::Ready] {
+        let model = Model::new(with_state(phase, None, None));
+        for request in all() {
+            assert_eq!(model.blocked(&request), None, "{phase:?} {request:?}");
+        }
+    }
+}
+
+#[test]
+fn android_text_follows_the_state() {
+    let text = |facts| Model::new(facts).android_text();
+    assert_eq!(text(facts(&["Test"])), None);
+    let of = |phase| text(with_state(phase, None, None));
+    assert_eq!(of(Phase::Warming), Some("Android se prépare…"));
+    assert_eq!(of(Phase::Ready), Some("Android est prêt."));
+    for phase in [
+        Phase::Starting,
+        Phase::Opening,
+        Phase::Open,
+        Phase::Closing,
+        Phase::Failed,
+    ] {
+        assert_eq!(of(phase), None, "{phase:?}");
+    }
+}
+
+#[test]
+fn preload_needs_everything_at_rest() {
+    assert!(model().may_preload());
+
+    let mut off = model();
+    off.handle(Event::Preload(false));
+    assert!(!off.may_preload());
+
+    let refused = [
+        Facts {
+            accounts: Err("illisible".into()),
+            ..facts(&[])
+        },
+        Facts {
+            needs_setup: true,
+            ..facts(&["Test"])
+        },
+        with_state(Phase::Warming, None, None),
+        with_state(Phase::Ready, None, None),
+        with_state(Phase::Open, Some("Test"), None),
+        with_state(Phase::Closing, None, None),
+    ];
+    for facts in refused {
+        assert!(!Model::new(facts.clone()).may_preload(), "{facts:?}");
+    }
+    for request in all() {
+        let mut busy = model();
+        busy.started(request.clone());
+        assert!(!busy.may_preload(), "{request:?}");
+    }
+    let mut outside = model();
+    outside.outside_work = true;
+    assert!(!outside.may_preload());
+}
+
+/// Un échec déjà montré reste dans `etat.toml` : il n'occupe pas Android.
+#[test]
+fn an_old_failure_does_not_prevent_the_preload() {
+    let model = Model::new(with_state(Phase::Failed, Some("Test"), Some("x")));
+    assert!(model.may_preload());
+}
+
+#[test]
+fn account_clicked_while_android_warms_stays_starting() {
+    let mut model = Model::new(with_state(Phase::Warming, None, None));
+    let click = || Event::Open("Test".into());
+    assert_eq!(model.handle(click()), Some(Effect::Run(open("Test"))));
+    model.started(open("Test"));
+    // Transmis : le programme finit tout de suite, Android démarre encore.
+    model.finished(&open("Test"), 0, "");
+    for phase in [Phase::Warming, Phase::Ready] {
+        model.set_facts(with_state(phase, None, None));
+        assert_eq!(model.row("Test"), RowStatus::Starting);
+        assert_eq!(model.handle(click()), None);
+        // Un compte va s'ouvrir : aucun travail ne doit prendre sa place.
+        assert_eq!(model.blocked(&Request::InstallApp), Some(CLOSE_FIRST));
+    }
+    model.set_facts(with_state(Phase::Opening, Some("Test"), None));
+    assert_eq!(model.row("Test"), RowStatus::Opening);
+}
+
+#[test]
+fn account_never_opened_is_forgotten_with_its_android() {
+    let mut model = Model::new(with_state(Phase::Warming, None, None));
+    model.started(open("Test"));
+    model.finished(&open("Test"), 0, "");
+    model.set_facts(facts(&["Test", "Test2"]));
+    assert_eq!(model.row("Test"), RowStatus::Idle);
+    assert!(model.may_preload());
+}
+
+#[test]
+fn end_of_a_used_android_is_told_once() {
+    let mut model = model();
+    model.warm_ended(0, "un\n⚠ Caméra absente\n");
+    assert_eq!(notice(&model), Some("Caméra absente"));
+    // Déjà montré par l'état publié : pas de second avis.
+    model.set_facts(with_state(Phase::Failed, Some("Test"), Some("Port pris")));
+    model.notice = None;
+    model.warm_ended(1, "✘ Port pris\n");
+    assert_eq!(notice(&model), None);
+    model.warm_ended(-1, "");
+    assert_eq!(notice(&model), Some("RiotDroid s'est arrêté (code -1)."));
+}
+
+#[test]
+fn withdrawn_request_no_longer_blocks() {
+    let mut model = model();
+    model.started(Request::Update);
+    model.withdrawn(&Request::Update);
+    assert_eq!(model.busy_text(), None);
+    assert_eq!(model.blocked(&Request::Update), None);
+}

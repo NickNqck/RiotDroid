@@ -106,6 +106,9 @@ pub fn show(ui: &mut Ui, model: &Model) -> Vec<Event> {
         .show_separator_line(false)
         .show(ui, |ui| {
             camera_line(ui, model, &mut events);
+            if let Some(text) = model.android_text() {
+                ui.label(RichText::new(text).color(SECONDARY));
+            }
             footer(ui, model, &mut events);
         });
     CentralPanel::default()
