@@ -18,6 +18,8 @@ const LOG_TAIL_LINES: usize = 20;
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Délai laissé au processus de l'émulateur pour se terminer après `emu kill`.
 pub const EXIT_WAIT: Duration = Duration::from_secs(60);
+/// Délai laissé à `adb shell sync` avant `emu kill`.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Numéro de série adb de l'émulateur : `emulator-<port console>`.
 pub fn serial(cfg: &Config) -> String {
@@ -284,6 +286,7 @@ pub fn stop(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
     if !is_our_avd(r, cfg, &serial) {
         return Ok(());
     }
+    sync_disk(r, cfg, &serial);
     let o = adb(r, cfg, &["-s", &serial, "emu", "kill"])?;
     if o.status != 0 {
         bail!(
@@ -293,6 +296,15 @@ pub fn stop(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+/// Écrit sur le disque virtuel ce qu'Android garde encore en mémoire : `emu kill`
+/// coupe sans extinction, et une connexion toute récente pourrait être perdue au
+/// démarrage à froid suivant. Borné, et un échec n'empêche pas l'arrêt.
+fn sync_disk(r: &dyn CommandRunner, cfg: &Config, serial: &str) {
+    let paths = SdkPaths::new(&cfg.sdk_dir);
+    let args = ["-s", serial, "shell", "sync"].map(OsStr::new);
+    let _ = r.run_within(&paths.adb, &args, &[], SYNC_TIMEOUT);
 }
 
 /// Comme `stop`, mais sans rien faire si adb n'est pas encore installé

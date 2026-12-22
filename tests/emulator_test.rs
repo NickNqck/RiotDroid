@@ -373,7 +373,7 @@ fn stop_kills_listed_emulator() {
     stop(&r, &cfg()).unwrap();
     let calls = r.calls();
     assert_eq!(texts(&calls[0].1), ["devices"]);
-    assert_eq!(texts(&calls[2].1), ["-s", "emulator-5554", "emu", "kill"]);
+    assert_eq!(texts(&calls[3].1), ["-s", "emulator-5554", "emu", "kill"]);
 }
 
 #[test]
@@ -693,4 +693,106 @@ fn with_running_does_not_call_f_when_start_fails() {
     assert_eq!(format!("{err}"), "port occupé");
     assert!(!called.get());
     assert!(r.calls().is_empty());
+}
+
+/// Enregistre les appels bornés (`run_within`) ; `hang` simule un adb bloqué.
+struct SyncRunner {
+    inner: FakeRunner,
+    hang: bool,
+    bounded: RefCell<Vec<(Vec<String>, Duration)>>,
+}
+
+impl SyncRunner {
+    fn new(hang: bool) -> Self {
+        let inner = fake_with_devices("List of devices attached\nemulator-5554\tdevice\n");
+        inner.expect(
+            "adb.exe",
+            &["emu", "avd", "name"],
+            out(0, "riotdroid\nOK\n"),
+        );
+        inner.expect("adb.exe", &["emu", "kill"], out(0, "OK\n"));
+        Self {
+            inner,
+            hang,
+            bounded: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn calls(&self) -> Vec<Vec<String>> {
+        self.inner.calls().iter().map(|(_, a)| texts(a)).collect()
+    }
+}
+
+impl CommandRunner for SyncRunner {
+    fn run(&self, p: &Path, a: &[&OsStr], e: &[(&str, &OsStr)]) -> anyhow::Result<Output> {
+        self.inner.run(p, a, e)
+    }
+    fn run_within(
+        &self,
+        p: &Path,
+        a: &[&OsStr],
+        e: &[(&str, &OsStr)],
+        timeout: Duration,
+    ) -> anyhow::Result<Option<Output>> {
+        let args = a.iter().map(|s| s.to_string_lossy().into_owned()).collect();
+        self.bounded.borrow_mut().push((args, timeout));
+        let result = self.inner.run(p, a, e);
+        if self.hang {
+            return Ok(None);
+        }
+        result.map(Some)
+    }
+    fn run_with_stdin(
+        &self,
+        p: &Path,
+        a: &[&OsStr],
+        e: &[(&str, &OsStr)],
+        s: &str,
+    ) -> anyhow::Result<Output> {
+        self.inner.run_with_stdin(p, a, e, s)
+    }
+    fn run_interactive(&self, p: &Path, a: &[&OsStr], e: &[(&str, &OsStr)]) -> anyhow::Result<i32> {
+        self.inner.run_interactive(p, a, e)
+    }
+    fn spawn(
+        &self,
+        p: &Path,
+        a: &[&OsStr],
+        e: &[(&str, &OsStr)],
+        log: Option<&Path>,
+    ) -> anyhow::Result<Child> {
+        self.inner.spawn(p, a, e, log)
+    }
+}
+
+const SYNC: [&str; 4] = ["-s", "emulator-5554", "shell", "sync"];
+const KILL: [&str; 4] = ["-s", "emulator-5554", "emu", "kill"];
+
+#[test]
+fn stop_syncs_android_before_kill_with_a_bound() {
+    let r = SyncRunner::new(false);
+    r.inner.expect("adb.exe", &["shell", "sync"], out(0, ""));
+    stop(&r, &cfg()).unwrap();
+    let calls = r.calls();
+    assert_eq!(calls[calls.len() - 2], SYNC);
+    assert_eq!(calls[calls.len() - 1], KILL);
+    let bounded = r.bounded.borrow();
+    assert_eq!(bounded.len(), 1);
+    assert_eq!(bounded[0].0, SYNC);
+    assert!(bounded[0].1 <= Duration::from_secs(10));
+}
+
+#[test]
+fn stop_kills_even_when_sync_fails_or_hangs() {
+    // Non programmé : erreur ; code non nul ; délai dépassé.
+    let error = SyncRunner::new(false);
+    let status = SyncRunner::new(false);
+    status
+        .inner
+        .expect("adb.exe", &["shell", "sync"], out(1, ""));
+    let hang = SyncRunner::new(true);
+    for r in [error, status, hang] {
+        stop(&r, &cfg()).unwrap();
+        assert_eq!(r.calls().last().unwrap(), &KILL);
+    }
 }
