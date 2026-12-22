@@ -1,7 +1,7 @@
 use riotdroid::accounts::Account;
 use riotdroid::camera::ActiveCamera;
 use riotdroid::config::Config;
-use riotdroid::flow::{needs_setup, ready_text, reuse_warning, run_all_with};
+use riotdroid::flow::{needs_setup, ready_text, reuse_warning, run_all_with, Hooks};
 use riotdroid::menu::Selection;
 use riotdroid::prerequis::Ready;
 use riotdroid::runner::{CommandRunner, FakeRunner, Output};
@@ -100,6 +100,23 @@ fn main_sel() -> Selection {
     Selection::Existing(main_account())
 }
 
+fn choose_main() -> Option<Selection> {
+    Some(main_sel())
+}
+
+/// Le compte « Main » choisi dès qu'Android est prêt.
+fn hooks<'a>(
+    window: &'a dyn Fn(&Config) -> anyhow::Result<()>,
+    closing: &'a dyn Fn(),
+) -> Hooks<'a> {
+    Hooks {
+        starting: &|| {},
+        choose: &choose_main,
+        window,
+        closing,
+    }
+}
+
 /// Ouverture de compte factice : rend toujours le compte « Main ».
 fn fake_enter(_: &dyn CommandRunner, _: &Config, _: &Selection) -> anyhow::Result<Account> {
     Ok(main_account())
@@ -152,13 +169,11 @@ fn missing_app_stops_emulator_without_window() {
     let err = run_all_with(
         &r,
         &cfg,
-        &|_| panic!("la fenêtre ne doit pas s'ouvrir"),
+        &hooks(&|_| panic!("la fenêtre ne doit pas s'ouvrir"), &|| {}),
         &no_setup,
         &started,
         &no_camera,
         &fake_enter,
-        &main_sel(),
-        &|| {},
     )
     .unwrap_err();
     assert_eq!(format!("{err:#}"), riotdroid::app::NOT_INSTALLED);
@@ -175,13 +190,11 @@ fn refused_account_remembers_the_missing_app() {
     run_all_with(
         &r,
         &cfg,
-        &|_| panic!("la fenêtre ne doit pas s'ouvrir"),
+        &hooks(&|_| panic!("la fenêtre ne doit pas s'ouvrir"), &|| {}),
         &no_setup,
         &started,
         &no_camera,
         &|_, _, _| Err(anyhow::anyhow!(riotdroid::app::NOT_INSTALLED)),
-        &main_sel(),
-        &|| {},
     )
     .unwrap_err();
     assert_eq!(riotdroid::app::remembered(&cfg), Some(false));
@@ -196,13 +209,11 @@ fn window_error_still_stops_emulator() {
     let err = run_all_with(
         &r,
         &cfg,
-        &|_| Err(anyhow::anyhow!("fenêtre cassée")),
+        &hooks(&|_| Err(anyhow::anyhow!("fenêtre cassée")), &|| {}),
         &no_setup,
         &started,
         &no_camera,
         &fake_enter,
-        &main_sel(),
-        &|| {},
     )
     .unwrap_err();
     assert!(err.to_string().contains("fenêtre cassée"));
@@ -218,13 +229,11 @@ fn window_ok_stops_emulator_we_started() {
     run_all_with(
         &r,
         &cfg,
-        &|_| Ok(()),
+        &hooks(&|_| Ok(()), &|| {}),
         &no_setup,
         &started,
         &no_camera,
         &fake_enter,
-        &main_sel(),
-        &|| {},
     )
     .unwrap();
     assert_eq!(kill_calls(&r), 1);
@@ -259,13 +268,11 @@ fn launch_error_still_stops_emulator() {
     let err = run_all_with(
         &r,
         &cfg,
-        &|_| panic!("la fenêtre ne doit pas s'ouvrir"),
+        &hooks(&|_| panic!("la fenêtre ne doit pas s'ouvrir"), &|| {}),
         &no_setup,
         &started,
         &no_camera,
         &fake_enter,
-        &main_sel(),
-        &|| {},
     )
     .unwrap_err();
     assert!(err.to_string().contains("pm list packages"), "{err:#}");
@@ -288,13 +295,11 @@ fn stop_error_does_not_hide_window_error() {
     let err = run_all_with(
         &r,
         &cfg,
-        &|_| Err(anyhow::anyhow!("fenêtre cassée")),
+        &hooks(&|_| Err(anyhow::anyhow!("fenêtre cassée")), &|| {}),
         &no_setup,
         &started,
         &no_camera,
         &fake_enter,
-        &main_sel(),
-        &|| {},
     )
     .unwrap_err();
     assert!(err.to_string().contains("fenêtre cassée"));
@@ -308,13 +313,11 @@ fn reused_emulator_is_left_running() {
     run_all_with(
         &r,
         &cfg,
-        &|_| Ok(()),
+        &hooks(&|_| Ok(()), &|| {}),
         &no_setup,
         &reused,
         &no_camera,
         &fake_enter,
-        &main_sel(),
-        &|| {},
     )
     .unwrap();
     assert_eq!(kill_calls(&r), 0);
@@ -330,10 +333,13 @@ fn missing_avd_triggers_setup_before_start() {
     run_all_with(
         &r,
         &cfg,
-        &|_| {
-            order.borrow_mut().push("window");
-            Ok(())
-        },
+        &hooks(
+            &|_| {
+                order.borrow_mut().push("window");
+                Ok(())
+            },
+            &|| {},
+        ),
         &|_, _| {
             order.borrow_mut().push("setup");
             Ok(Ready::Continue)
@@ -344,8 +350,6 @@ fn missing_avd_triggers_setup_before_start() {
         },
         &no_camera,
         &fake_enter,
-        &main_sel(),
-        &|| {},
     )
     .unwrap();
     assert_eq!(*order.borrow(), ["setup", "start", "window"]);
@@ -360,13 +364,11 @@ fn reboot_request_stops_before_start() {
     let ready = run_all_with(
         &r,
         &cfg,
-        &|_| panic!("pas de fenêtre"),
+        &hooks(&|_| panic!("pas de fenêtre"), &|| {}),
         &|_, _| Ok(Ready::Reboot),
         &|_, _| panic!("pas de start"),
         &|_, _| panic!("pas de caméra"),
         &fake_enter,
-        &main_sel(),
-        &|| {},
     )
     .unwrap();
     assert_eq!(ready, Ready::Reboot);
@@ -383,13 +385,11 @@ fn setup_error_stops_everything() {
     let err = run_all_with(
         &r,
         &cfg,
-        &|_| panic!("pas de fenêtre"),
+        &hooks(&|_| panic!("pas de fenêtre"), &|| {}),
         &|_, _| Err(anyhow::anyhow!("setup raté")),
         &|_, _| panic!("pas de start"),
         &|_, _| panic!("pas de caméra"),
         &fake_enter,
-        &main_sel(),
-        &|| {},
     )
     .unwrap_err();
     assert!(err.to_string().contains("setup raté"));
@@ -405,13 +405,11 @@ fn window_panic_still_stops_emulator() {
         run_all_with(
             &r,
             &cfg,
-            &|_| panic!("fenêtre en panique"),
+            &hooks(&|_| panic!("fenêtre en panique"), &|| {}),
             &no_setup,
             &started,
             &no_camera,
             &fake_enter,
-            &main_sel(),
-            &|| {},
         )
     }));
     assert!(res.is_err());
@@ -440,11 +438,14 @@ fn webcam_reaches_emulator_start() {
     run_all_with(
         &*r,
         &cfg,
-        &|c| {
-            // La fenêtre reçoit la config d'origine.
-            assert_eq!(c.camera_webcam, None);
-            Ok(())
-        },
+        &hooks(
+            &|c| {
+                // La fenêtre reçoit la config d'origine.
+                assert_eq!(c.camera_webcam, None);
+                Ok(())
+            },
+            &|| {},
+        ),
         &no_setup,
         &|_, c| {
             *seen_webcam.borrow_mut() = Some(c.camera_webcam.clone());
@@ -456,8 +457,6 @@ fn webcam_reaches_emulator_start() {
             Some(cam)
         },
         &fake_enter,
-        &main_sel(),
-        &|| {},
     )
     .unwrap();
     assert_eq!(*seen_webcam.borrow(), Some(Some("webcam1".to_string())));
@@ -473,10 +472,13 @@ fn no_camera_starts_like_v1() {
     run_all_with(
         &r,
         &cfg,
-        &|_| {
-            order.borrow_mut().push("window");
-            Ok(())
-        },
+        &hooks(
+            &|_| {
+                order.borrow_mut().push("window");
+                Ok(())
+            },
+            &|| {},
+        ),
         &no_setup,
         &|_, c| {
             assert_eq!(c, &cfg, "config transmise telle quelle");
@@ -488,8 +490,6 @@ fn no_camera_starts_like_v1() {
             None
         },
         &fake_enter,
-        &main_sel(),
-        &|| {},
     )
     .unwrap();
     assert_eq!(*order.borrow(), ["camera", "start", "window"]);
@@ -506,7 +506,7 @@ fn camera_is_prepared_after_setup() {
     run_all_with(
         &r,
         &cfg,
-        &|_| Ok(()),
+        &hooks(&|_| Ok(()), &|| {}),
         &|_, _| {
             order.borrow_mut().push("setup");
             Ok(Ready::Continue)
@@ -520,8 +520,6 @@ fn camera_is_prepared_after_setup() {
             None
         },
         &fake_enter,
-        &main_sel(),
-        &|| {},
     )
     .unwrap();
     assert_eq!(*order.borrow(), ["setup", "camera", "start"]);
@@ -537,7 +535,7 @@ fn camera_released_after_emulator_stop() {
     run_all_with(
         &*r,
         &cfg,
-        &|_| Ok(()),
+        &hooks(&|_| Ok(()), &|| {}),
         &no_setup,
         &started,
         &|_, _| {
@@ -546,8 +544,6 @@ fn camera_released_after_emulator_stop() {
             Some(cam)
         },
         &fake_enter,
-        &main_sel(),
-        &|| {},
     )
     .unwrap();
     // Libérée une fois l'émulateur arrêté (`emu kill` déjà envoyé).
@@ -564,7 +560,7 @@ fn camera_released_on_window_error() {
     let err = run_all_with(
         &*r,
         &cfg,
-        &|_| Err(anyhow::anyhow!("fenêtre cassée")),
+        &hooks(&|_| Err(anyhow::anyhow!("fenêtre cassée")), &|| {}),
         &no_setup,
         &started,
         &|_, _| {
@@ -573,8 +569,6 @@ fn camera_released_on_window_error() {
             Some(cam)
         },
         &fake_enter,
-        &main_sel(),
-        &|| {},
     )
     .unwrap_err();
     assert!(err.to_string().contains("fenêtre cassée"));
@@ -590,7 +584,7 @@ fn camera_released_on_start_error() {
     let err = run_all_with(
         &*r,
         &cfg,
-        &|_| panic!("pas de fenêtre"),
+        &hooks(&|_| panic!("pas de fenêtre"), &|| {}),
         &no_setup,
         &|_, _| Err(anyhow::anyhow!("démarrage raté")),
         &|_, _| {
@@ -599,8 +593,6 @@ fn camera_released_on_start_error() {
             Some(cam)
         },
         &fake_enter,
-        &main_sel(),
-        &|| {},
     )
     .unwrap_err();
     assert!(err.to_string().contains("démarrage raté"));
@@ -629,11 +621,14 @@ fn reused_emulator_with_camera_is_reported() {
     run_all_with(
         &*r,
         &cfg,
-        &|_| {
-            // Caméra inutile : déjà libérée avant la fenêtre.
-            assert_eq!(released.borrow().as_ref().unwrap().get(), Some(0));
-            Ok(())
-        },
+        &hooks(
+            &|_| {
+                // Caméra inutile : déjà libérée avant la fenêtre.
+                assert_eq!(released.borrow().as_ref().unwrap().get(), Some(0));
+                Ok(())
+            },
+            &|| {},
+        ),
         &no_setup,
         &reused,
         &|_, _| {
@@ -642,8 +637,6 @@ fn reused_emulator_with_camera_is_reported() {
             Some(cam)
         },
         &fake_enter,
-        &main_sel(),
-        &|| {},
     )
     .unwrap();
     assert_eq!(kill_calls(&r), 0);
@@ -666,16 +659,17 @@ fn account_title_reaches_window() {
     run_all_with(
         &r,
         &cfg,
-        &|c| {
-            *seen.borrow_mut() = Some(c.account_name.clone());
-            Ok(())
-        },
+        &hooks(
+            &|c| {
+                *seen.borrow_mut() = Some(c.account_name.clone());
+                Ok(())
+            },
+            &|| {},
+        ),
         &no_setup,
         &reused,
         &no_camera,
         &fake_enter,
-        &main_sel(),
-        &|| {},
     )
     .unwrap();
     assert_eq!(*seen.borrow(), Some(Some("Main".to_string())));
@@ -696,13 +690,16 @@ fn enter_runs_after_start_and_before_launch() {
     run_all_with(
         &r,
         &cfg,
-        &|_| {
-            if launched(&r) {
-                order.borrow_mut().push("launch");
-            }
-            order.borrow_mut().push("window");
-            Ok(())
-        },
+        &hooks(
+            &|_| {
+                if launched(&r) {
+                    order.borrow_mut().push("launch");
+                }
+                order.borrow_mut().push("window");
+                Ok(())
+            },
+            &|| {},
+        ),
         &no_setup,
         &|_, _| {
             order.borrow_mut().push("start");
@@ -715,8 +712,6 @@ fn enter_runs_after_start_and_before_launch() {
             order.borrow_mut().push("enter");
             Ok(main_account())
         },
-        &main_sel(),
-        &|| {},
     )
     .unwrap();
     assert_eq!(*order.borrow(), ["start", "enter", "launch", "window"]);
@@ -734,7 +729,7 @@ fn enter_error_stops_emulator_and_releases_camera() {
     let err = run_all_with(
         &*r,
         &cfg,
-        &|_| panic!("la fenêtre ne doit pas s'ouvrir"),
+        &hooks(&|_| panic!("la fenêtre ne doit pas s'ouvrir"), &|| {}),
         &no_setup,
         &move |rr, c| {
             o1.borrow_mut().push("start".to_string());
@@ -756,8 +751,6 @@ fn enter_error_stops_emulator_and_releases_camera() {
             o3.borrow_mut().push("enter".to_string());
             Err(anyhow::anyhow!("compte introuvable"))
         },
-        &main_sel(),
-        &|| {},
     )
     .unwrap_err();
     assert!(err.to_string().contains("compte introuvable"), "{err:#}");
@@ -783,13 +776,13 @@ fn closing_is_announced_before_emulator_stops() {
         let _ = run_all_with(
             &r,
             &cfg,
-            &|_| anyhow::bail!("fenêtre en panne"),
+            &hooks(&|_| anyhow::bail!("fenêtre en panne"), &|| {
+                kills_at_closing.borrow_mut().push(kill_calls(&r))
+            }),
             &no_setup,
             &started,
             &no_camera,
             &fake_enter,
-            &main_sel(),
-            &|| kills_at_closing.borrow_mut().push(kill_calls(&r)),
         );
         assert_eq!(kill_calls(&r), 1);
         assert_eq!(kills_at_closing.borrow().first(), Some(&0));
@@ -804,14 +797,107 @@ fn closing_is_announced_when_startup_fails() {
     let result = run_all_with(
         &FakeRunner::new(),
         &cfg,
-        &|_| panic!("pas de fenêtre"),
+        &hooks(&|_| panic!("pas de fenêtre"), &|| closed.set(true)),
         &no_setup,
         &|_, _| anyhow::bail!("démarrage impossible"),
         &no_camera,
         &fake_enter,
-        &main_sel(),
-        &|| closed.set(true),
     );
     assert!(result.is_err());
     assert!(closed.get());
+}
+
+/// Fenêtre fermée pendant le chargement : rien n'est ouvert, Android s'éteint.
+#[cfg(unix)]
+#[test]
+fn no_choice_stops_android_without_entering() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installed_cfg(dir.path());
+    let r = running_fake(true);
+    let closed = Cell::new(false);
+    let ready = run_all_with(
+        &r,
+        &cfg,
+        &Hooks {
+            starting: &|| {},
+            choose: &|| None,
+            window: &|_| panic!("pas de fenêtre"),
+            closing: &|| closed.set(true),
+        },
+        &no_setup,
+        &started,
+        &no_camera,
+        &|_, _, _| panic!("aucun compte ne doit être ouvert"),
+    )
+    .unwrap();
+    assert_eq!(ready, Ready::Continue);
+    assert_eq!(kill_calls(&r), 1);
+    assert!(closed.get());
+}
+
+#[test]
+fn hooks_run_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installed_cfg(dir.path());
+    let r = running_fake(true);
+    let order = RefCell::new(Vec::new());
+    let note = |what| order.borrow_mut().push(what);
+    run_all_with(
+        &r,
+        &cfg,
+        &Hooks {
+            starting: &|| note("starting"),
+            choose: &|| {
+                note("choose");
+                choose_main()
+            },
+            window: &|_| {
+                note("window");
+                Ok(())
+            },
+            closing: &|| note("closing"),
+        },
+        &no_setup,
+        &|_, _| {
+            note("start");
+            Ok(None)
+        },
+        &no_camera,
+        &|_, _, sel| {
+            assert_eq!(sel, &main_sel());
+            note("enter");
+            Ok(main_account())
+        },
+    )
+    .unwrap();
+    let mut order = order.into_inner();
+    // La fermeture peut être annoncée deux fois.
+    order.dedup();
+    assert_eq!(
+        order,
+        ["starting", "start", "choose", "enter", "window", "closing"]
+    );
+}
+
+#[test]
+fn reboot_shows_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installed_cfg(dir.path());
+    std::fs::remove_dir_all(riotdroid::avd::avd_dir(&cfg)).unwrap();
+    let ready = run_all_with(
+        &FakeRunner::new(),
+        &cfg,
+        &Hooks {
+            starting: &|| panic!("rien ne démarre"),
+            choose: &|| panic!("pas de compte à choisir"),
+            window: &|_| panic!("pas de fenêtre"),
+            closing: &|| {},
+        },
+        &|_, _| Ok(Ready::Reboot),
+        &|_, _| panic!("pas de start"),
+        &|_, _| panic!("pas de caméra"),
+        &fake_enter,
+    )
+    .unwrap();
+    assert_eq!(ready, Ready::Reboot);
 }

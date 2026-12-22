@@ -3,13 +3,13 @@
 //! puis arrêt propre.
 
 use crate::account_ops;
-use crate::accounts::{accounts_path, Account};
+use crate::accounts::{accounts_path, Account, Registry};
 use crate::app;
 use crate::avd::{avd_complete, uses_play_store};
 use crate::camera::{self, ActiveCamera};
 use crate::config::Config;
 use crate::emulator;
-use crate::menu::Selection;
+use crate::menu::{resolve, Selection};
 use crate::prerequis::Ready;
 use crate::runner::CommandRunner;
 use crate::sdk::SdkPaths;
@@ -27,6 +27,19 @@ pub type CameraFn<'a> = dyn Fn(&dyn CommandRunner, &Config) -> Option<ActiveCame
 /// et raccourci déjà fixés).
 pub type EnterFn<'a> =
     dyn Fn(&dyn CommandRunner, &Config, &Selection) -> anyhow::Result<Account> + 'a;
+
+/// Ce que `run_all` demande ou annonce à celui qui le lance.
+pub struct Hooks<'a> {
+    /// Après l'installation d'Android, avant la caméra.
+    pub starting: &'a dyn Fn(),
+    /// Android est prêt : le compte à ouvrir ; `None` : tout éteindre.
+    pub choose: &'a dyn Fn() -> Option<Selection>,
+    /// Riot Mobile est lancé : bloque jusqu'à la fermeture de la fenêtre.
+    pub window: &'a dyn Fn(&Config) -> anyhow::Result<()>,
+    /// Appelé dès que la fermeture est décidée, quelle qu'en soit la cause,
+    /// avant l'arrêt de l'émulateur. Il peut être appelé deux fois.
+    pub closing: &'a dyn Fn(),
+}
 
 const REUSE_WARNING: &str =
     "La caméra sera active au prochain démarrage de l'émulateur (`riotdroid stop` puis relance).";
@@ -65,58 +78,47 @@ impl Drop for OnDrop<'_> {
     }
 }
 
-/// Installation si besoin, caméra, démarrage, ouverture du compte `sel`,
+/// Installation si besoin, caméra, démarrage, ouverture du compte choisi,
 /// lancement de l'appli, fenêtre ; puis arrêt de l'émulateur (seulement si
 /// RiotDroid l'a lui-même démarré) et enfin libération de la caméra.
 ///
-/// `closing` est appelé dès que la fermeture est décidée, quelle qu'en soit la
-/// cause, avant l'arrêt de l'émulateur. Il peut être appelé deux fois.
-///
 /// Rend `Reboot`, sans rien démarrer, si l'installation attend un redémarrage
 /// de Windows.
-pub fn run_all(
-    r: &dyn CommandRunner,
-    cfg: &Config,
-    window: &dyn Fn(&Config) -> anyhow::Result<()>,
-    sel: &Selection,
-    closing: &dyn Fn(),
-) -> anyhow::Result<Ready> {
+pub fn run_all(r: &dyn CommandRunner, cfg: &Config, hooks: &Hooks<'_>) -> anyhow::Result<Ready> {
     let reg_path =
         accounts_path().ok_or_else(|| anyhow::anyhow!("Dossier de configuration introuvable."))?;
     let shortcut = |name: &str| create_shortcut(r, &std::env::current_exe()?, Some(name));
     let enter = |r: &dyn CommandRunner, cfg: &Config, sel: &Selection| {
-        account_ops::enter(r, cfg, &reg_path, sel, &shortcut)
+        // Registre relu : il a pu changer pendant le démarrage d'Android.
+        let sel = resolve(&Registry::load(&reg_path)?, sel)?;
+        account_ops::enter(r, cfg, &reg_path, &sel, &shortcut)
     };
     run_all_with(
         r,
         cfg,
-        window,
+        hooks,
         &setup::run_setup,
         &emulator::start,
         &camera::prepare_camera,
         &enter,
-        sel,
-        closing,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn run_all_with(
     r: &dyn CommandRunner,
     cfg: &Config,
-    window: &dyn Fn(&Config) -> anyhow::Result<()>,
+    hooks: &Hooks<'_>,
     setup: &dyn Fn(&dyn CommandRunner, &Config) -> anyhow::Result<Ready>,
     start: &StartFn<'_>,
     camera: &CameraFn<'_>,
     enter: &EnterFn<'_>,
-    sel: &Selection,
-    closing: &dyn Fn(),
 ) -> anyhow::Result<Ready> {
     // Sorties avant que l'émulateur soit à nous (installation, démarrage).
-    let _closing_early = OnDrop(closing);
+    let _closing_early = OnDrop(hooks.closing);
     if needs_setup(cfg) && setup(r, cfg)? == Ready::Reboot {
         return Ok(Ready::Reboot);
     }
+    (hooks.starting)();
     // Déclarée avant le garde de l'émulateur : détruite après lui, donc la
     // caméra n'est libérée qu'une fois l'émulateur arrêté.
     let mut camera = camera(r, cfg);
@@ -145,15 +147,18 @@ pub fn run_all_with(
     // fonction, y compris si la fenêtre panique.
     let _guard = child.map(|child| EmulatorGuard { r, cfg, child });
     // Déclarée après le garde : détruite avant lui.
-    let _closing = OnDrop(closing);
+    let _closing = OnDrop(hooks.closing);
+    let Some(sel) = (hooks.choose)() else {
+        return Ok(Ready::Continue);
+    };
     // Une erreur de l'ouverture du compte, du lancement ou de la fenêtre
     // l'emporte sur celle de l'arrêt (affichée seulement).
-    let account = enter(r, cfg, sel).inspect_err(|e| app::remember_refusal(cfg, e))?;
+    let account = enter(r, cfg, &sel).inspect_err(|e| app::remember_refusal(cfg, e))?;
     let window_cfg = Config {
         account_name: Some(account.name),
         ..cfg.clone()
     };
-    app::launch(r, cfg).and_then(|()| window(&window_cfg))?;
+    app::launch(r, cfg).and_then(|()| (hooks.window)(&window_cfg))?;
     Ok(Ready::Continue)
 }
 

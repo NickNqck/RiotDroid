@@ -1,23 +1,27 @@
 //! Fenêtre RiotDroid : affiche l'écran Android et renvoie souris et clavier à l'émulateur.
 //!
-//! winit tourne sur le thread principal ; un thread à part détient le runtime tokio et la
-//! connexion gRPC. Seule la dernière image compte : elle remplace la précédente dans un
+//! winit tourne sur le thread principal dès le départ (`with_window`) ; le travail (démarrer
+//! Android, ouvrir le compte) se fait dans un autre, qui pilote la fenêtre par `WindowScreen`.
+//! Un thread à part détient le runtime tokio et la connexion gRPC. Seule la dernière image compte : elle remplace la précédente dans un
 //! `Arc<Mutex<Option<Frame>>>` et un événement sans données réveille la boucle de la fenêtre.
-//! Un troisième thread suit les comptes demandés par les autres RiotDroid.
+//! Un dernier thread suit les comptes demandés par les autres RiotDroid.
 
 use crate::accounts::Account;
 use crate::config::Config;
 use crate::grpc::{flip_rows, Emu, Frame};
 use crate::input::{fit, is_paste, paste_text, Action, InputState, Viewport};
 use crate::instance::Inbox;
+use crate::loader::{fade, Loader, Pace, Step};
 use crate::menu::Selection;
+use crate::settings::Settings;
 use crate::switch::{run_requests, SwitchEvent};
 use crate::title::Title;
 use anyhow::{anyhow, bail, Context as _};
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
@@ -25,7 +29,7 @@ use tokio_stream::StreamExt;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState};
 use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowId};
@@ -38,6 +42,10 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 const SWITCH_WAIT: Duration = Duration::from_secs(90);
 /// Pause entre deux caractères collés, pour ne pas saturer le clavier d'Android.
 const PASTE_DELAY: Duration = Duration::from_millis(5);
+/// Durée du fondu de l'écran de chargement vers Android.
+const FADE: Duration = Duration::from_millis(250);
+/// Intervalle de relecture des réglages pendant le chargement.
+const SETTINGS_CHECK: Duration = Duration::from_millis(500);
 /// Taille de la fenêtre sans écran connu (pixels logiques).
 const FALLBACK_SIZE: (f64, f64) = (540.0, 1200.0);
 
@@ -61,9 +69,17 @@ fn size_for(monitor: Option<MonitorHandle>) -> (f64, f64) {
 /// Pixels d'un défilement fin (pavé tactile) comptés comme une ligne de molette.
 const PIXELS_PER_LINE: f32 = 40.0;
 
-/// Événements envoyés du thread gRPC à la boucle de la fenêtre.
+/// Événements envoyés à la boucle de la fenêtre par les autres threads.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UserEvent {
+    /// Affiche cette étape du chargement, en créant la fenêtre s'il le faut.
+    Show(Step),
+    /// Android va s'afficher, avec ce compte ouvert.
+    Open(Option<String>),
+    /// Ferme la fenêtre, comme la croix.
+    Close,
+    /// Le travail est terminé : la boucle s'arrête.
+    Done,
     /// Une nouvelle image attend dans `Shared::latest`.
     FrameReady,
     /// L'écran de l'émulateur arrive (première connexion ou reconnexion).
@@ -77,9 +93,140 @@ pub enum UserEvent {
 /// Ouvre dans Android le compte demandé et lance Riot Mobile.
 pub type OpenAccount = Arc<dyn Fn(&Selection) -> anyhow::Result<Account> + Send + Sync>;
 
-/// Faux pendant un changement de compte : rien ne doit partir vers Android.
-pub fn accepts_input(title: &Title) -> bool {
-    title.switching.is_none()
+/// Faux pendant un changement de compte ou un chargement : rien ne doit partir
+/// vers Android.
+pub fn accepts_input(title: &Title, loading: bool) -> bool {
+    title.switching.is_none() && !loading
+}
+
+/// Ce que la fenêtre dessine.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum View {
+    Loader,
+    /// L'écran de chargement s'efface devant Android.
+    Fade,
+    Android,
+    Black,
+}
+
+/// `frame` : une image d'Android est disponible.
+fn shown(loading: bool, fading: bool, frame: bool) -> View {
+    match (loading, fading, frame) {
+        (true, _, _) => View::Loader,
+        (false, true, true) => View::Fade,
+        (false, false, true) => View::Android,
+        (false, _, false) => View::Black,
+    }
+}
+
+/// L'écran de chargement et son rythme, sans fenêtre.
+struct Loading {
+    screen: Loader,
+    active: bool,
+    /// Un changement de compte est en cours : les images d'Android, qui
+    /// continuent d'arriver, ne terminent pas le chargement.
+    switching: bool,
+    /// Début du fondu.
+    fade: Option<Instant>,
+    settings: Option<PathBuf>,
+    animated: bool,
+    next_settings: Instant,
+    next_image: Instant,
+    pace: Pace,
+    /// L'écran de chargement sous Android, pendant le fondu.
+    under: Vec<u32>,
+}
+
+impl Loading {
+    /// `settings` : `reglages.toml` ; sans lui, les réglages par défaut.
+    fn new(settings: Option<PathBuf>, now: Instant) -> Loading {
+        let mut loading = Loading {
+            screen: Loader::new(now),
+            active: true,
+            switching: false,
+            fade: None,
+            settings,
+            animated: true,
+            next_settings: now + SETTINGS_CHECK,
+            next_image: now,
+            pace: Pace::default(),
+            under: Vec::new(),
+        };
+        loading.read_settings();
+        loading
+    }
+
+    fn read_settings(&mut self) {
+        let settings = self.settings.as_deref().map(Settings::load);
+        self.animated = settings.unwrap_or_default().animations;
+    }
+
+    /// Une image d'Android est arrivée.
+    fn image(&mut self, now: Instant) {
+        if !self.switching {
+            self.end(now);
+        }
+    }
+
+    fn switch(&mut self, event: &SwitchEvent, now: Instant) {
+        match event {
+            SwitchEvent::Started(name) => {
+                if !self.active {
+                    // Repart de zéro, sinon le trait de progression reculerait.
+                    self.screen = Loader::new(now);
+                    self.active = true;
+                    self.fade = None;
+                }
+                self.switching = true;
+                self.screen.set_step(Step::Account(name.clone()), now);
+            }
+            SwitchEvent::Opened(_) | SwitchEvent::Failed(_) => {
+                self.switching = false;
+                self.end(now);
+            }
+            SwitchEvent::Focus => {}
+        }
+    }
+
+    fn end(&mut self, now: Instant) {
+        if self.active {
+            self.active = false;
+            self.fade = self.animated.then_some(now);
+        }
+    }
+
+    /// Opacité d'Android par-dessus l'écran de chargement ; `None` hors fondu.
+    fn fade_alpha(&self, now: Instant) -> Option<u8> {
+        let elapsed = now.saturating_duration_since(self.fade?);
+        (elapsed < FADE).then(|| (elapsed.as_millis() * 255 / FADE.as_millis()) as u8)
+    }
+
+    /// Ce qu'il faut faire à `now` : redessiner ou non, et quand revenir.
+    fn tick(&mut self, now: Instant) -> (bool, Option<Instant>) {
+        let mut redraw = false;
+        if self.active && now >= self.next_settings {
+            let before = self.animated;
+            self.read_settings();
+            self.next_settings = now + SETTINGS_CHECK;
+            redraw = self.animated != before;
+        }
+        if self.fade.is_some() && self.fade_alpha(now).is_none() {
+            // Le fondu vient de finir : une dernière image, d'Android seul.
+            self.fade = None;
+            redraw = true;
+        }
+        let moving = self.fade.is_some() || (self.active && self.animated);
+        if moving && now >= self.next_image {
+            redraw = true;
+            self.next_image += self.pace.interval();
+            if self.next_image <= now {
+                self.next_image = now + self.pace.interval();
+            }
+        }
+        let image = moving.then_some(self.next_image);
+        let settings = self.active.then_some(self.next_settings);
+        (redraw, image.into_iter().chain(settings).min())
+    }
 }
 
 /// Vrai si le thread gRPC doit envoyer `action`. Pendant un changement de
@@ -100,6 +247,54 @@ struct Shared {
     /// Vrai depuis une connexion perdue, jusqu'à la prochaine ouverture réussie
     /// d'un compte.
     lost: AtomicBool,
+    session: Mutex<Session>,
+    /// Prévient `WindowScreen::run` de la fermeture.
+    closing: Condvar,
+}
+
+/// Ce qui change à l'ouverture d'Android et à la fermeture de la fenêtre.
+#[derive(Default)]
+struct Session {
+    /// Vers le thread gRPC, tant qu'il tourne.
+    actions: Option<mpsc::UnboundedSender<Action>>,
+    closed: bool,
+}
+
+impl Shared {
+    fn session(&self) -> MutexGuard<'_, Session> {
+        self.session.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn closed(&self) -> bool {
+        self.session().closed
+    }
+
+    /// Envoie `action` à Android, ou la perd s'il n'est pas affiché.
+    fn send(&self, action: Option<Action>) {
+        if let (Some(action), Some(actions)) = (action, &self.session().actions) {
+            // Le thread gRPC peut être en train de se reconnecter : l'action est alors perdue.
+            let _ = actions.send(action);
+        }
+    }
+
+    /// Ferme le canal des actions : le thread gRPC envoie les actions restantes
+    /// puis s'arrête de lui-même.
+    fn close(&self) {
+        let mut session = self.session();
+        session.actions = None;
+        session.closed = true;
+        self.closing.notify_all();
+    }
+
+    fn wait_closed(&self) {
+        let mut session = self.session();
+        while !session.closed {
+            session = self
+                .closing
+                .wait(session)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
 }
 
 fn lock(m: &Mutex<Option<Frame>>) -> MutexGuard<'_, Option<Frame>> {
@@ -177,112 +372,202 @@ fn wait_until(thread: &JoinHandle<()>, deadline: Instant) {
     }
 }
 
-/// Ouvre la fenêtre et bloque jusqu'à sa fermeture. Les demandes de `inbox`
-/// sont suivies avec `open`.
-pub fn run_window(cfg: &Config, inbox: Option<Inbox>, open: OpenAccount) -> anyhow::Result<()> {
+/// Pilote la fenêtre depuis un autre thread que le sien.
+#[derive(Clone)]
+pub struct WindowScreen {
+    proxy: EventLoopProxy<UserEvent>,
+    shared: Arc<Shared>,
+}
+
+impl WindowScreen {
+    /// Affiche cette étape du chargement ; crée la fenêtre la première fois.
+    pub fn show(&self, step: Step) {
+        self.send(UserEvent::Show(step));
+    }
+
+    /// Vrai une fois la fenêtre fermée, par l'utilisateur ou par une erreur.
+    pub fn closed(&self) -> bool {
+        self.shared.closed()
+    }
+
+    /// Ferme la fenêtre, sans attendre.
+    pub fn close(&self) {
+        self.send(UserEvent::Close);
+    }
+
+    fn send(&self, event: UserEvent) {
+        // Boucle terminée : plus de fenêtre à prévenir.
+        let _ = self.proxy.send_event(event);
+    }
+
+    /// Affiche Android et bloque le thread appelant jusqu'à la fermeture. Les
+    /// demandes de `inbox` sont suivies avec `open`. Une erreur de la fenêtre
+    /// la ferme aussi ; c'est `with_window` qui la rend.
+    pub fn run(&self, cfg: &Config, inbox: Option<Inbox>, open: OpenAccount) -> anyhow::Result<()> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .context("impossible de démarrer le runtime tokio")?;
+        let (action_tx, action_rx) = mpsc::unbounded_channel::<Action>();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        {
+            let mut session = self.shared.session();
+            if session.closed {
+                return Ok(());
+            }
+            session.actions = Some(action_tx);
+        }
+        self.send(UserEvent::Open(cfg.account_name.clone()));
+        let link = Link {
+            port: cfg.grpc_port,
+            flip: cfg.flip_frames,
+            shared: Arc::clone(&self.shared),
+            proxy: self.proxy.clone(),
+        };
+        let grpc_thread = std::thread::Builder::new()
+            .name("riotdroid-grpc".to_string())
+            .spawn(move || {
+                runtime.block_on(supervise(link, action_rx, stop_rx));
+                runtime.shutdown_timeout(Duration::from_millis(500));
+            })
+            .context("impossible de démarrer le thread gRPC")?;
+        let accounts_thread = match inbox {
+            Some(inbox) => Some(self.follow_requests(inbox, cfg.account_name.clone(), open)?),
+            None => None,
+        };
+
+        self.shared.wait_closed();
+        // Le canal des actions est fermé : `stop` ne sert qu'en dernier recours.
+        let start = Instant::now();
+        wait_until(&grpc_thread, start + SHUTDOWN_GRACE);
+        let _ = stop_tx.send(true);
+        wait_until(&grpc_thread, start + SHUTDOWN_TIMEOUT);
+        if grpc_thread.is_finished() {
+            let _ = grpc_thread.join();
+        }
+        // Sinon le thread est abandonné : il s'arrêtera avec le processus.
+
+        // Un changement de compte en cours se termine avant l'arrêt d'Android.
+        if let Some(thread) = accounts_thread {
+            wait_until(&thread, Instant::now() + SWITCH_WAIT);
+            if thread.is_finished() {
+                let _ = thread.join();
+            }
+        }
+        Ok(())
+    }
+
+    /// Suit, dans un thread à part, les comptes demandés par les autres RiotDroid.
+    fn follow_requests(
+        &self,
+        inbox: Inbox,
+        current: Option<String>,
+        open: OpenAccount,
+    ) -> anyhow::Result<JoinHandle<()>> {
+        let screen = self.clone();
+        std::thread::Builder::new()
+            .name("riotdroid-comptes".to_string())
+            .spawn(move || {
+                let shared = &screen.shared;
+                let notify = |event: SwitchEvent| {
+                    match event {
+                        SwitchEvent::Started(_) => shared.switching.store(true, Ordering::SeqCst),
+                        SwitchEvent::Opened(_) | SwitchEvent::Failed(_) => {
+                            shared.switching.store(false, Ordering::SeqCst)
+                        }
+                        SwitchEvent::Focus => {}
+                    }
+                    screen.send(UserEvent::Switch(event));
+                };
+                run_requests(&|| inbox.next(), current, &shared.lost, &*open, &notify);
+            })
+            .context("impossible de démarrer le thread des comptes")
+    }
+}
+
+/// Envoie `Done` à la fin du travail, même s'il panique.
+struct DoneOnDrop(EventLoopProxy<UserEvent>);
+
+impl Drop for DoneOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send_event(UserEvent::Done);
+    }
+}
+
+/// Ferme tout quand la boucle est finie, même sur une panique : plus aucune
+/// demande n'est acceptée, et `WindowScreen::run` n'attend plus.
+struct CloseOnDrop {
+    shared: Arc<Shared>,
+    inbox: Option<Inbox>,
+}
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        if let Some(inbox) = &self.inbox {
+            inbox.close();
+        }
+        self.shared.close();
+    }
+}
+
+/// Fait tourner la boucle de la fenêtre sur ce thread (le principal) et `work`
+/// dans un autre. Rend ce que rend `work`, une fois les deux terminés, ou
+/// l'erreur de la fenêtre. Sans écran, `work` n'est pas appelé.
+///
+/// `settings` : `reglages.toml`, relu pendant le chargement. `inbox` est fermée
+/// avec la fenêtre.
+pub fn with_window<T: Send>(
+    settings: Option<PathBuf>,
+    inbox: Option<Inbox>,
+    work: impl FnOnce(&WindowScreen) -> T + Send,
+) -> anyhow::Result<T> {
+    let shared = Arc::new(Shared::default());
+    let close = CloseOnDrop {
+        shared: Arc::clone(&shared),
+        inbox: inbox.clone(),
+    };
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .context("impossible de créer la boucle d'événements de la fenêtre")?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .context("impossible de démarrer le runtime tokio")?;
-    let shared = Arc::new(Shared::default());
-    let (action_tx, action_rx) = mpsc::unbounded_channel::<Action>();
-    let (stop_tx, stop_rx) = watch::channel(false);
-    let title = Title {
-        account: cfg.account_name.clone(),
-        ..Title::default()
-    };
-    let link = Link {
-        port: cfg.grpc_port,
-        flip: cfg.flip_frames,
-        shared: Arc::clone(&shared),
+    let done = DoneOnDrop(event_loop.create_proxy());
+    let screen = WindowScreen {
         proxy: event_loop.create_proxy(),
+        shared: Arc::clone(&shared),
     };
-    let grpc_thread = std::thread::Builder::new()
-        .name("riotdroid-grpc".to_string())
-        .spawn(move || {
-            runtime.block_on(supervise(link, action_rx, stop_rx));
-            runtime.shutdown_timeout(Duration::from_millis(500));
-        })
-        .context("impossible de démarrer le thread gRPC")?;
-    let accounts_thread = match &inbox {
-        Some(inbox) => {
-            let inbox = inbox.clone();
-            let current = cfg.account_name.clone();
-            let shared = Arc::clone(&shared);
-            let proxy = event_loop.create_proxy();
-            let thread = std::thread::Builder::new()
-                .name("riotdroid-comptes".to_string())
-                .spawn(move || {
-                    let notify = |event: SwitchEvent| {
-                        match event {
-                            SwitchEvent::Started(_) => {
-                                shared.switching.store(true, Ordering::SeqCst)
-                            }
-                            SwitchEvent::Opened(_) | SwitchEvent::Failed(_) => {
-                                shared.switching.store(false, Ordering::SeqCst)
-                            }
-                            SwitchEvent::Focus => {}
-                        }
-                        // Fenêtre déjà fermée : plus personne à prévenir.
-                        let _ = proxy.send_event(UserEvent::Switch(event));
-                    };
-                    run_requests(&|| inbox.next(), current, &shared.lost, &*open, &notify);
-                })
-                .context("impossible de démarrer le thread des comptes")?;
-            Some(thread)
-        }
-        None => None,
-    };
-
     let mut app = WindowApp {
         window: None,
         surface: None,
         frame: None,
         input: InputState::default(),
         shared,
-        actions: action_tx,
         error: None,
-        title,
+        title: Title::default(),
         mods: ModifiersState::empty(),
-        inbox: inbox.clone(),
+        inbox,
+        loading: Loading::new(settings, Instant::now()),
     };
-    let run_result = event_loop.run_app(&mut app);
-    // Sortie sur erreur comprise : plus aucune demande n'est acceptée.
-    if let Some(inbox) = &inbox {
-        inbox.close();
-    }
-    let window_error = app.error.take();
-    // Doigt encore posé : on le relâche pour qu'Android ne le garde pas.
-    let release = app.input.release_if_touching();
-    app.send(release);
-    // Ferme le canal des actions et la surface : le thread gRPC envoie les actions
-    // restantes puis s'arrête de lui-même ; `stop` ne sert qu'en dernier recours.
-    drop(app);
-    let start = Instant::now();
-    wait_until(&grpc_thread, start + SHUTDOWN_GRACE);
-    let _ = stop_tx.send(true);
-    wait_until(&grpc_thread, start + SHUTDOWN_TIMEOUT);
-    if grpc_thread.is_finished() {
-        let _ = grpc_thread.join();
-    }
-    // Sinon le thread est abandonné : il s'arrêtera avec le processus.
-
-    // Un changement de compte en cours se termine avant l'arrêt d'Android.
-    if let Some(thread) = accounts_thread {
-        wait_until(&thread, Instant::now() + SWITCH_WAIT);
-        if thread.is_finished() {
-            let _ = thread.join();
-        }
-    }
-
+    let (run_result, worked) = std::thread::scope(|scope| {
+        // Détruite avant l'attente de `work`, qui sinon pourrait ne pas finir.
+        let close = close;
+        let worker = std::thread::Builder::new()
+            .name("riotdroid-travail".to_string())
+            .spawn_scoped(scope, move || {
+                let _done = done;
+                work(&screen)
+            })
+            .context("impossible de démarrer le thread de travail")?;
+        let run_result = event_loop.run_app(&mut app);
+        // Boucle arrêtée par une erreur : la fenêtre ne doit pas rester figée.
+        app.close();
+        drop(close);
+        anyhow::Ok((run_result, worker.join()))
+    })?;
+    let value = worked.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     run_result.context("erreur de la boucle d'événements de la fenêtre")?;
-    match window_error {
+    match app.error {
         Some(e) => Err(e),
-        None => Ok(()),
+        None => Ok(value),
     }
 }
 
@@ -404,8 +689,7 @@ struct WindowApp {
     frame: Option<Frame>,
     input: InputState,
     shared: Arc<Shared>,
-    actions: mpsc::UnboundedSender<Action>,
-    /// Erreur fatale de la fenêtre, rendue par `run_window`.
+    /// Erreur fatale de la fenêtre, rendue par `with_window`.
     error: Option<anyhow::Error>,
     /// Ce que dit le titre de la fenêtre.
     title: Title,
@@ -413,6 +697,7 @@ struct WindowApp {
     mods: ModifiersState,
     /// Demandes des autres RiotDroid, fermées avec la fenêtre.
     inbox: Option<Inbox>,
+    loading: Loading,
 }
 
 /// Texte du presse-papiers de Windows.
@@ -457,11 +742,57 @@ impl WindowApp {
         Ok(())
     }
 
-    fn send(&self, action: Option<Action>) {
-        if let Some(a) = action {
-            // Le thread gRPC peut être en train de se reconnecter : l'action est alors perdue.
-            let _ = self.actions.send(a);
+    /// Crée la fenêtre si elle ne l'est pas encore.
+    fn open(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_none() {
+            if let Err(e) = self.create(event_loop) {
+                self.fail(e);
+            }
         }
+    }
+
+    /// Ferme la fenêtre ; la boucle tourne encore jusqu'à la fin du travail.
+    fn close(&mut self) {
+        // Avant de disparaître : un compte lancé maintenant doit attendre.
+        if let Some(inbox) = &self.inbox {
+            inbox.close();
+        }
+        // Windows ne la détruit qu'à la fin du programme : cachée tout de suite, elle ne
+        // reste pas figée à l'écran pendant l'arrêt de l'émulateur.
+        if let Some(w) = &self.window {
+            w.set_visible(false);
+        }
+        // Doigt encore posé : on le relâche pour qu'Android ne le garde pas.
+        let release = self.input.release_if_touching();
+        self.send(release);
+        self.shared.close();
+    }
+
+    fn fail(&mut self, e: anyhow::Error) {
+        self.error.get_or_insert(e);
+        self.close();
+    }
+
+    fn accepts_input(&self) -> bool {
+        accepts_input(&self.title, self.loading.active)
+    }
+
+    fn request_redraw(&self) {
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
+    /// Fenêtre réduite : rien n'est dessiné.
+    fn minimized(&self) -> bool {
+        self.window.as_ref().is_none_or(|w| {
+            let size = w.inner_size();
+            size.width == 0 || size.height == 0 || w.is_minimized() == Some(true)
+        })
+    }
+
+    fn send(&self, action: Option<Action>) {
+        self.shared.send(action);
     }
 
     /// Colle le presse-papiers, ou affiche dans le titre pourquoi c'est impossible.
@@ -494,6 +825,8 @@ impl WindowApp {
     fn switch_event(&mut self, event: &SwitchEvent) {
         self.title.apply(event);
         self.refresh_title();
+        self.loading.switch(event, Instant::now());
+        self.request_redraw();
         if matches!(event, SwitchEvent::Started(_)) {
             let release = self.input.release_if_touching();
             self.send(release);
@@ -529,8 +862,11 @@ impl WindowApp {
         if resized {
             self.update_layout();
         }
-        if let Some(w) = &self.window {
-            w.request_redraw();
+        let hidden = self.loading.active;
+        self.loading.image(Instant::now());
+        // Sous l'écran de chargement, une image d'Android ne change rien.
+        if !(hidden && self.loading.active) {
+            self.request_redraw();
         }
     }
 
@@ -549,38 +885,74 @@ impl WindowApp {
         let mut buffer = surface
             .buffer_mut()
             .map_err(|e| anyhow!("accès à la surface de dessin impossible : {e}"))?;
-        match self.frame.as_ref().filter(|f| drawable(f)) {
-            Some(frame) => {
+        let now = Instant::now();
+        let frame = self.frame.as_ref().filter(|f| drawable(f));
+        let alpha = self.loading.fade_alpha(now);
+        let view = shown(self.loading.active, alpha.is_some(), frame.is_some());
+        match frame {
+            Some(frame) if view != View::Loader => {
                 let vp = fit(size.width, size.height, frame.width, frame.height);
                 // Seules les bandes noires sont remplies : `scale_nearest` couvre tout `vp`.
                 fill_outside(&mut buffer, size.width, size.height, vp, 0);
                 scale_nearest(frame, vp, &mut buffer, size.width, size.height);
             }
-            None => buffer.fill(0),
+            _ if view == View::Black => buffer.fill(0),
+            _ => {}
+        }
+        if matches!(view, View::Loader | View::Fade) {
+            let loading = &mut self.loading;
+            let animated = loading.animated;
+            let scale = window.scale_factor() as f32;
+            let mut draw = |dst: &mut [u32]| {
+                loading
+                    .screen
+                    .draw(dst, size.width, size.height, scale, now, animated);
+            };
+            match alpha {
+                Some(alpha) if view == View::Fade => {
+                    let mut under = std::mem::take(&mut loading.under);
+                    under.resize(buffer.len(), 0);
+                    draw(&mut under);
+                    fade(&under, &mut buffer, alpha);
+                    loading.under = under;
+                }
+                _ => draw(&mut buffer),
+            }
+            loading.pace.record(now.elapsed());
         }
         buffer
             .present()
             .map_err(|e| anyhow!("affichage de l'image impossible : {e}"))?;
         Ok(())
     }
-
-    fn fail(&mut self, event_loop: &ActiveEventLoop, e: anyhow::Error) {
-        self.error = Some(e);
-        event_loop.exit();
-    }
 }
 
 impl ApplicationHandler<UserEvent> for WindowApp {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_none() {
-            if let Err(e) = self.create(event_loop) {
-                self.fail(event_loop, e);
-            }
-        }
-    }
+    // La fenêtre est créée à la première étape, pas au démarrage de la boucle.
+    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        if event == UserEvent::Done {
+            event_loop.exit();
+            return;
+        }
+        // Fermée : rien ne doit la faire réapparaître.
+        if self.shared.closed() {
+            return;
+        }
         match event {
+            UserEvent::Show(step) => {
+                self.loading.screen.set_step(step, Instant::now());
+                self.open(event_loop);
+                self.request_redraw();
+            }
+            UserEvent::Open(account) => {
+                self.title.account = account;
+                self.open(event_loop);
+                self.refresh_title();
+            }
+            UserEvent::Close => self.close(),
+            UserEvent::Done => {}
             UserEvent::FrameReady => self.take_latest_frame(),
             UserEvent::Connected => {
                 self.title.lost = false;
@@ -594,41 +966,44 @@ impl ApplicationHandler<UserEvent> for WindowApp {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => {
-                // Avant de disparaître : un compte lancé maintenant doit attendre.
-                if let Some(inbox) = &self.inbox {
-                    inbox.close();
-                }
-                // Windows ne la détruit qu'à la fin du programme : cachée tout de suite, elle ne
-                // reste pas figée à l'écran pendant l'arrêt de l'émulateur.
-                if let Some(w) = &self.window {
-                    w.set_visible(false);
-                }
-                event_loop.exit();
+    /// Programme l'image suivante tant que quelque chose bouge.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let mut wake = None;
+        if !self.shared.closed() && !self.minimized() {
+            let redraw;
+            (redraw, wake) = self.loading.tick(Instant::now());
+            if redraw {
+                self.request_redraw();
             }
+        }
+        event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+
+    fn window_event(&mut self, _event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if self.shared.closed() {
+            return;
+        }
+        match event {
+            WindowEvent::CloseRequested => self.close(),
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.redraw() {
-                    self.fail(event_loop, e);
+                    self.fail(e);
                 }
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 self.update_layout();
-                if let Some(w) = &self.window {
-                    w.request_redraw();
-                }
+                self.request_redraw();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 // La position reste suivie pendant un changement de compte.
                 let a = self.input.on_cursor(position.x, position.y);
-                if accepts_input(&self.title) {
+                if self.accepts_input() {
                     self.send(a);
                 }
             }
             WindowEvent::CursorLeft { .. } => {
                 let a = self.input.on_cursor_left();
-                if accepts_input(&self.title) {
+                if self.accepts_input() {
                     self.send(a);
                 }
             }
@@ -636,12 +1011,12 @@ impl ApplicationHandler<UserEvent> for WindowApp {
                 state,
                 button: MouseButton::Left,
                 ..
-            } if accepts_input(&self.title) => {
+            } if self.accepts_input() => {
                 self.clear_notice();
                 let a = self.input.on_mouse_button(state == ElementState::Pressed);
                 self.send(a);
             }
-            WindowEvent::MouseWheel { delta, .. } if accepts_input(&self.title) => {
+            WindowEvent::MouseWheel { delta, .. } if self.accepts_input() => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / PIXELS_PER_LINE,
@@ -655,7 +1030,7 @@ impl ApplicationHandler<UserEvent> for WindowApp {
                 event,
                 is_synthetic: false,
                 ..
-            } if event.state == ElementState::Pressed && accepts_input(&self.title) => {
+            } if event.state == ElementState::Pressed && self.accepts_input() => {
                 if is_paste(&event.logical_key, self.mods) {
                     // Touche gardée enfoncée : un seul collage.
                     if !event.repeat {
@@ -683,12 +1058,122 @@ mod tests {
     #[test]
     fn input_is_ignored_while_switching() {
         let mut title = Title::default();
-        assert!(accepts_input(&title));
+        assert!(accepts_input(&title, false));
         title.switching = Some("Test2".to_string());
-        assert!(!accepts_input(&title));
+        assert!(!accepts_input(&title, false));
         title.switching = None;
         title.error = Some("Échec.".to_string());
-        assert!(accepts_input(&title));
+        assert!(accepts_input(&title, false));
+    }
+
+    #[test]
+    fn input_is_ignored_while_loading() {
+        assert!(!accepts_input(&Title::default(), true));
+    }
+
+    #[test]
+    fn loading_hides_android_then_fades_to_it() {
+        for fading in [false, true] {
+            for frame in [false, true] {
+                assert_eq!(shown(true, fading, frame), View::Loader);
+            }
+        }
+        assert_eq!(shown(false, true, true), View::Fade);
+        assert_eq!(shown(false, false, true), View::Android);
+        assert_eq!(shown(false, true, false), View::Black);
+        assert_eq!(shown(false, false, false), View::Black);
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// Un chargement commencé à `start`, avec ce contenu de `reglages.toml`.
+    fn loading(dir: &tempfile::TempDir, animations: bool, start: Instant) -> Loading {
+        let path = dir.path().join("reglages.toml");
+        write_settings(&path, animations);
+        Loading::new(Some(path), start)
+    }
+
+    fn write_settings(path: &std::path::Path, animations: bool) {
+        std::fs::write(path, format!("animations = {animations}")).unwrap();
+    }
+
+    #[test]
+    fn first_image_ends_loading_with_a_fade() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = Instant::now();
+        let mut l = loading(&dir, true, start);
+        l.tick(start);
+        assert!(l.active);
+        assert_eq!(l.fade_alpha(start), None);
+        l.image(start);
+        assert!(!l.active);
+        assert_eq!(l.fade_alpha(start), Some(0));
+        assert_eq!(l.fade_alpha(start + ms(125)), Some(127));
+        assert_eq!(l.fade_alpha(start + ms(250)), None);
+        // Une dernière image sans fondu, puis plus rien n'est programmé.
+        assert_eq!(l.tick(start + ms(250)), (true, None));
+        assert_eq!(l.tick(start + ms(251)), (false, None));
+        // Les images suivantes ne relancent pas le fondu.
+        l.image(start + ms(300));
+        assert_eq!(l.fade_alpha(start + ms(300)), None);
+    }
+
+    #[test]
+    fn switching_account_shows_loading_until_it_ends() {
+        let ends = [
+            SwitchEvent::Opened("B".to_string()),
+            SwitchEvent::Failed("raté".to_string()),
+        ];
+        for end in ends {
+            let dir = tempfile::tempdir().unwrap();
+            let start = Instant::now();
+            let mut l = loading(&dir, true, start);
+            l.image(start);
+            l.switch(&SwitchEvent::Focus, start);
+            assert!(!l.active);
+            l.switch(&SwitchEvent::Started("B".to_string()), start);
+            assert!(l.active);
+            // Les images d'Android continuent d'arriver pendant le changement.
+            l.image(start);
+            assert!(l.active);
+            l.switch(&end, start);
+            assert!(!l.active, "{end:?}");
+            assert!(l.fade_alpha(start).is_some());
+        }
+    }
+
+    #[test]
+    fn animated_loading_is_redrawn_at_its_pace() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = Instant::now();
+        let mut l = loading(&dir, true, start);
+        assert_eq!(l.tick(start), (true, Some(start + ms(16))));
+        assert_eq!(l.tick(start + ms(5)), (false, Some(start + ms(16))));
+        // Un réveil un peu tardif ne décale pas les images suivantes.
+        assert_eq!(l.tick(start + ms(18)), (true, Some(start + ms(32))));
+        // Après une longue pause, pas de rafale pour rattraper.
+        assert_eq!(l.tick(start + ms(400)), (true, Some(start + ms(416))));
+    }
+
+    #[test]
+    fn animations_can_be_changed_while_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reglages.toml");
+        let start = Instant::now();
+        let mut l = loading(&dir, false, start);
+        // Immobile : seulement les réglages à relire.
+        assert_eq!(l.tick(start), (false, Some(start + ms(500))));
+        write_settings(&path, true);
+        assert_eq!(l.tick(start + ms(499)), (false, Some(start + ms(500))));
+        assert!(l.tick(start + ms(500)).0);
+        assert_eq!(l.tick(start + ms(516)), (true, Some(start + ms(532))));
+        write_settings(&path, false);
+        assert_eq!(l.tick(start + ms(1000)), (true, Some(start + ms(1500))));
+        l.image(start + ms(1001));
+        assert_eq!(l.fade_alpha(start + ms(1001)), None, "pas de fondu");
+        assert_eq!(l.tick(start + ms(1001)), (false, None));
     }
 
     #[test]

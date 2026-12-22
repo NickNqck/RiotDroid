@@ -10,21 +10,24 @@ use riotdroid::camera_install;
 use riotdroid::config::{default_config_path, Config};
 use riotdroid::doctor::{run_doctor, Check};
 use riotdroid::emulator;
+use riotdroid::flow::Hooks;
 use riotdroid::installation::{
     after_install, before_uninstall, installed_dir, unreadable_config_warning, After, DataDirs,
 };
 use riotdroid::instance::{instance_path, is_open, join, Role};
 use riotdroid::launcher::jobs::hold_work;
+use riotdroid::loader::Step;
 use riotdroid::menu::{self, select_named, select_new, Selection};
 use riotdroid::prerequis::Ready;
 use riotdroid::run_all;
 use riotdroid::runner::SystemRunner;
+use riotdroid::settings::settings_path;
 use riotdroid::setup::run_setup;
 use riotdroid::shortcut::{create_shortcut, remove_shortcut};
 use riotdroid::state::{published, state_path, Phase, Publisher, State};
 use riotdroid::switch::open_account;
 use riotdroid::update::{self, Outcome};
-use riotdroid::window::{run_window, OpenAccount};
+use riotdroid::window::{with_window, OpenAccount};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -583,7 +586,6 @@ fn run(choice: Choice<'_>, double_click: bool) -> i32 {
                 });
             }
         };
-        publish(Phase::Starting, Some(name), None);
         let inbox = instance.as_ref().map(|i| i.inbox.clone());
         let closing = {
             let inbox = inbox.clone();
@@ -643,11 +645,43 @@ fn run(choice: Choice<'_>, double_click: bool) -> i32 {
         if let Some(publisher) = &publisher {
             open = published(open, publisher.clone());
         }
-        let window = |c: &Config| {
-            publish(Phase::Open, c.account_name.as_ref(), None);
-            run_window(c, inbox.clone(), open.clone())
-        };
-        let result = run_all(&SystemRunner, &cfg, &window, &sel, &closing);
+        // La fenêtre tourne sur ce fil ; tout le reste se fait dans un autre,
+        // et l'écran de chargement s'affiche dès qu'Android démarre.
+        let result = with_window(settings_path(), inbox.clone(), |screen| {
+            run_all(
+                &SystemRunner,
+                &cfg,
+                &Hooks {
+                    starting: &|| {
+                        publish(Phase::Starting, Some(name), None);
+                        screen.show(Step::Android);
+                    },
+                    choose: &|| {
+                        if screen.closed() {
+                            return None;
+                        }
+                        screen.show(Step::Account(name.clone()));
+                        Some(sel.clone())
+                    },
+                    window: &|c| {
+                        // Fermée pendant l'ouverture du compte : rien à annoncer.
+                        if screen.closed() {
+                            return Ok(());
+                        }
+                        screen.show(Step::App);
+                        publish(Phase::Open, c.account_name.as_ref(), None);
+                        screen.run(c, inbox.clone(), open.clone())
+                    },
+                    // Après un échec aussi, la fenêtre se ferme sans attendre
+                    // l'arrêt d'Android.
+                    closing: &|| {
+                        closing();
+                        screen.close();
+                    },
+                },
+            )
+        })
+        .and_then(|result| result);
         // Avant la destruction de l'instance, donc tant que le verrou est tenu.
         match &result {
             Ok(_) => {
