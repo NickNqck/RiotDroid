@@ -1,0 +1,514 @@
+//! Décisions de la fenêtre des comptes, sans disque ni écran.
+
+use riotdroid::accounts::{validate_name, Account, Registry};
+use riotdroid::app::NOT_INSTALLED;
+use riotdroid::launcher::model::{
+    Available, Effect, Event, Facts, Model, Request, RowStatus, Screen,
+};
+use riotdroid::state::{Phase, State};
+use riotdroid::update::Version;
+
+const UNREADABLE: &str = "La liste des comptes est illisible.";
+const BUSY: &str = "Attends la fin de l'opération en cours.";
+const NO_ANDROID: &str = "Android n'est pas encore installé.";
+const CLOSE_FIRST: &str = "Ferme d'abord Riot Mobile.";
+
+fn registry(names: &[&str]) -> Registry {
+    Registry {
+        accounts: names
+            .iter()
+            .zip(10..)
+            .map(|(name, user)| Account {
+                name: name.to_string(),
+                user,
+            })
+            .collect(),
+    }
+}
+
+fn facts(names: &[&str]) -> Facts {
+    Facts {
+        accounts: Ok(registry(names)),
+        needs_setup: false,
+        state: None,
+        camera: None,
+    }
+}
+
+fn state(phase: Phase, account: Option<&str>, message: Option<&str>) -> State {
+    State {
+        phase,
+        account: account.map(str::to_string),
+        message: message.map(str::to_string),
+    }
+}
+
+fn with_state(phase: Phase, account: Option<&str>, message: Option<&str>) -> Facts {
+    Facts {
+        state: Some(state(phase, account, message)),
+        ..facts(&["Test", "Test2"])
+    }
+}
+
+fn model() -> Model {
+    Model::new(facts(&["Test", "Test2"]))
+}
+
+fn open(name: &str) -> Request {
+    Request::Open(name.to_string())
+}
+
+fn exclusive() -> Vec<Request> {
+    vec![
+        Request::Remove("Test".into()),
+        Request::InstallApp,
+        Request::Camera,
+        Request::Update,
+        Request::Setup,
+    ]
+}
+
+fn all() -> Vec<Request> {
+    let mut all = exclusive();
+    all.push(open("Test"));
+    all.push(Request::Create("Test3".into()));
+    all
+}
+
+fn notice(model: &Model) -> Option<&str> {
+    model.notice.as_ref().map(|n| n.text.as_str())
+}
+
+#[test]
+fn nothing_open_allows_everything() {
+    let model = model();
+    for request in all() {
+        assert_eq!(model.blocked(&request), None, "{request:?}");
+    }
+}
+
+#[test]
+fn open_riot_mobile_allows_only_accounts() {
+    for phase in [Phase::Starting, Phase::Opening, Phase::Open, Phase::Closing] {
+        let model = Model::new(with_state(phase, Some("Test"), None));
+        assert_eq!(model.blocked(&open("Test2")), None);
+        assert_eq!(model.blocked(&Request::Create("Test3".into())), None);
+        for request in exclusive() {
+            assert_eq!(model.blocked(&request), Some(CLOSE_FIRST), "{phase:?}");
+        }
+    }
+}
+
+#[test]
+fn launched_account_blocks_before_any_state() {
+    let mut model = model();
+    model.started(open("Test"));
+    assert_eq!(model.blocked(&Request::InstallApp), Some(CLOSE_FIRST));
+    model.finished(&open("Test"), 1, "✘ x");
+    assert_eq!(model.blocked(&Request::InstallApp), None);
+}
+
+#[test]
+fn exclusive_job_blocks_everything() {
+    for job in exclusive() {
+        let mut model = model();
+        model.started(job.clone());
+        for request in all() {
+            assert_eq!(model.blocked(&request), Some(BUSY), "{job:?}");
+        }
+        assert_eq!(model.handle(Event::Open("Test".into())), None);
+        model.finished(&job, 0, "");
+        assert_eq!(model.blocked(&open("Test")), None);
+    }
+}
+
+#[test]
+fn missing_android_allows_only_setup() {
+    let mut model = Model::new(Facts {
+        needs_setup: true,
+        ..facts(&["Test"])
+    });
+    for request in all() {
+        let expected = (request != Request::Setup).then_some(NO_ANDROID);
+        assert_eq!(model.blocked(&request), expected, "{request:?}");
+    }
+    assert_eq!(
+        model.handle(Event::Setup),
+        Some(Effect::Run(Request::Setup))
+    );
+}
+
+#[test]
+fn unreadable_accounts_block_everything() {
+    let mut model = Model::new(Facts {
+        accounts: Err("comptes.toml illisible".into()),
+        ..facts(&[])
+    });
+    assert_eq!(model.screen, Screen::List);
+    for request in all() {
+        assert_eq!(model.blocked(&request), Some(UNREADABLE), "{request:?}");
+    }
+    assert_eq!(model.handle(Event::Setup), None);
+    assert_eq!(model.handle(Event::StartAdding), None);
+    assert_eq!(model.screen, Screen::List);
+}
+
+#[test]
+fn double_click_opens_once() {
+    let mut model = model();
+    let click = || Event::Open("Test".into());
+    assert_eq!(model.handle(click()), Some(Effect::Run(open("Test"))));
+    assert_eq!(model.handle(click()), None);
+    model.started(open("Test"));
+    assert_eq!(model.handle(click()), None);
+    model.set_facts(facts(&["Test", "Test2"]));
+    assert_eq!(model.handle(click()), None);
+}
+
+#[test]
+fn open_after_failure_is_possible() {
+    let mut model = model();
+    model.handle(Event::Open("Test".into()));
+    model.started(open("Test"));
+    model.finished(&open("Test"), 1, "✘ x");
+    assert_eq!(
+        model.handle(Event::Open("Test".into())),
+        Some(Effect::Run(open("Test")))
+    );
+}
+
+#[test]
+fn opening_another_account_while_open() {
+    let mut model = Model::new(with_state(Phase::Open, Some("Test"), None));
+    assert_eq!(
+        model.handle(Event::Open("Test2".into())),
+        Some(Effect::Run(open("Test2")))
+    );
+}
+
+#[test]
+fn opening_the_open_account_shows_it() {
+    let mut model = Model::new(with_state(Phase::Open, Some("Test"), None));
+    for _ in 0..2 {
+        assert_eq!(
+            model.handle(Event::Open("Test".into())),
+            Some(Effect::Run(open("Test")))
+        );
+        model.started(open("Test"));
+        assert_eq!(model.row("Test"), RowStatus::Open);
+        model.finished(&open("Test"), 0, "");
+    }
+}
+
+#[test]
+fn row_follows_pending_then_state() {
+    let mut model = model();
+    model.started(open("Test"));
+    assert_eq!(model.row("Test"), RowStatus::Starting);
+    assert_eq!(model.row("Test2"), RowStatus::Idle);
+    model.set_facts(with_state(Phase::Opening, Some("Test"), None));
+    assert_eq!(model.row("Test"), RowStatus::Opening);
+    model.set_facts(with_state(Phase::Open, Some("Test"), None));
+    assert_eq!(model.row("Test"), RowStatus::Open);
+    model.set_facts(with_state(Phase::Closing, None, None));
+    assert_eq!(model.row("Test"), RowStatus::Closing);
+    assert_eq!(model.row("Test2"), RowStatus::Idle);
+    model.set_facts(facts(&["Test", "Test2"]));
+    model.finished(&open("Test"), 0, "");
+    assert_eq!(model.row("Test"), RowStatus::Idle);
+}
+
+#[test]
+fn pending_switch_shows_on_the_target() {
+    let mut model = Model::new(with_state(Phase::Open, Some("Test"), None));
+    model.started(open("Test2"));
+    assert_eq!(model.row("Test2"), RowStatus::Starting);
+    assert_eq!(model.row("Test"), RowStatus::Open);
+}
+
+#[test]
+fn first_program_still_running_does_not_mark_its_account() {
+    let mut model = model();
+    model.started(open("Test"));
+    model.set_facts(with_state(Phase::Open, Some("Test"), None));
+    model.started(open("Test2"));
+    model.set_facts(with_state(Phase::Open, Some("Test2"), None));
+    model.finished(&open("Test2"), 0, "");
+    assert_eq!(model.row("Test"), RowStatus::Idle);
+    assert_eq!(model.row("Test2"), RowStatus::Open);
+}
+
+#[test]
+fn row_ignores_case() {
+    let model = Model::new(with_state(Phase::Open, Some("TEST"), None));
+    assert_eq!(model.row("Test"), RowStatus::Open);
+}
+
+#[test]
+fn add_validates_live() {
+    let mut model = model();
+    assert_eq!(model.handle(Event::StartAdding), None);
+    assert_eq!(model.screen, Screen::Adding(String::new()));
+    assert_eq!(model.name_error(), None);
+    assert!(!model.can_confirm());
+
+    model.handle(Event::NameEdited("a/b".into()));
+    let expected = validate_name("a/b").unwrap_err().to_string();
+    assert_eq!(model.name_error(), Some(expected));
+    assert!(!model.can_confirm());
+    assert_eq!(model.handle(Event::ConfirmAdd), None);
+
+    model.handle(Event::NameEdited("test".into()));
+    assert_eq!(
+        model.name_error().as_deref(),
+        Some("Le compte « test » existe déjà.")
+    );
+    assert!(!model.can_confirm());
+
+    model.handle(Event::NameEdited("Test3".into()));
+    assert_eq!(model.name_error(), None);
+    assert!(model.can_confirm());
+}
+
+#[test]
+fn confirm_add_creates_and_returns_to_list() {
+    let mut model = model();
+    model.handle(Event::StartAdding);
+    model.handle(Event::NameEdited("Test3".into()));
+    assert_eq!(
+        model.handle(Event::ConfirmAdd),
+        Some(Effect::Run(Request::Create("Test3".into())))
+    );
+    assert_eq!(model.screen, Screen::List);
+}
+
+#[test]
+fn empty_registry_starts_on_adding() {
+    assert_eq!(Model::new(facts(&[])).screen, Screen::Adding(String::new()));
+    let mut model = Model::new(Facts {
+        needs_setup: true,
+        ..facts(&[])
+    });
+    assert_eq!(model.screen, Screen::List);
+    // Android vient d'être préparé : le champ d'ajout s'ouvre.
+    model.set_facts(facts(&[]));
+    assert_eq!(model.screen, Screen::Adding(String::new()));
+    // Annulé, il ne se rouvre pas à chaque lecture.
+    model.handle(Event::Cancel);
+    model.set_facts(facts(&[]));
+    assert_eq!(model.screen, Screen::List);
+}
+
+#[test]
+fn remove_needs_the_exact_name() {
+    let mut model = model();
+    model.handle(Event::StartRemoving("Test".into()));
+    model.handle(Event::TypedEdited("test".into()));
+    assert!(!model.can_confirm());
+    assert_eq!(model.handle(Event::ConfirmRemove), None);
+    model.handle(Event::TypedEdited("Test".into()));
+    assert!(model.can_confirm());
+    assert_eq!(
+        model.handle(Event::ConfirmRemove),
+        Some(Effect::Run(Request::Remove("Test".into())))
+    );
+    assert_eq!(model.screen, Screen::List);
+}
+
+#[test]
+fn removal_waits_for_riot_mobile_to_close() {
+    let mut model = model();
+    model.handle(Event::StartRemoving("Test".into()));
+    model.handle(Event::TypedEdited("Test".into()));
+    model.set_facts(with_state(Phase::Open, Some("Test"), None));
+    assert_eq!(model.handle(Event::ConfirmRemove), None);
+}
+
+#[test]
+fn removed_account_leaves_the_form() {
+    let mut model = model();
+    model.handle(Event::StartRemoving("Test".into()));
+    model.set_facts(facts(&["Test2"]));
+    assert_eq!(model.screen, Screen::List);
+}
+
+#[test]
+fn later_skips_the_version() {
+    let mut model = model();
+    let version = Version(1, 1, 0);
+    model.update = Some(Available {
+        version,
+        quiet: false,
+    });
+    assert_eq!(
+        model.handle(Event::Later),
+        Some(Effect::SkipVersion(version))
+    );
+    assert!(model.update.as_ref().unwrap().quiet);
+    assert_eq!(
+        model.handle(Event::Update),
+        Some(Effect::Run(Request::Update))
+    );
+}
+
+#[test]
+fn dismiss_clears_the_failure() {
+    let mut model = model();
+    model.set_facts(with_state(Phase::Failed, Some("Test"), Some("x")));
+    assert_eq!(
+        model.handle(Event::DismissNotice),
+        Some(Effect::ClearFailure)
+    );
+    assert_eq!(model.notice, None);
+
+    model.started(Request::Camera);
+    model.finished(&Request::Camera, 1, "✘ y");
+    assert_eq!(model.handle(Event::DismissNotice), None);
+    assert_eq!(model.notice, None);
+}
+
+#[test]
+fn old_failure_is_ignored() {
+    let old = with_state(Phase::Failed, Some("Test"), Some("x"));
+    let mut model = Model::new(old.clone());
+    assert_eq!(model.notice, None);
+    model.set_facts(old);
+    assert_eq!(model.notice, None);
+    // Un nouvel essai qui échoue avec le même texte est bien signalé.
+    model.started(open("Test"));
+    model.finished(&open("Test"), 1, "✘ x");
+    assert_eq!(notice(&model), Some("x"));
+}
+
+#[test]
+fn failure_state_becomes_a_notice() {
+    let mut model = model();
+    let failed = with_state(Phase::Failed, Some("Test"), Some("x"));
+    model.set_facts(failed.clone());
+    assert_eq!(notice(&model), Some("x"));
+    model.handle(Event::DismissNotice);
+    model.set_facts(failed.clone());
+    assert_eq!(model.notice, None);
+    model.set_facts(with_state(Phase::Starting, Some("Test"), None));
+    model.set_facts(failed);
+    assert_eq!(notice(&model), Some("x"));
+}
+
+#[test]
+fn switch_failure_becomes_a_notice() {
+    let mut model = model();
+    model.set_facts(with_state(Phase::Open, None, Some("x")));
+    assert_eq!(notice(&model), Some("x"));
+    assert_eq!(model.handle(Event::DismissNotice), None);
+}
+
+#[test]
+fn missing_app_offers_the_install() {
+    let mut model = model();
+    let message = format!("Ouverture impossible : {NOT_INSTALLED}");
+    model.set_facts(with_state(Phase::Open, None, Some(&message)));
+    let shown = model.notice.clone().unwrap();
+    assert_eq!(shown.text, "Riot Mobile n'est pas encore installé.");
+    assert_eq!(shown.action, Some(Request::InstallApp));
+    model.started(Request::InstallApp);
+    assert_eq!(model.notice, None);
+}
+
+#[test]
+fn finished_uses_the_error_line() {
+    let mut model = model();
+    model.finished(
+        &Request::InstallApp,
+        1,
+        "Téléchargement…\n✘ Pas de place.\n",
+    );
+    assert_eq!(notice(&model), Some("Pas de place."));
+    model.finished(
+        &Request::Camera,
+        1,
+        "✘ ancienne\r\n✘ adb a échoué :\r\nerror: closed\r\n",
+    );
+    assert_eq!(notice(&model), Some("adb a échoué :\nerror: closed"));
+}
+
+#[test]
+fn finished_joins_warnings_on_success() {
+    let mut model = model();
+    model.finished(
+        &Request::Remove("Test".into()),
+        0,
+        "Fait.\n⚠ Raccourci non supprimé : x\n",
+    );
+    assert_eq!(notice(&model), Some("Raccourci non supprimé : x"));
+    model.finished(&Request::InstallApp, 0, "⚠ a\nentre\n⚠ b\n");
+    assert_eq!(notice(&model), Some("a\nb"));
+}
+
+#[test]
+fn finished_without_text() {
+    let mut model = model();
+    model.finished(&Request::Update, 1, "");
+    assert_eq!(notice(&model), Some("RiotDroid s'est arrêté (code 1)."));
+}
+
+#[test]
+fn finished_does_not_repeat_the_state() {
+    let failed = with_state(Phase::Failed, Some("Test"), Some("x"));
+    // L'état lu avant la fin du programme.
+    let mut first = model();
+    first.started(open("Test"));
+    first.set_facts(failed.clone());
+    first.handle(Event::DismissNotice);
+    first.finished(&open("Test"), 1, "✘ x");
+    assert_eq!(first.notice, None);
+    // La fin du programme vue avant l'état.
+    let mut second = model();
+    second.started(open("Test"));
+    second.finished(&open("Test"), 1, "✘ x");
+    second.handle(Event::DismissNotice);
+    second.set_facts(failed);
+    assert_eq!(second.notice, None);
+}
+
+#[test]
+fn busy_text() {
+    let cases = [
+        (
+            Request::Remove("Test".into()),
+            "Suppression de « Test »… (une à deux minutes)",
+        ),
+        (
+            Request::InstallApp,
+            "Installation de Riot Mobile… (quelques minutes)",
+        ),
+        (
+            Request::Camera,
+            "Réponds à la demande de Windows pour la caméra.",
+        ),
+        (Request::Update, "Mise à jour de RiotDroid…"),
+        (
+            Request::Setup,
+            "Préparation d'Android dans la fenêtre noire…",
+        ),
+    ];
+    for (request, text) in cases {
+        let mut model = model();
+        assert_eq!(model.busy_text(), None);
+        model.started(open("Test"));
+        assert_eq!(model.busy_text(), None);
+        model.started(request);
+        assert_eq!(model.busy_text().as_deref(), Some(text));
+    }
+}
+
+#[test]
+fn old_state_does_not_hide_a_newer_error() {
+    let failed = with_state(Phase::Failed, Some("Test"), Some("ancien"));
+    let mut model = model();
+    model.set_facts(failed.clone());
+    // Ce nouvel essai échoue avant de publier quoi que ce soit.
+    model.started(open("Test"));
+    model.finished(&open("Test"), 1, "✘ nouveau");
+    model.set_facts(failed);
+    assert_eq!(notice(&model), Some("nouveau"));
+}

@@ -1,0 +1,499 @@
+//! L'état de la fenêtre des comptes et toutes ses décisions, sans disque, sans
+//! heure ni dessin : la fenêtre donne des faits et des événements, le modèle
+//! rend les effets à exécuter.
+
+use crate::account_ops::typed_confirms;
+use crate::accounts::{validate_name, Registry};
+use crate::app::NOT_INSTALLED;
+use crate::camera_install::InstallState;
+use crate::menu::select_new;
+use crate::state::{Phase, State};
+use crate::update::Version;
+
+const UNREADABLE: &str = "La liste des comptes est illisible.";
+const BUSY: &str = "Attends la fin de l'opération en cours.";
+const NO_ANDROID: &str = "Android n'est pas encore installé.";
+const CLOSE_FIRST: &str = "Ferme d'abord Riot Mobile.";
+const NO_APP: &str = "Riot Mobile n'est pas encore installé.";
+
+/// Ce qui a été lu sur le disque.
+#[derive(Clone, Debug)]
+pub struct Facts {
+    /// Le registre, ou pourquoi il est illisible.
+    pub accounts: Result<Registry, String>,
+    pub needs_setup: bool,
+    pub state: Option<State>,
+    pub camera: Option<InstallState>,
+}
+
+/// Ce que la fenêtre demande à `riotdroid.exe`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Request {
+    Open(String),
+    Create(String),
+    Remove(String),
+    InstallApp,
+    Camera,
+    Update,
+    Setup,
+}
+
+impl Request {
+    /// Le compte que cette demande ouvre.
+    fn opens(&self) -> Option<&str> {
+        match self {
+            Request::Open(name) | Request::Create(name) => Some(name),
+            _ => None,
+        }
+    }
+}
+
+/// Ce qui occupe la fenêtre sous la liste des comptes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Screen {
+    List,
+    /// Le nom saisi pour un nouveau compte.
+    Adding(String),
+    Removing {
+        account: String,
+        typed: String,
+    },
+}
+
+/// L'encadré d'erreur, avec le bouton qui la répare s'il y en a un.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    pub text: String,
+    pub action: Option<Request>,
+}
+
+impl Notice {
+    fn from_message(message: &str) -> Notice {
+        if message.contains(NOT_INSTALLED) {
+            Notice {
+                text: NO_APP.to_string(),
+                action: Some(Request::InstallApp),
+            }
+        } else {
+            Notice {
+                text: message.to_string(),
+                action: None,
+            }
+        }
+    }
+}
+
+/// Une version plus récente.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Available {
+    pub version: Version,
+    /// Refusée : la ligne du bas seulement, pas de bandeau.
+    pub quiet: bool,
+}
+
+/// Ce que l'utilisateur fait dans la fenêtre.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Open(String),
+    StartAdding,
+    NameEdited(String),
+    ConfirmAdd,
+    StartRemoving(String),
+    TypedEdited(String),
+    ConfirmRemove,
+    Cancel,
+    InstallApp,
+    Camera,
+    Update,
+    Later,
+    Setup,
+    DismissNotice,
+}
+
+/// Ce que la fenêtre doit faire après un événement.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Run(Request),
+    SkipVersion(Version),
+    /// Supprimer `etat.toml`.
+    ClearFailure,
+}
+
+/// Ce qu'une ligne de compte affiche.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RowStatus {
+    Idle,
+    Starting,
+    Opening,
+    Open,
+    Closing,
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// Le message d'échec que porte cet état.
+fn message_of(state: Option<&State>) -> Option<&str> {
+    state
+        .filter(|s| matches!(s.phase, Phase::Failed | Phase::Open))
+        .and_then(|s| s.message.as_deref())
+}
+
+/// Aucun compte, Android prêt : le champ d'ajout s'ouvre de lui-même.
+fn wants_first_account(facts: &Facts) -> bool {
+    !facts.needs_setup && matches!(&facts.accounts, Ok(reg) if reg.accounts.is_empty())
+}
+
+/// L'erreur d'un programme terminé : de sa dernière ligne « ✘ » à la fin.
+fn error_text(code: i32, output: &str) -> String {
+    let lines: Vec<&str> = output.lines().collect();
+    match lines.iter().rposition(|l| l.starts_with("✘ ")) {
+        Some(start) => lines[start..]
+            .join("\n")
+            .trim_start_matches("✘ ")
+            .trim_end()
+            .to_string(),
+        None => format!("RiotDroid s'est arrêté (code {code})."),
+    }
+}
+
+pub struct Model {
+    pub facts: Facts,
+    pub screen: Screen,
+    pub notice: Option<Notice>,
+    pub update: Option<Available>,
+    /// Programmes lancés et pas encore terminés.
+    running: Vec<Request>,
+    /// Compte cliqué dont rien n'a encore bougé : un second clic est ignoré.
+    clicked: Option<String>,
+    /// Dernier compte lancé, tant que l'état publié ne le nomme pas.
+    pending: Option<String>,
+    /// Dernier compte nommé par l'état : la fermeture ne le redit pas.
+    last_open: Option<String>,
+    /// Message de l'état déjà vu.
+    seen: Option<String>,
+    /// Message d'ouverture déjà montré dans l'encadré.
+    reported: Option<String>,
+}
+
+impl Model {
+    pub fn new(facts: Facts) -> Model {
+        // Un échec d'avant l'ouverture de la fenêtre n'est pas signalé.
+        let old_failure = facts
+            .state
+            .as_ref()
+            .filter(|s| s.phase == Phase::Failed)
+            .and_then(|s| s.message.clone());
+        let mut model = Model {
+            screen: if wants_first_account(&facts) {
+                Screen::Adding(String::new())
+            } else {
+                Screen::List
+            },
+            facts: Facts {
+                state: None,
+                ..facts.clone()
+            },
+            notice: None,
+            update: None,
+            running: Vec::new(),
+            clicked: None,
+            pending: None,
+            last_open: None,
+            seen: old_failure,
+            reported: None,
+        };
+        model.set_facts(facts);
+        model
+    }
+
+    pub fn set_facts(&mut self, facts: Facts) {
+        let changed = facts.state != self.facts.state;
+        if changed {
+            self.clicked = None;
+        }
+        let message = message_of(facts.state.as_ref()).map(str::to_string);
+        if message != self.seen {
+            // Déjà montré à la fin du programme : pas de second avis.
+            if let Some(text) = message.as_ref().filter(|_| message != self.reported) {
+                self.notice = Some(Notice::from_message(text));
+                self.reported = message.clone();
+                self.pending = None;
+            }
+            self.seen = message.clone();
+        }
+        if changed && message.is_none() {
+            self.reported = None;
+        }
+        match &facts.state {
+            Some(state) if state.phase != Phase::Failed => {
+                if let Some(account) = &state.account {
+                    if self
+                        .pending
+                        .as_deref()
+                        .is_some_and(|p| same_name(p, account))
+                    {
+                        self.pending = None;
+                    }
+                    self.last_open = Some(account.clone());
+                } else if state.phase != Phase::Closing {
+                    self.last_open = None;
+                }
+            }
+            _ => self.last_open = None,
+        }
+
+        if let (Screen::Removing { account, .. }, Ok(reg)) = (&self.screen, &facts.accounts) {
+            if reg.find(account).is_none() {
+                self.screen = Screen::List;
+            }
+        }
+        if self.screen == Screen::List
+            && wants_first_account(&facts)
+            && !wants_first_account(&self.facts)
+        {
+            self.screen = Screen::Adding(String::new());
+        }
+        self.facts = facts;
+    }
+
+    pub fn handle(&mut self, event: Event) -> Option<Effect> {
+        match event {
+            Event::Open(name) => {
+                let waiting = [&self.clicked, &self.pending]
+                    .into_iter()
+                    .flatten()
+                    .any(|other| same_name(other, &name));
+                if waiting {
+                    return None;
+                }
+                let effect = self.run(Request::Open(name.clone()))?;
+                self.clicked = Some(name);
+                Some(effect)
+            }
+            Event::StartAdding => {
+                if self.blocked(&Request::Create(String::new())).is_none() {
+                    self.screen = Screen::Adding(String::new());
+                }
+                None
+            }
+            Event::NameEdited(text) => {
+                if let Screen::Adding(name) = &mut self.screen {
+                    *name = text;
+                }
+                None
+            }
+            Event::ConfirmAdd => {
+                let Screen::Adding(name) = &self.screen else {
+                    return None;
+                };
+                let name = name.clone();
+                if !self.can_confirm() {
+                    return None;
+                }
+                let effect = self.run(Request::Create(name.clone()))?;
+                self.clicked = Some(name);
+                self.screen = Screen::List;
+                Some(effect)
+            }
+            Event::StartRemoving(account) => {
+                if self.blocked(&Request::Remove(account.clone())).is_none() {
+                    self.screen = Screen::Removing {
+                        account,
+                        typed: String::new(),
+                    };
+                }
+                None
+            }
+            Event::TypedEdited(text) => {
+                if let Screen::Removing { typed, .. } = &mut self.screen {
+                    *typed = text;
+                }
+                None
+            }
+            Event::ConfirmRemove => {
+                let Screen::Removing { account, .. } = &self.screen else {
+                    return None;
+                };
+                let account = account.clone();
+                if !self.can_confirm() {
+                    return None;
+                }
+                let effect = self.run(Request::Remove(account))?;
+                self.screen = Screen::List;
+                Some(effect)
+            }
+            Event::Cancel => {
+                self.screen = Screen::List;
+                None
+            }
+            Event::InstallApp => self.run(Request::InstallApp),
+            Event::Camera => self.run(Request::Camera),
+            Event::Update => self.run(Request::Update),
+            Event::Setup => self.run(Request::Setup),
+            Event::Later => {
+                let update = self.update.as_mut().filter(|u| !u.quiet)?;
+                update.quiet = true;
+                Some(Effect::SkipVersion(update.version))
+            }
+            Event::DismissNotice => {
+                let notice = self.notice.take()?;
+                let failure = self
+                    .facts
+                    .state
+                    .as_ref()
+                    .filter(|s| s.phase == Phase::Failed)
+                    .and_then(|s| s.message.as_deref())
+                    .map(Notice::from_message);
+                (failure == Some(notice)).then_some(Effect::ClearFailure)
+            }
+        }
+    }
+
+    fn run(&self, request: Request) -> Option<Effect> {
+        self.blocked(&request)
+            .is_none()
+            .then_some(Effect::Run(request))
+    }
+
+    /// Le programme de cette demande est lancé.
+    pub fn started(&mut self, request: Request) {
+        if let Some(name) = request.opens() {
+            // Un nouvel essai : son échec sera montré, même au texte identique.
+            self.reported = None;
+            let shown = self.facts.state.as_ref().is_some_and(|s| {
+                s.phase != Phase::Failed && s.account.as_deref().is_some_and(|a| same_name(a, name))
+            });
+            self.pending = (!shown).then(|| name.to_string());
+        }
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|n| n.action.as_ref() == Some(&request))
+        {
+            self.notice = None;
+        }
+        self.running.push(request);
+    }
+
+    /// Le programme de cette demande est terminé, avec ce code et cette sortie.
+    pub fn finished(&mut self, request: &Request, code: i32, output: &str) {
+        if let Some(i) = self.running.iter().position(|r| r == request) {
+            self.running.remove(i);
+        }
+        if let Some(name) = request.opens() {
+            for waiting in [&mut self.clicked, &mut self.pending] {
+                if waiting.as_deref().is_some_and(|w| same_name(w, name)) {
+                    *waiting = None;
+                }
+            }
+        }
+        if code == 0 {
+            let warnings: Vec<&str> = output
+                .lines()
+                .filter_map(|l| l.strip_prefix("⚠ "))
+                .collect();
+            if !warnings.is_empty() {
+                self.notice = Some(Notice::from_message(&warnings.join("\n")));
+            }
+            return;
+        }
+        let text = error_text(code, output);
+        if request.opens().is_some() {
+            // Le même échec est aussi publié dans `etat.toml` : un seul avis.
+            if self.reported.as_deref() == Some(text.as_str()) {
+                return;
+            }
+            self.reported = Some(text.clone());
+        }
+        self.notice = Some(Notice::from_message(&text));
+    }
+
+    /// Pourquoi cette demande n'est pas permise maintenant.
+    pub fn blocked(&self, request: &Request) -> Option<&'static str> {
+        if self.facts.accounts.is_err() {
+            return Some(UNREADABLE);
+        }
+        if self.exclusive_job().is_some() {
+            return Some(BUSY);
+        }
+        if self.facts.needs_setup && *request != Request::Setup {
+            return Some(NO_ANDROID);
+        }
+        let riot_open = self
+            .facts
+            .state
+            .as_ref()
+            .is_some_and(|s| s.phase != Phase::Failed)
+            || self.running.iter().any(|r| r.opens().is_some());
+        (riot_open && request.opens().is_none()).then_some(CLOSE_FIRST)
+    }
+
+    /// Le travail en cours qui interdit tout le reste.
+    fn exclusive_job(&self) -> Option<&Request> {
+        self.running.iter().find(|r| r.opens().is_none())
+    }
+
+    pub fn row(&self, account: &str) -> RowStatus {
+        let is = |name: &Option<String>| name.as_deref().is_some_and(|n| same_name(n, account));
+        if let Some(state) = &self.facts.state {
+            let named = match state.phase {
+                Phase::Failed => false,
+                Phase::Closing if state.account.is_none() => is(&self.last_open),
+                _ => is(&state.account),
+            };
+            if named {
+                match state.phase {
+                    Phase::Starting => return RowStatus::Starting,
+                    Phase::Opening => return RowStatus::Opening,
+                    Phase::Open => return RowStatus::Open,
+                    Phase::Closing => return RowStatus::Closing,
+                    Phase::Failed => {}
+                }
+            }
+        }
+        if is(&self.pending) {
+            RowStatus::Starting
+        } else {
+            RowStatus::Idle
+        }
+    }
+
+    pub fn busy_text(&self) -> Option<String> {
+        Some(match self.exclusive_job()? {
+            Request::Remove(name) => {
+                format!("Suppression de « {name} »… (une à deux minutes)")
+            }
+            Request::InstallApp => "Installation de Riot Mobile… (quelques minutes)".to_string(),
+            Request::Camera => "Réponds à la demande de Windows pour la caméra.".to_string(),
+            Request::Update => "Mise à jour de RiotDroid…".to_string(),
+            Request::Setup => "Préparation d'Android dans la fenêtre noire…".to_string(),
+            Request::Open(_) | Request::Create(_) => return None,
+        })
+    }
+
+    /// L'erreur du nom saisi (écran `Adding`) ; `None` s'il est vide.
+    pub fn name_error(&self) -> Option<String> {
+        let Screen::Adding(name) = &self.screen else {
+            return None;
+        };
+        if name.is_empty() {
+            return None;
+        }
+        let checked = match &self.facts.accounts {
+            Ok(reg) => select_new(reg, name).map(|_| ()),
+            Err(_) => validate_name(name),
+        };
+        checked.err().map(|e| e.to_string())
+    }
+
+    /// Vrai si la saisie permet de confirmer (écran `Adding` ou `Removing`).
+    pub fn can_confirm(&self) -> bool {
+        match &self.screen {
+            Screen::List => false,
+            Screen::Adding(name) => !name.is_empty() && self.name_error().is_none(),
+            Screen::Removing { account, typed } => typed_confirms(typed, account),
+        }
+    }
+}
