@@ -2,7 +2,7 @@
 // (Frame Server). Elle ne filme rien : elle lit les images que l'assistant dépose dans le fichier d'échange.
 //
 // Verrous : la source peut appeler le flux en tenant son propre verrou, jamais l'inverse. Le fil du flux ne
-// prend que le verrou du flux. Aucun objet extérieur n'est libéré sous un verrou.
+// prend que le verrou du flux. Les jetons de l'appelant sont libérés hors de tout verrou.
 #include "mf_manquant.h"
 
 #include <cwchar>
@@ -223,9 +223,18 @@ class Lecteur {
 
 // ---------------------------------------------------------------- flux
 
-// Jetons des images demandées, dans l'ordre. Un jeton peut être null.
+// Jetons des images demandées, dans l'ordre. Un jeton peut être null. Le destructeur les libère : déclaré avant
+// un Verrou, un objet Jetons est vidé après lui.
 class Jetons {
   public:
+    Jetons() = default;
+    ~Jetons() {
+        while (!vide())
+            if (IUnknown* jeton = retirer()) jeton->Release();
+    }
+    Jetons(const Jetons&) = delete;
+    Jetons& operator=(const Jetons&) = delete;
+
     bool vide() const { return m_nombre == 0; }
     bool ajouter(IUnknown* jeton) {
         if (m_nombre == kMax) return false;
@@ -240,9 +249,10 @@ class Jetons {
         m_nombre--;
         return jeton;
     }
-    void tout_liberer() {
-        while (!vide())
-            if (IUnknown* jeton = retirer()) jeton->Release();
+    void echanger(Jetons& autre) {
+        std::swap(m_jetons, autre.m_jetons);
+        std::swap(m_debut, autre.m_debut);
+        std::swap(m_nombre, autre.m_nombre);
     }
 
   private:
@@ -291,18 +301,13 @@ class Flux final : public IMFMediaStream2, public IKsControl {
         return FAILED(hr) ? hr : evenement_date(m_file, MEStreamStarted);
     }
 
-    HRESULT arreter() {
-        HRESULT hr;
-        Jetons anciens;
-        {
-            Verrou v(&m_cs);
-            if (m_ferme) return MF_E_SHUTDOWN;
-            changer_etat(kFluxArrete);
-            std::swap(anciens, m_jetons);
-            hr = m_file->QueueEventParamVar(MEStreamStopped, GUID_NULL, S_OK, nullptr);
-        }
-        anciens.tout_liberer();
-        return hr;
+    // Les jetons en attente passent dans `anciens` : l'appelant les libère après avoir rendu ses verrous.
+    HRESULT arreter(Jetons& anciens, bool signaler) {
+        Verrou v(&m_cs);
+        if (m_ferme) return MF_E_SHUTDOWN;
+        changer_etat(kFluxArrete);
+        anciens.echanger(m_jetons);
+        return signaler ? m_file->QueueEventParamVar(MEStreamStopped, GUID_NULL, S_OK, nullptr) : S_OK;
     }
 
     // Arrête le fil, puis rompt le cycle de références avec la source. Convient aussi après un échec de preparer().
@@ -315,12 +320,11 @@ class Flux final : public IMFMediaStream2, public IKsControl {
             if (m_ferme) return;
             m_ferme = true;
             if (m_reveil) changer_etat(kFluxArrete);
-            std::swap(anciens, m_jetons);
+            anciens.echanger(m_jetons);
             fil = std::exchange(m_fil, nullptr);
             source = std::exchange(m_source, nullptr);
             if (m_file) m_file->Shutdown();
         }
-        anciens.tout_liberer();
         if (fil) {
             // Le fil garde une référence sur le flux et sur la DLL : s'il est bloqué par un accès disque, il
             // finira seul plus tard, sans bloquer le service caméra.
@@ -375,14 +379,7 @@ class Flux final : public IMFMediaStream2, public IKsControl {
     STDMETHODIMP SetStreamState(int etat) override {
         if (etat == kFluxArrete) {
             Jetons anciens;
-            {
-                Verrou v(&m_cs);
-                if (m_ferme) return MF_E_SHUTDOWN;
-                changer_etat(kFluxArrete);
-                std::swap(anciens, m_jetons);
-            }
-            anciens.tout_liberer();
-            return S_OK;
+            return arreter(anciens, false);
         }
         Verrou v(&m_cs);
         if (m_ferme) return MF_E_SHUTDOWN;
@@ -402,7 +399,6 @@ class Flux final : public IMFMediaStream2, public IKsControl {
   private:
     ~Flux() {
         if (m_file) m_file->Shutdown();
-        m_jetons.tout_liberer();
         liberer(m_file);
         liberer(m_type);
         liberer(m_descripteur);
@@ -648,6 +644,7 @@ class Source final : public IMFMediaSourceEx, public IMFGetService, public IKsCo
     }
     STDMETHODIMP Start(IMFPresentationDescriptor* p, const GUID*, const PROPVARIANT*) override {
         if (!p) return E_INVALIDARG;
+        Jetons anciens;  // libérés après le verrou
         Verrou v(&m_cs);
         if (m_ferme) return MF_E_SHUTDOWN;
         BOOL choisi = FALSE;
@@ -665,12 +662,13 @@ class Source final : public IMFMediaSourceEx, public IMFGetService, public IKsCo
         }
         hr = evenement_date(m_file, MESourceStarted);
         if (FAILED(hr)) return hr;
-        return choisi ? m_flux->demarrer() : m_flux->SetStreamState(kFluxArrete);
+        return choisi ? m_flux->demarrer() : m_flux->arreter(anciens, false);
     }
     STDMETHODIMP Stop() override {
+        Jetons anciens;  // libérés après le verrou
         Verrou v(&m_cs);
         if (m_ferme) return MF_E_SHUTDOWN;
-        const HRESULT hr = m_flux->arreter();
+        const HRESULT hr = m_flux->arreter(anciens, true);
         const HRESULT hr2 = m_file->QueueEventParamVar(MESourceStopped, GUID_NULL, S_OK, nullptr);
         return FAILED(hr) ? hr : hr2;
     }
