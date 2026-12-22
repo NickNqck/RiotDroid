@@ -9,6 +9,9 @@ Unicode true
 Target amd64-unicode
 SetCompressor /SOLID lzma
 RequestExecutionLevel user
+; Un fichier impossible à écrire ne peut pas être « ignoré » (en /S, il le serait
+; sans rien dire) : l'installation s'arrête.
+AllowSkipFiles off
 
 !include MUI2.nsh
 !include LogicLib.nsh
@@ -122,6 +125,12 @@ Function BoutonInstaller
     SendMessage $0 ${WM_SETTEXT} 0 "STR:Installer"
 FunctionEnd
 
+Function CopieImpossible
+    MessageBox MB_OK|MB_ICONSTOP "RiotDroid n'a pas pu être copié dans $INSTDIR. Vérifie qu'il reste de la place et que rien ne bloque ce dossier, puis relance l'installation." /SD IDOK
+    SetErrorLevel 2
+    Abort
+FunctionEnd
+
 Function PreparerAndroid
     Exec '"$INSTDIR\riotdroid.exe" setup --attendre'
 FunctionEnd
@@ -129,11 +138,19 @@ FunctionEnd
 Section
     Call VerifierFerme
 
+    ClearErrors
     SetOutPath "$INSTDIR"
+    ${If} ${Errors}
+        Call CopieImpossible
+    ${EndIf}
     File "/oname=riotdroid.exe" "${EXE}"
     File "/oname=LICENSE.txt" "${RACINE}/LICENSE"
     File "/oname=LICENCES-TIERCES.txt" "${RACINE}/LICENCES-TIERCES.txt"
     WriteUninstaller "$INSTDIR\Desinstaller.exe"
+    ; Rien n'est inscrit dans le registre si la copie a échoué.
+    ${If} ${Errors}
+        Call CopieImpossible
+    ${EndIf}
 
     WriteRegStr HKCU "${CLE}" "DisplayName" "RiotDroid"
     WriteRegStr HKCU "${CLE}" "DisplayVersion" "${VERSION}"
@@ -167,14 +184,29 @@ Section Uninstall
     MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Effacer aussi Android et tous tes comptes Riot enregistrés dans RiotDroid ? C'est définitif." /SD IDNO IDNO retrait
     StrCpy $1 " --donnees"
     retrait:
+    ; RiotDroid a pu être ouvert pendant que la question attendait.
+    Call un.VerifierFerme
     nsExec::ExecToLog '"$INSTDIR\riotdroid.exe" installation retrait$1'
     Pop $0
     ${If} $0 != "0"
-        MessageBox MB_OK|MB_ICONEXCLAMATION "RiotDroid va être désinstallé, mais tout n'a pas pu être retiré (raccourcis, commande « riotdroid », webcam ou données). Ce qui reste des données est dans %LOCALAPPDATA%\RiotDroid et %APPDATA%\RiotDroid." /SD IDOK
+        ${If} $1 == ""
+            MessageBox MB_OK|MB_ICONEXCLAMATION "RiotDroid va être désinstallé, mais tout n'a pas pu être retiré (raccourcis, commande « riotdroid » ou webcam)." /SD IDOK
+        ${Else}
+            ; config.toml peut être déjà effacé : sdk_dir est nommé ici.
+            MessageBox MB_OK|MB_ICONEXCLAMATION "RiotDroid va être désinstallé, mais tout n'a pas pu être retiré (raccourcis, commande « riotdroid », webcam ou données).$\r$\n$\r$\nCe qui reste des données est dans %LOCALAPPDATA%\RiotDroid et %APPDATA%\RiotDroid.$\r$\n$\r$\nSi tu avais choisi un autre dossier Android (sdk_dir dans config.toml), il est gardé, avec les connexions de tes comptes Riot : supprime-le toi-même." /SD IDOK
+        ${EndIf}
     ${EndIf}
 
     ; Seulement les fichiers de RiotDroid, puis le dossier s'il est vide.
+    ; S'il ne peut pas être supprimé, le désinstalleur et la clé restent, pour
+    ; pouvoir recommencer.
+    ClearErrors
     Delete "$INSTDIR\riotdroid.exe"
+    ${If} ${Errors}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "riotdroid.exe n'a pas pu être supprimé. Ferme RiotDroid, puis relance la désinstallation." /SD IDOK
+        SetErrorLevel 2
+        Abort
+    ${EndIf}
     Delete "$INSTDIR\riotdroid.ancien.exe"
     Delete "$INSTDIR\riotdroid.nouveau.exe"
     Delete "$INSTDIR\LICENSE.txt"

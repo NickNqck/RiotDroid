@@ -100,6 +100,9 @@ for fichier in riotdroid.exe Desinstaller.exe LICENSE.txt LICENCES-TIERCES.txt; 
     [ -f "$programme/$fichier" ] || echec "$fichier manque"
 done
 cmp -s "$exe" "$programme/riotdroid.exe" || echec "riotdroid.exe installé différent de l'original"
+for dossier in "$local_appdata/RiotDroid" "$appdata/RiotDroid"; do
+    [ ! -e "$dossier" ] || echec "la première installation a créé $dossier"
+done
 affichee=$(valeur DisplayVersion)
 [ "$affichee" = "$version" ] || echec "DisplayVersion = « $affichee » au lieu de $version"
 for nom in DisplayName Publisher DisplayIcon InstallLocation UninstallString \
@@ -178,4 +181,19 @@ code=$(code_de "$programme/Desinstaller.exe" /S)
 [ ! -e "$programme" ] || echec "le dossier du programme est resté"
 [ "$(donnees)" = "$avant" ] || echec "les données ont changé"
 
-echo "Les 4 essais passent."
+echo "Essai 5 : copie impossible, l'installation échoue"
+# Un fichier à la place du dossier du programme : rien ne peut y être posé.
+echo 'bloque' > "$programme"
+code=$(code_de "$installateur" /S)
+[ "$code" != 0 ] || echec "l'installation rend 0 alors que la copie a échoué"
+w reg query "$cle" >/dev/null 2>&1 && echec "la clé de désinstallation a été écrite"
+[ "$(donnees)" = "$avant" ] || echec "les données ont changé"
+
+# Un seul fichier impossible à écrire suffit.
+rm "$programme"
+mkdir -p "$programme/LICENSE.txt"
+code=$(code_de "$installateur" /S)
+[ "$code" != 0 ] || echec "l'installation rend 0 alors qu'un fichier n'a pas été copié"
+w reg query "$cle" >/dev/null 2>&1 && echec "la clé de désinstallation a été écrite"
+
+echo "Les 5 essais passent."
