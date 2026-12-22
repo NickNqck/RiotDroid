@@ -197,13 +197,13 @@ camera = false
 
 - Si un émulateur `riotdroid` tournait déjà (lancé par `riotdroid start`, par exemple), il est réutilisé **sans la caméra** : elle sera active au prochain démarrage (`riotdroid stop` puis relance).
 - **Un seul RiotDroid à la fois** peut utiliser la caméra : un second s'ouvre sans elle.
+- Si Riot Mobile annonce une position inconnue et refuse la connexion, ferme complètement le client Riot et RiotDroid, rouvre-les et scanne un nouveau QR code. Cette position vient des serveurs de Riot, pas du GPS de l'émulateur.
 - Si la webcam n'est pas installée ou ne démarre pas, RiotDroid s'ouvre quand même, sans caméra, avec un message `⚠` qui dit ce qui ne va pas.
 
 ### Pas encore essayé
 
-L'installation, le cadre et l'image dans le scan de Riot Mobile fonctionnent sur un vrai Windows 11. Reste à essayer :
+L'installation, le cadre et la connexion au client Riot par QR code fonctionnent sur un vrai Windows 11. Reste à essayer :
 
-- le scan d'un vrai QR code par Riot Mobile ;
 - la position du cadre avec plusieurs écrans ou une mise à l'échelle (125 %, 150 %) ;
 - la disparition du cadre et de la webcam à la fermeture (fenêtre, Ctrl+C, console) ;
 - un second RiotDroid lancé en même temps, ou une autre webcam virtuelle active ;
