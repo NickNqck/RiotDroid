@@ -125,9 +125,9 @@ mod app {
     use riotdroid::config::{default_config_path, Config};
     use riotdroid::desktop::allow_foreground;
     use riotdroid::installation::installed_dir;
-    use riotdroid::instance::{instance_path, lock};
+    use riotdroid::instance::{instance_path, is_open, lock};
     use riotdroid::launcher::facts::{camera_state, read_facts, Sources};
-    use riotdroid::launcher::jobs::Job;
+    use riotdroid::launcher::jobs::{lock_within, Job};
     use riotdroid::launcher::model::{
         Available, Effect, Event, Facts, Model, Notice, Request, BUSY,
     };
@@ -147,6 +147,13 @@ mod app {
     const REFRESH: Duration = Duration::from_millis(500);
     /// Attente maximale de la recherche de mise à jour.
     const SEARCH: Duration = Duration::from_secs(15);
+
+    /// Essai de `travail.lock` par une seconde fenêtre.
+    const WORK_TRY: Duration = Duration::from_millis(500);
+    /// Attente maximale d'un `riotdroid.exe` lancé : qu'il tienne `travail.lock`,
+    /// ou qu'il publie son état.
+    const HANDOVER: Duration = Duration::from_secs(5);
+    const HANDOVER_PAUSE: Duration = Duration::from_millis(20);
 
     /// Demande le fichier de Riot Mobile ; annulé : `None`.
     pub type Pick = Arc<dyn Fn() -> anyhow::Result<Option<PathBuf>> + Send + Sync>;
@@ -186,7 +193,7 @@ mod app {
             self.config_dir.join("fenetre.lock")
         }
 
-        /// Tenu pendant un travail qui interdit tout le reste.
+        /// Tenu par `riotdroid.exe` pendant un travail qui interdit tout le reste.
         pub fn work_file(&self) -> PathBuf {
             self.config_dir.join("travail.lock")
         }
@@ -203,6 +210,12 @@ mod app {
                     camera: None,
                 },
             }
+        }
+
+        /// Vrai si un RiotDroid annonce qu'il est ouvert.
+        fn riot_open(&self) -> bool {
+            state::read(&self.sources.state, &self.sources.instance)
+                .is_some_and(|state| state.phase != Phase::Failed)
         }
 
         fn camera(&self) -> Option<InstallState> {
@@ -238,8 +251,9 @@ mod app {
         if account.is_none() {
             return Ok(());
         }
-        // Gardé pendant le lancement : aucun travail ne commence entre-temps.
-        let _work = match lock(&paths.work_file()) {
+        // Gardé jusqu'à ce que RiotDroid annonce son démarrage : aucun travail ne
+        // commence entre-temps.
+        let _work = match lock_within(&paths.work_file(), WORK_TRY) {
             Ok(None) => return Ok(()),
             Ok(work) => work,
             // Sans verrou possible (dossier protégé), comme pour la fenêtre.
@@ -252,9 +266,19 @@ mod app {
         };
         if let Some(account) = registry.find(name) {
             allow_foreground();
-            Job::start(&paths.console, Request::Open(account.name.clone()), None)?;
+            let request = Request::Open(account.name.clone());
+            let mut job = Job::start(&paths.console, request, None, None)?;
+            wait_for(&mut job, || paths.riot_open());
         }
         Ok(())
+    }
+
+    /// Attend `ready`, la fin de `job` ou `HANDOVER`.
+    fn wait_for(job: &mut Job, ready: impl Fn() -> bool) {
+        let deadline = Instant::now() + HANDOVER;
+        while !ready() && job.poll().is_none() && Instant::now() < deadline {
+            thread::sleep(HANDOVER_PAUSE);
+        }
     }
 
     /// La mise à jour à proposer, si `latest` est plus récente que ce programme.
@@ -293,9 +317,7 @@ mod app {
         paths: Paths,
         model: Model,
         camera: Option<InstallState>,
-        /// Les programmes lancés, chacun avec `travail.lock` s'il interdit tout le
-        /// reste : le verrou est rendu avec lui.
-        jobs: Vec<(Job, Option<File>)>,
+        jobs: Vec<Job>,
         pick: Pick,
         /// La réponse attendue du choix de fichier ouvert.
         picking: Option<Receiver<anyhow::Result<Option<PathBuf>>>>,
@@ -308,11 +330,17 @@ mod app {
 
     impl App {
         pub fn new(paths: Paths, lock: Option<File>, pick: Pick) -> App {
-            paths.clean_old();
+            let outside_work = is_open(&paths.work_file());
+            // Une mise à jour en cours peut avoir besoin des anciens programmes.
+            if !outside_work {
+                paths.clean_old();
+            }
             paths.clear_failure();
             let camera = paths.camera();
+            let mut model = Model::new(paths.facts(camera));
+            model.outside_work = outside_work;
             App {
-                model: Model::new(paths.facts(camera)),
+                model,
                 paths,
                 camera,
                 jobs: Vec::new(),
@@ -366,6 +394,7 @@ mod app {
                 return false;
             }
             let updated = self.follow_jobs();
+            self.follow_outside_work();
             self.model.set_facts(self.paths.facts(self.camera));
             self.read_at = Instant::now();
             updated && self.relaunch()
@@ -432,21 +461,39 @@ mod app {
 
         /// Lance `riotdroid.exe` pour `request`.
         fn start(&mut self, request: Request, file: Option<&Path>) {
-            let work = if matches!(request, Request::Open(_) | Request::Create(_)) {
-                None
-            } else {
-                match lock(&self.paths.work_file()) {
-                    // Une seconde fenêtre est en train de lancer un compte.
-                    Ok(None) => return self.failed(&request, &anyhow::anyhow!(BUSY)),
-                    Ok(work) => work,
-                    Err(_) => None,
-                }
+            if matches!(request, Request::Open(_) | Request::Create(_)) {
+                allow_foreground();
+                let job = Job::start(&self.paths.console, request.clone(), file, None);
+                return self.follow(request, job);
+            }
+            let path = self.paths.work_file();
+            let held = match lock(&path) {
+                // Une seconde fenêtre est en train de lancer un compte.
+                Ok(None) => return self.failed(&request, &anyhow::anyhow!(BUSY)),
+                Ok(held) => held,
+                Err(_) => None,
             };
+            // Elle a pu finir de le lancer depuis la dernière lecture.
+            self.model.set_facts(self.paths.facts(self.camera));
+            if let Some(reason) = self.model.blocked(&request) {
+                return self.notify(reason.to_string());
+            }
             allow_foreground();
-            match Job::start(&self.paths.console, request.clone(), file) {
+            let mut job = Job::start(&self.paths.console, request.clone(), file, Some(&path));
+            let lockable = held.is_some();
+            drop(held);
+            // La fenêtre ne peut pas se fermer avant qu'il ait pris le verrou.
+            if let (Ok(job), true) = (&mut job, lockable) {
+                wait_for(job, || is_open(&path));
+            }
+            self.follow(request, job);
+        }
+
+        fn follow(&mut self, request: Request, job: anyhow::Result<Job>) {
+            match job {
                 Ok(job) => {
                     self.model.started(request);
-                    self.jobs.push((job, work));
+                    self.jobs.push(job);
                 }
                 Err(e) => self.failed(&request, &e),
             }
@@ -468,7 +515,7 @@ mod app {
         /// réussie.
         fn follow_jobs(&mut self) -> bool {
             let mut ended = Vec::new();
-            self.jobs.retain_mut(|(job, _)| match job.poll() {
+            self.jobs.retain_mut(|job| match job.poll() {
                 Some((code, output)) => {
                     ended.push((job.request.clone(), code, output));
                     false
@@ -484,6 +531,21 @@ mod app {
                 self.camera = self.paths.camera();
             }
             updated
+        }
+
+        /// `travail.lock` tenu sans travail d'ici : celui d'une fenêtre fermée
+        /// depuis, ou une seconde fenêtre qui lance un compte.
+        fn follow_outside_work(&mut self) {
+            let ours = self
+                .jobs
+                .iter()
+                .any(|job| !matches!(job.request, Request::Open(_) | Request::Create(_)));
+            let before = self.model.outside_work;
+            self.model.outside_work = !ours && is_open(&self.paths.work_file());
+            if before && !self.model.outside_work {
+                // C'était peut-être l'installation de la caméra.
+                self.camera = self.paths.camera();
+            }
         }
 
         /// Lance la fenêtre mise à jour, qui prend le verrou à son tour. Faux si
@@ -588,9 +650,18 @@ mod app {
             }
             script(
                 &dir.join(CONSOLE_PROGRAM),
-                &format!("echo \"$@\" >> \"$(dirname \"$0\")/appels\"\n{body}"),
+                // Comme le vrai, il tient `travail.lock` si la fenêtre le lui donne.
+                &format!(
+                    "if [ -n \"$RIOTDROID_TRAVAIL\" ]; then exec 9>>\"$RIOTDROID_TRAVAIL\"; flock 9; fi\n\
+                     echo \"$@\" >> \"$(dirname \"$0\")/appels\"\n{body}"
+                ),
             );
-            let paths = Paths {
+            let paths = paths_of(dir);
+            (tmp, paths)
+        }
+
+        fn paths_of(dir: &Path) -> Paths {
+            Paths {
                 sources: Sources {
                     accounts: dir.join("comptes.toml"),
                     state: dir.join("etat.toml"),
@@ -600,8 +671,7 @@ mod app {
                 config_dir: dir.to_path_buf(),
                 console: dir.join(CONSOLE_PROGRAM),
                 window: dir.join("riotdroidw.exe"),
-            };
-            (tmp, paths)
+            }
         }
 
         fn ready_sdk(sdk: &Path) {
@@ -754,6 +824,69 @@ mod app {
         }
 
         #[test]
+        fn work_survives_its_window() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            // Le travail dure tant que ce fichier existe.
+            let (dir, paths) = folder(
+                true,
+                "while [ -e \"$(dirname \"$0\")/dure\" ]; do sleep 0.05; done",
+            );
+            let lasting = dir.path().join("dure");
+            std::fs::write(&lasting, "").unwrap();
+            let old = paths.window.with_file_name("riotdroidw.ancien.exe");
+            std::fs::write(&old, "").unwrap();
+            let file = paths.work_file();
+            let reopened = paths_of(dir.path());
+            let mut app = App::new(paths, None, no_pick());
+            std::fs::write(&old, "").unwrap();
+            send(&mut app, Event::Camera);
+            drop(app);
+
+            // La fenêtre rouverte refuse tout, même le compte d'un raccourci, et
+            // garde l'ancien programme, utile si une mise à jour échoue.
+            let mut app = App::new(reopened, None, no_pick());
+            app.open_account("Test");
+            send(&mut app, Event::Open("Test".to_string()));
+            send(&mut app, Event::Update);
+            assert!(app.jobs.is_empty());
+            assert_eq!(
+                app.model.blocked(&Request::Open("Test".to_string())),
+                Some(BUSY)
+            );
+            assert_eq!(app.model.busy_text().as_deref(), Some(BUSY));
+            assert!(old.exists());
+            open_in_first(&paths_of(dir.path()), Some("Test")).unwrap();
+            assert_eq!(calls(&dir), ["camera installer"]);
+
+            std::fs::remove_file(&lasting).unwrap();
+            run_until(&mut app, |app| app.model.busy_text().is_none());
+            assert!(lock(&file).unwrap().is_some());
+            send(&mut app, Event::Open("Test".to_string()));
+            assert_eq!(app.jobs.len(), 1);
+            run_until(&mut app, |app| app.jobs.is_empty());
+            assert_eq!(calls(&dir), ["camera installer", "--compte=Test"]);
+        }
+
+        #[test]
+        fn work_cannot_slip_in_after_a_second_launch() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            // Comme le vrai : il prend son verrou, puis annonce son démarrage.
+            let (dir, paths) = folder(
+                true,
+                "cd \"$(dirname \"$0\")\"; sleep 0.3; exec 8>>instance.lock; flock 8\n\
+                 echo 'phase = \"demarrage\"' > neuf; mv neuf etat.toml; sleep 1",
+            );
+            let mut app = App::new(paths, None, no_pick());
+            open_in_first(&paths_of(dir.path()), Some("Test")).unwrap();
+            assert!(dir.path().join("etat.toml").exists());
+            // La première fenêtre n'a encore rien relu.
+            send(&mut app, Event::Camera);
+            assert_eq!(notice(&app), Some("Ferme d'abord Riot Mobile."));
+            assert!(app.jobs.is_empty());
+            assert_eq!(calls(&dir), ["--compte=Test"]);
+        }
+
+        #[test]
         fn opening_an_account_is_not_exclusive() {
             let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
             let (_dir, paths) = folder(true, "sleep 1");
@@ -780,8 +913,9 @@ mod app {
         fn work_waits_for_a_second_window_that_is_launching() {
             let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
             let (dir, paths) = folder(true, "");
-            let held = lock(&paths.work_file()).unwrap();
+            let file = paths.work_file();
             let mut app = App::new(paths, None, no_pick());
+            let held = lock(&file).unwrap();
             send(&mut app, Event::Camera);
             assert_eq!(notice(&app), Some(BUSY));
             assert!(app.jobs.is_empty() && calls(&dir).is_empty());

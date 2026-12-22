@@ -13,7 +13,7 @@ use crate::update::Version;
 const UNREADABLE: &str = "La liste des comptes est illisible.";
 pub const BUSY: &str = "Attends la fin de l'opération en cours.";
 const NO_ANDROID: &str = "Android n'est pas encore installé.";
-const CLOSE_FIRST: &str = "Ferme d'abord Riot Mobile.";
+pub const CLOSE_FIRST: &str = "Ferme d'abord Riot Mobile.";
 const NO_APP: &str = "Riot Mobile n'est pas encore installé.";
 
 /// Ce qui a été lu sur le disque.
@@ -164,6 +164,8 @@ pub struct Model {
     pub screen: Screen,
     pub notice: Option<Notice>,
     pub update: Option<Available>,
+    /// Un travail lancé par une autre fenêtre, fermée depuis, dure encore.
+    pub outside_work: bool,
     /// Programmes lancés et pas encore terminés.
     running: Vec<Request>,
     /// Compte cliqué dont rien n'a encore bougé : un second clic est ignoré.
@@ -198,6 +200,7 @@ impl Model {
             },
             notice: None,
             update: None,
+            outside_work: false,
             running: Vec::new(),
             clicked: None,
             pending: None,
@@ -416,7 +419,7 @@ impl Model {
         if self.facts.accounts.is_err() {
             return Some(UNREADABLE);
         }
-        if self.exclusive_job().is_some() {
+        if self.outside_work || self.exclusive_job().is_some() {
             return Some(BUSY);
         }
         if self.facts.needs_setup && *request != Request::Setup {
@@ -462,7 +465,10 @@ impl Model {
     }
 
     pub fn busy_text(&self) -> Option<String> {
-        Some(match self.exclusive_job()? {
+        let Some(job) = self.exclusive_job() else {
+            return self.outside_work.then(|| BUSY.to_string());
+        };
+        Some(match job {
             Request::Remove(name) => {
                 format!("Suppression de « {name} »… (une à deux minutes)")
             }

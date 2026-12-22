@@ -78,10 +78,13 @@ fn setup_alone_opens_a_console() {
 /// déplacer le dossier de configuration de `riotdroid.exe`.
 #[cfg(unix)]
 mod job {
+    use riotdroid::instance::{is_open, lock};
     use riotdroid::launcher::jobs::Job;
     use riotdroid::launcher::model::Request;
+    use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
     use std::sync::{Mutex, PoisonError};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -95,7 +98,7 @@ mod job {
     fn start(dir: &TempDir, body: &str, request: Request) -> Job {
         let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
         let script = script(dir.path(), body);
-        Job::start(&script, request, None).unwrap()
+        Job::start(&script, request, None, None).unwrap()
     }
 
     fn script(dir: &Path, body: &str) -> PathBuf {
@@ -192,12 +195,83 @@ mod job {
         let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("absent");
-        let error = Job::start(&program, Request::Update, None)
+        let error = Job::start(&program, Request::Update, None, None)
             .err()
             .expect("un programme absent doit être une erreur");
         assert!(
             error.to_string().contains(&program.display().to_string()),
             "{error}"
         );
+    }
+
+    /// Le vrai `riotdroid`, avec un dossier personnel jetable.
+    fn riotdroid(home: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_riotdroid"));
+        command
+            .args(args)
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("XDG_DATA_HOME", home.join("data"))
+            .env_remove("RIOTDROID_TRAVAIL")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    #[test]
+    fn riotdroid_holds_the_work_lock_until_it_ends() {
+        let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config/RiotDroid");
+        std::fs::create_dir_all(&config).unwrap();
+        // Configuration refusée : `setup --attendre` ne fait qu'attendre Entrée.
+        std::fs::write(config.join("config.toml"), "camera = 3").unwrap();
+        let work = dir.path().join("travail.lock");
+        let held = lock(&work).unwrap();
+        let mut child = riotdroid(dir.path(), &["setup", "--attendre"])
+            .env("RIOTDROID_TRAVAIL", &work)
+            .spawn()
+            .unwrap();
+        // Il attend que la fenêtre rende le sien.
+        thread::sleep(Duration::from_millis(200));
+        assert!(child.try_wait().unwrap().is_none());
+        drop(held);
+        // Un essai isolé peut tomber sur l'instant où personne ne le tient.
+        wait(|| is_open(&work).then_some(()));
+        thread::sleep(Duration::from_millis(200));
+        assert!(is_open(&work));
+        child.stdin.take().unwrap().write_all(b"\n").unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(1));
+        assert!(!is_open(&work));
+    }
+
+    #[test]
+    fn work_is_refused_when_an_account_opened_meanwhile() {
+        let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let _riot = lock(&dir.path().join("config/RiotDroid/instance.toml")).unwrap();
+        let out = riotdroid(dir.path(), &["comptes"])
+            .env("RIOTDROID_TRAVAIL", dir.path().join("travail.lock"))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(error, "✘ Ferme d'abord Riot Mobile.\n");
+        // Dans un terminal, rien ne change.
+        let out = riotdroid(dir.path(), &["comptes"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(out.stdout, "Aucun compte.\n".as_bytes());
+    }
+
+    #[test]
+    fn job_receives_the_work_lock_only_for_work() {
+        let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let script = script(dir.path(), "echo \"${RIOTDROID_TRAVAIL-absente}\"");
+        for (work, expected) in [(None, "absente\n"), (Some(Path::new("/v")), "/v\n")] {
+            let mut job = Job::start(&script, Request::Camera, None, work).unwrap();
+            assert_eq!(wait(|| job.poll()), (0, expected.to_string()));
+        }
     }
 }

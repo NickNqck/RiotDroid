@@ -13,6 +13,7 @@ use riotdroid::installation::{
     after_install, before_uninstall, installed_dir, unreadable_config_warning, After, DataDirs,
 };
 use riotdroid::instance::{instance_path, is_open, join, Role};
+use riotdroid::launcher::jobs::hold_work;
 use riotdroid::menu::{self, select_named, select_new, Selection};
 use riotdroid::prerequis::Ready;
 use riotdroid::run_all;
@@ -701,6 +702,11 @@ fn wait_for_enter() {
 }
 
 fn main() {
+    // Gardé jusqu'à la fin du programme. Sans effet dans un terminal.
+    let _work = match hold_work(&riotdroid_open) {
+        Ok(work) => work,
+        Err(e) => std::process::exit(exit_code(Err(e))),
+    };
     let cli = Cli::parse();
     // Double-clic ou raccourci du bureau (sans commande) : la console reste
     // ouverte à la fin pour qu'on puisse lire un éventuel message d'erreur.

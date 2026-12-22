@@ -1,16 +1,62 @@
 //! Lancer `riotdroid.exe` sans console et suivre sa fin.
 
-use crate::launcher::model::Request;
-use anyhow::Context;
+use crate::instance::lock;
+use crate::launcher::model::{Request, BUSY, CLOSE_FIRST};
+use anyhow::{bail, Context};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// Posée sur le RiotDroid relancé après une mise à jour (`main.rs`) : héritée
 /// par la fenêtre rouverte, elle empêcherait la recherche suivante.
 const UPDATED_VAR: &str = "RIOTDROID_MAJ";
+
+/// Posée par la fenêtre seulement, pour un travail qui interdit tout le reste :
+/// le chemin de `travail.lock`, que `riotdroid.exe` tient alors jusqu'à sa fin,
+/// même si la fenêtre se ferme.
+const WORK_VAR: &str = "RIOTDROID_TRAVAIL";
+/// Attente maximale de ce verrou : la fenêtre le rend juste après le lancement,
+/// et une seconde fenêtre le garde le temps de lancer un compte.
+const WORK_WAIT: Duration = Duration::from_secs(10);
+const LOCK_PAUSE: Duration = Duration::from_millis(20);
+
+/// `lock`, réessayé pendant `wait` : regarder si un verrou est tenu le prend
+/// pendant un instant.
+pub fn lock_within(path: &Path, wait: Duration) -> std::io::Result<Option<File>> {
+    let deadline = Instant::now() + wait;
+    loop {
+        match lock(path) {
+            Ok(None) if Instant::now() < deadline => thread::sleep(LOCK_PAUSE),
+            result => return result,
+        }
+    }
+}
+
+/// Au départ de `riotdroid.exe` : le verrou à garder jusqu'à sa fin si la fenêtre
+/// l'a lancé pour un travail, `None` sinon (terminal, ouverture d'un compte).
+/// Erreur si un autre travail dure, ou si `riot_open` (un compte s'est ouvert
+/// entre-temps). À appeler avant de créer un fil : la variable est retirée, pour
+/// qu'aucun programme lancé ensuite n'en hérite.
+pub fn hold_work(riot_open: &dyn Fn() -> bool) -> anyhow::Result<Option<File>> {
+    let Some(path) = std::env::var_os(WORK_VAR) else {
+        return Ok(None);
+    };
+    std::env::remove_var(WORK_VAR);
+    let work = match lock_within(Path::new(&path), WORK_WAIT) {
+        Ok(None) => bail!("{BUSY}"),
+        Ok(work) => work,
+        // Sans verrou possible (dossier protégé), le travail se fait quand même.
+        Err(_) => None,
+    };
+    if riot_open() {
+        bail!("{CLOSE_FIRST}");
+    }
+    Ok(work)
+}
 
 /// Comment lancer `riotdroid.exe` pour une demande.
 pub struct Launch {
@@ -71,12 +117,22 @@ pub struct Job {
 }
 
 impl Job {
-    /// Lance `program` pour `request`.
-    pub fn start(program: &Path, request: Request, file: Option<&Path>) -> anyhow::Result<Job> {
+    /// Lance `program` pour `request`. `work` : le verrou qu'il doit tenir
+    /// jusqu'à sa fin (`hold_work`).
+    pub fn start(
+        program: &Path,
+        request: Request,
+        file: Option<&Path>,
+        work: Option<&Path>,
+    ) -> anyhow::Result<Job> {
         let launch = launch(&request, file);
         let failed = || format!("Impossible de lancer {}", program.display());
         let mut command = Command::new(program);
         command.args(&launch.args).env_remove(UPDATED_VAR);
+        match work {
+            Some(path) => command.env(WORK_VAR, path),
+            None => command.env_remove(WORK_VAR),
+        };
         let output = if launch.console {
             // Entrée et sorties laissées à la nouvelle console.
             new_console(&mut command);
