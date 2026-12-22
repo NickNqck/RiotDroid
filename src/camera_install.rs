@@ -212,6 +212,25 @@ fn set_aside(path: &Path) -> anyhow::Result<PathBuf> {
     bail!("Trop d'anciens fichiers à côté de {}", path.display())
 }
 
+/// Écrit `bytes` en entier, ou retire le fichier : un fichier partiel ne se
+/// laisserait ni enregistrer ni désenregistrer.
+fn write_whole(
+    path: &Path,
+    bytes: &[u8],
+    write: &dyn Fn(&Path, &[u8]) -> io::Result<()>,
+) -> anyhow::Result<()> {
+    let done = write(path, bytes);
+    if done.is_err() {
+        // L'erreur d'écriture compte plus que ce nettoyage.
+        let _ = std::fs::remove_file(path);
+    }
+    done.with_context(|| format!("Impossible d'écrire {}", path.display()))
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    write_whole(path, bytes, &|p, b| std::fs::write(p, b))
+}
+
 /// Partie administrateur de l'installation : copie, dossier d'échange, puis
 /// enregistrement de la DLL. En cas d'échec, la DLL est désenregistrée puis
 /// retirée.
@@ -225,8 +244,7 @@ pub fn install_files(r: &dyn CommandRunner, dir: &Path) -> anyhow::Result<()> {
         if path.exists() {
             set_aside(&path)?;
         }
-        std::fs::write(&path, bytes)
-            .with_context(|| format!("Impossible d'écrire {}", path.display()))?;
+        write_file(&path, bytes)?;
     }
     let dll = dir.join(DLL_NAME);
     let done = prepare_folder(r, &dir.join(HELPER_NAME)).and_then(|()| {
@@ -290,9 +308,8 @@ fn remove_all(
         remove_if_present(&camera.join(IMAGE)).context(IN_USE)?;
     }
     let dll = dir.join(DLL_NAME);
-    if dir.is_dir() {
-        unregister(r, &dll, remove)?;
-    }
+    // Même sans dossier (supprimé à la main), la clé peut rester.
+    unregister(r, &dll, remove)?;
     for name in [DLL_NAME, HELPER_NAME] {
         let path = dir.join(name);
         if path.exists() && remove(&path).is_err() {
@@ -326,21 +343,32 @@ fn remove_all(
 }
 
 /// Désenregistre la webcam. Sans la DLL (supprimée à la main, ou mise à jour
-/// ratée) la clé peut rester : la DLL intégrée est alors remise le temps de le
-/// faire.
+/// ratée) la clé peut rester : la DLL intégrée est alors remise, avec son dossier
+/// au besoin, le temps de le faire.
 fn unregister(
     r: &dyn CommandRunner,
     dll: &Path,
     remove: &dyn Fn(&Path) -> io::Result<()>,
 ) -> anyhow::Result<()> {
     let restored = !dll.exists();
-    if restored {
-        std::fs::write(dll, DLL_BYTES)
-            .with_context(|| format!("Impossible d'écrire {}", dll.display()))?;
+    let dir = dll.parent().filter(|d| !d.exists());
+    if let Some(dir) = dir {
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("Impossible de créer {}", dir.display()))?;
     }
-    let done = regsvr32(r, &["/s", "/u"], dll).context("Retrait de la caméra impossible");
-    if done.is_err() && restored {
-        let _ = remove(dll);
+    let done = if restored {
+        write_file(dll, DLL_BYTES)
+    } else {
+        Ok(())
+    }
+    .and_then(|()| regsvr32(r, &["/s", "/u"], dll).context("Retrait de la caméra impossible"));
+    if done.is_err() {
+        if restored {
+            let _ = remove(dll);
+        }
+        if let Some(dir) = dir {
+            let _ = std::fs::remove_dir(dir);
+        }
     }
     done
 }
@@ -522,6 +550,19 @@ mod tests {
         assert!(!tmp.path().join(HELPER_NAME).exists());
         assert!(pending_removal(tmp.path()));
         assert_eq!(state(tmp.path()), InstallState::Missing);
+    }
+
+    #[test]
+    fn partial_write_is_removed() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join(DLL_NAME);
+        // Disque plein : une partie est écrite, puis l'écriture échoue.
+        let full_disk = |p: &Path, bytes: &[u8]| {
+            std::fs::write(p, &bytes[..10])?;
+            Err(io::Error::from(ErrorKind::StorageFull))
+        };
+        assert!(write_whole(&path, DLL_BYTES, &full_disk).is_err());
+        assert!(!path.exists());
     }
 
     /// Lecture seule : vérifie les appels à Windows et les identifiants.

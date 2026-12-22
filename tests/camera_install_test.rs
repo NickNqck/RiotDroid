@@ -259,10 +259,35 @@ fn failed_unregistration_keeps_the_files() {
 
 #[test]
 fn uninstall_when_missing_is_ok() {
+    // Dossier d'installation supprimé à la main : la clé peut rester.
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("absent");
+    let fake = FakeRunner::new();
+    fake.expect("regsvr32", &["/u"], out(0, ""));
+    let r = Unregistrations::new(fake, &dir);
+    uninstall_files_with(&r, &dir, Some(tmp.path())).unwrap();
+    assert_eq!(r.inner.calls().len(), 1);
+    assert_eq!(*r.present.borrow(), [true]);
+    assert!(!dir.exists());
+}
+
+#[test]
+fn failed_unregistration_without_a_folder_leaves_nothing() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("absent");
+    let r = FakeRunner::new();
+    r.expect("regsvr32", &[], out(5, ""));
+    assert!(uninstall_files_with(&r, &dir, None).is_err());
+    assert!(!dir.exists());
+}
+
+#[test]
+fn request_uninstall_elevates_even_without_a_folder() {
     let tmp = TempDir::new().unwrap();
     let r = FakeRunner::new();
-    uninstall_files_with(&r, &tmp.path().join("absent"), Some(tmp.path())).unwrap();
-    assert!(r.calls().is_empty());
+    r.expect("powershell", &[], out(0, ""));
+    request_uninstall(&r, Path::new("riotdroid.exe"), &tmp.path().join("absent")).unwrap();
+    assert_eq!(r.calls().len(), 1);
 }
 
 #[test]
@@ -318,7 +343,7 @@ fn uninstall_never_follows_links() {
         let link = data.join(linked);
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
         symlink(&target, &link).unwrap();
-        uninstall_files_with(&FakeRunner::new(), &tmp.path().join("prog"), Some(&data)).unwrap();
+        uninstall_files_with(&succeeding(), &tmp.path().join("prog"), Some(&data)).unwrap();
         assert!(inside.join("image.bin").exists(), "{linked}");
         assert!(inside.join("ne-pas-supprimer").exists(), "{linked}");
     }
