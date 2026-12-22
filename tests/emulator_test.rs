@@ -796,3 +796,21 @@ fn stop_kills_even_when_sync_fails_or_hangs() {
         assert_eq!(r.calls().last().unwrap(), &KILL);
     }
 }
+
+#[test]
+fn running_means_one_of_the_ports_is_taken() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let free = {
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        socket.local_addr().unwrap().port()
+    };
+    let cfg = |console_port, grpc_port| Config {
+        console_port,
+        grpc_port,
+        ..Config::default()
+    };
+    assert!(running(&cfg(port, free)));
+    assert!(running(&cfg(free, port)));
+    assert!(!running(&cfg(free, free)));
+}

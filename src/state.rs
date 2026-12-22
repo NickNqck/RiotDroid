@@ -21,6 +21,10 @@ const PERSIST_PAUSE: Duration = Duration::from_millis(10);
 /// Ce que fait le RiotDroid ouvert.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Phase {
+    /// Android démarre à l'avance, sans compte.
+    Warming,
+    /// Android est prêt et attend un compte.
+    Ready,
     Starting,
     Opening,
     Open,
@@ -29,8 +33,15 @@ pub enum Phase {
 }
 
 impl Phase {
+    /// Vrai si un compte est ouvert, s'ouvre ou se ferme.
+    pub fn is_session(self) -> bool {
+        !matches!(self, Phase::Warming | Phase::Ready | Phase::Failed)
+    }
+
     fn word(self) -> &'static str {
         match self {
+            Phase::Warming => "prechauffage",
+            Phase::Ready => "pret",
             Phase::Starting => "demarrage",
             Phase::Opening => "ouverture",
             Phase::Open => "ouvert",
@@ -42,6 +53,8 @@ impl Phase {
     /// Un mot inconnu (autre version) est lu comme le démarrage.
     fn from_word(word: &str) -> Phase {
         match word {
+            "prechauffage" => Phase::Warming,
+            "pret" => Phase::Ready,
             "ouverture" => Phase::Opening,
             "ouvert" => Phase::Open,
             "fermeture" => Phase::Closing,

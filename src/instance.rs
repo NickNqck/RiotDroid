@@ -20,7 +20,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -93,15 +93,33 @@ pub fn instance_path() -> Option<PathBuf> {
 #[derive(Clone)]
 pub struct Inbox {
     requests: Arc<Mutex<Receiver<Selection>>>,
-    closed: Arc<AtomicBool>,
+    /// Tenu aussi pendant qu'une demande est acceptée : après la fermeture,
+    /// aucune ne peut plus arriver. Se prend après `requests`, jamais avant.
+    closed: Arc<Mutex<bool>>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Inbox {
     /// Attend une demande et rend la plus récente ; `None` une fois la boîte
     /// fermée ou l'écoute arrêtée.
     pub fn next(&self) -> Option<Selection> {
-        let requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
-        while !self.closed.load(Ordering::SeqCst) {
+        self.next_until(&|| false)
+    }
+
+    /// Comme `next`, et rend aussi `None` dès que `stop` est vrai. Une demande
+    /// déjà reçue passe avant `stop`. La boîte reste ouverte.
+    pub fn next_until(&self, stop: &dyn Fn() -> bool) -> Option<Selection> {
+        let requests = locked(&self.requests);
+        while !*locked(&self.closed) {
+            if let Some(latest) = requests.try_iter().last() {
+                return Some(latest);
+            }
+            if stop() {
+                break;
+            }
             match requests.recv_timeout(CLOSED_CHECK) {
                 Ok(first) => return Some(requests.try_iter().last().unwrap_or(first)),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -113,7 +131,27 @@ impl Inbox {
 
     /// Ferme la boîte : les demandes suivantes reçoivent `FERMETURE`.
     pub fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+        *locked(&self.closed) = true;
+    }
+
+    /// Ferme la boîte et rend la dernière demande déjà acceptée, sans attendre
+    /// d'autre demande.
+    pub fn close_and_take(&self) -> Option<Selection> {
+        self.close();
+        locked(&self.requests).try_iter().last()
+    }
+
+    /// Rend la dernière demande déjà acceptée en laissant la boîte ouverte ;
+    /// sans demande, la ferme. `None` si elle était déjà fermée.
+    pub(crate) fn take_or_close(&self) -> Option<Selection> {
+        let requests = locked(&self.requests);
+        let mut closed = locked(&self.closed);
+        if *closed {
+            return None;
+        }
+        let latest = requests.try_iter().last();
+        *closed = latest.is_none();
+        latest
     }
 }
 
@@ -221,7 +259,7 @@ impl Instance {
         let (sender, receiver) = mpsc::channel();
         let inbox = Inbox {
             requests: Arc::new(Mutex::new(receiver)),
-            closed: Arc::new(AtomicBool::new(false)),
+            closed: Arc::new(Mutex::new(false)),
         };
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
@@ -273,7 +311,7 @@ fn listen(
     listener: &TcpListener,
     token: &str,
     requests: &Sender<Selection>,
-    closed: &AtomicBool,
+    closed: &Mutex<bool>,
     stop: &AtomicBool,
 ) {
     while !stop.load(Ordering::SeqCst) {
@@ -285,7 +323,7 @@ fn listen(
 }
 
 /// Répond à une demande ; si elle est invalide, coupe sans répondre.
-fn serve(mut stream: TcpStream, token: &str, requests: &Sender<Selection>, closed: &AtomicBool) {
+fn serve(mut stream: TcpStream, token: &str, requests: &Sender<Selection>, closed: &Mutex<bool>) {
     // Sous Windows, la connexion acceptée hérite du mode non bloquant.
     if stream.set_nonblocking(false).is_err() || stream.set_write_timeout(Some(IO_TIMEOUT)).is_err()
     {
@@ -294,10 +332,13 @@ fn serve(mut stream: TcpStream, token: &str, requests: &Sender<Selection>, close
     let Some(sel) = read_lines(&mut stream, 3).and_then(|text| parse_request(&text, token)) else {
         return;
     };
-    let reply = if closed.load(Ordering::SeqCst) || requests.send(sel).is_err() {
-        REPLY_CLOSING
-    } else {
-        REPLY_OK
+    let reply = {
+        let closed = locked(closed);
+        if *closed || requests.send(sel).is_err() {
+            REPLY_CLOSING
+        } else {
+            REPLY_OK
+        }
     };
     let _ = stream.write_all(reply);
 }

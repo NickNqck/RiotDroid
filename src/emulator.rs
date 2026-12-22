@@ -151,6 +151,11 @@ fn ports_in_use(cfg: &Config) -> bool {
         .any(|p| TcpListener::bind(("127.0.0.1", *p)).is_err())
 }
 
+/// Vrai tant que l'émulateur occupe un de ses ports.
+pub fn running(cfg: &Config) -> bool {
+    ports_in_use(cfg)
+}
+
 /// Démarre l'émulateur, ou réutilise le nôtre s'il tourne déjà (`Ok(None)`).
 pub fn start(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<Option<Child>> {
     start_with(

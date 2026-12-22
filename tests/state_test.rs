@@ -47,6 +47,36 @@ fn round_trip() {
 }
 
 #[test]
+fn preload_phases_round_trip_without_an_account() {
+    for (phase, word) in [(Phase::Warming, "prechauffage"), (Phase::Ready, "pret")] {
+        let (_dir, file, instance) = files();
+        let held = hold(&instance);
+        let sent = state(phase, None, None);
+        Publisher::new(file.clone()).publish(&sent);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(text, format!("phase = \"{word}\"\n"));
+        assert_eq!(read(&file, &instance), Some(sent));
+        drop(held);
+        assert_eq!(read(&file, &instance), None);
+    }
+}
+
+#[test]
+fn preload_and_failure_are_not_sessions() {
+    for (phase, session) in [
+        (Phase::Warming, false),
+        (Phase::Ready, false),
+        (Phase::Starting, true),
+        (Phase::Opening, true),
+        (Phase::Open, true),
+        (Phase::Closing, true),
+        (Phase::Failed, false),
+    ] {
+        assert_eq!(phase.is_session(), session, "{phase:?}");
+    }
+}
+
+#[test]
 fn file_uses_french_words() {
     let (_dir, file, _instance) = files();
     let publisher = Publisher::new(file.clone());

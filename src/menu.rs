@@ -16,6 +16,16 @@ pub enum Selection {
     New(String),
 }
 
+impl Selection {
+    /// Nom du compte choisi.
+    pub fn name(&self) -> &str {
+        match self {
+            Selection::Existing(account) => &account.name,
+            Selection::New(name) => name,
+        }
+    }
+}
+
 /// Lit une ligne sans sa fin de ligne ; `None` à la fin de l'entrée.
 fn read_line(input: &mut dyn BufRead) -> anyhow::Result<Option<String>> {
     let mut line = String::new();

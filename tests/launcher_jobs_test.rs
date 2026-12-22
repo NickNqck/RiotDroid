@@ -265,6 +265,22 @@ mod job {
     }
 
     #[test]
+    fn work_uses_a_ready_android() {
+        let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config/RiotDroid");
+        let _riot = lock(&config.join("instance.toml")).unwrap();
+        for (phase, code) in [("pret", 0), ("prechauffage", 1), ("ouvert", 1)] {
+            std::fs::write(config.join("etat.toml"), format!("phase = \"{phase}\"\n")).unwrap();
+            let out = riotdroid(dir.path(), &["comptes"])
+                .env("RIOTDROID_TRAVAIL", dir.path().join("travail.lock"))
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(code), "{phase} : {out:?}");
+        }
+    }
+
+    #[test]
     fn job_receives_the_work_lock_only_for_work() {
         let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();

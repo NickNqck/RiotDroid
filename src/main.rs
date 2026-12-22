@@ -10,28 +10,29 @@ use riotdroid::camera_install;
 use riotdroid::config::{default_config_path, Config};
 use riotdroid::doctor::{run_doctor, Check};
 use riotdroid::emulator;
-use riotdroid::flow::Hooks;
+use riotdroid::flow::{needs_setup, Hooks};
 use riotdroid::installation::{
     after_install, before_uninstall, installed_dir, unreadable_config_warning, After, DataDirs,
 };
-use riotdroid::instance::{instance_path, is_open, join, Role};
+use riotdroid::instance::{instance_path, is_open, join, Inbox, Instance, Role};
 use riotdroid::launcher::jobs::hold_work;
 use riotdroid::loader::Step;
 use riotdroid::menu::{self, select_named, select_new, Selection};
+use riotdroid::preload;
 use riotdroid::prerequis::Ready;
 use riotdroid::run_all;
 use riotdroid::runner::SystemRunner;
 use riotdroid::settings::settings_path;
 use riotdroid::setup::run_setup;
 use riotdroid::shortcut::{create_shortcut, remove_shortcut};
-use riotdroid::state::{published, state_path, Phase, Publisher, State};
+use riotdroid::state::{self, published, state_path, Phase, Publisher, State};
 use riotdroid::switch::open_account;
 use riotdroid::update::{self, Outcome};
-use riotdroid::window::{with_window, OpenAccount};
+use riotdroid::window::{with_window, OpenAccount, WindowScreen};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// Posée sur le RiotDroid relancé après une mise à jour : il ne cherche pas.
@@ -95,6 +96,9 @@ enum Command {
     Stop,
     /// Démarre et affiche Riot Mobile (commande par défaut)
     Run,
+    /// Démarre Android à l'avance (c'est ce qu'utilise la fenêtre des comptes)
+    #[command(hide = true)]
+    Prechauffe,
     /// Installe Riot Mobile depuis un fichier .apk, .xapk ou .apkm
     Install {
         /// Fichier téléchargé (.apk, .xapk ou .apkm)
@@ -426,6 +430,18 @@ fn riotdroid_open() -> bool {
     instance_path().is_some_and(|path| is_open(&path))
 }
 
+/// Vrai si un RiotDroid ouvert empêche un travail. Un Android prêt et sans
+/// compte ne gêne pas : installer et supprimer s'en servent.
+fn riotdroid_busy() -> bool {
+    let ready = || {
+        let (Some(state_file), Some(instance_file)) = (state_path(), instance_path()) else {
+            return false;
+        };
+        state::read(&state_file, &instance_file).is_some_and(|s| s.phase == Phase::Ready)
+    };
+    riotdroid_open() && !ready()
+}
+
 /// Pose une question « (O/n) » dans le terminal.
 fn ask_yes(question: &str) -> bool {
     print!("{question} ");
@@ -534,9 +550,205 @@ enum Choice<'a> {
     New(&'a str),
 }
 
+/// De quoi annoncer où en est une session.
+struct Stage<'a> {
+    screen: &'a WindowScreen,
+    /// Écrit la phase, et son compte, dans `etat.toml`.
+    publish: &'a dyn Fn(Phase, Option<&str>),
+}
+
+/// Ce qui distingue `run` et `prechauffe` : le compte connu d'avance, ou demandé
+/// plus tard. Appelés dans le fil de travail.
+struct Steps<'a> {
+    /// Le compte déjà choisi, nommé par un échec survenu avant son ouverture.
+    chosen: Option<&'a Selection>,
+    /// Android va démarrer.
+    starting: &'a (dyn Fn(&Stage) + Sync),
+    /// Android est prêt : le compte à ouvrir ; `None` : tout éteindre.
+    choose: &'a (dyn Fn(&Stage) -> Option<Selection> + Sync),
+}
+
+/// Démarre tout, ouvre le compte choisi, affiche Riot Mobile, puis éteint
+/// l'émulateur qu'on a démarré. Publie où elle en est dans `etat.toml`, si
+/// `instance` reçoit les demandes. Rend l'instance à la fin, donc après l'arrêt
+/// de l'émulateur.
+fn session(
+    cfg: &Config,
+    reg_path: PathBuf,
+    instance: Option<Instance>,
+    steps: &Steps<'_>,
+) -> anyhow::Result<Ready> {
+    // Seul celui qui reçoit les demandes publie son état.
+    let publisher = instance
+        .as_ref()
+        .and_then(|_| state_path())
+        .map(Publisher::new);
+    let publish = |phase, account: Option<&str>| {
+        if let Some(publisher) = &publisher {
+            publisher.publish(&State {
+                phase,
+                account: account.map(str::to_string),
+                message: None,
+            });
+        }
+    };
+    let inbox = instance.as_ref().map(|i| i.inbox.clone());
+    let closing = {
+        let inbox = inbox.clone();
+        let publisher = publisher.clone();
+        let published_closing = Arc::new(AtomicBool::new(false));
+        move || {
+            if let Some(inbox) = &inbox {
+                inbox.close();
+            }
+            if let Some(publisher) = &publisher {
+                if !published_closing.swap(true, Ordering::SeqCst) {
+                    publisher.publish(&State {
+                        phase: Phase::Closing,
+                        account: None,
+                        message: None,
+                    });
+                }
+            }
+        }
+    };
+    // Ctrl+C : arrête notre appareil virtuel (sans effet s'il ne tourne pas,
+    // ni si adb n'est pas encore installé), ferme la caméra (l'assistant,
+    // lancé sans console, ne reçoit pas Ctrl+C), puis quitte avec le code
+    // habituel 130. À la fermeture de la console, ce code est aussi appelé,
+    // mais Windows peut couper le processus avant la fin : rien n'est
+    // garanti (`riotdroid stop` arrête alors l'émulateur).
+    let handler_cfg = cfg.clone();
+    let handler_closing = closing.clone();
+    let handler_claim = instance.as_ref().map(|i| i.claim());
+    let handler_publisher = publisher.clone();
+    if let Err(e) = ctrlc::set_handler(move || {
+        handler_closing();
+        if let Err(e) = emulator::stop_if_installed(&SystemRunner, &handler_cfg) {
+            eprintln!("✘ Arrêt de l'émulateur impossible : {e:#}");
+        }
+        // `exit` ne détruit pas la caméra : elle est fermée ici, comme à la
+        // fermeture normale.
+        camera::release_active_camera();
+        // `exit` ne détruit pas non plus l'instance : son fichier est retiré
+        // ici, comme l'état publié. Le verrou, lui, est rendu par Windows.
+        if let Some(publisher) = &handler_publisher {
+            publisher.clear();
+        }
+        if let Some(claim) = &handler_claim {
+            claim.remove_file();
+        }
+        std::process::exit(130);
+    }) {
+        eprintln!("Ctrl+C ne pourra pas arrêter l'émulateur : {e}");
+    }
+    let open_cfg = cfg.clone();
+    let mut open: OpenAccount = Arc::new(move |sel: &Selection| {
+        let shortcut = |n: &str| create_shortcut(&SystemRunner, &std::env::current_exe()?, Some(n));
+        open_account(&SystemRunner, &open_cfg, &reg_path, sel, &shortcut)
+    });
+    if let Some(publisher) = &publisher {
+        open = published(open, publisher.clone());
+    }
+    let chosen = Mutex::new(steps.chosen.cloned());
+    // La fenêtre tourne sur ce fil ; tout le reste se fait dans un autre.
+    let result = with_window(settings_path(), inbox.clone(), |screen| {
+        let stage = Stage {
+            screen,
+            publish: &publish,
+        };
+        run_all(
+            &SystemRunner,
+            cfg,
+            &Hooks {
+                starting: &|| (steps.starting)(&stage),
+                choose: &|| {
+                    let sel = (steps.choose)(&stage)?;
+                    *chosen.lock().unwrap_or_else(PoisonError::into_inner) = Some(sel.clone());
+                    Some(sel)
+                },
+                closed: &|| screen.closed(),
+                window: &|c| {
+                    // Fermée pendant le lancement : rien à annoncer.
+                    if screen.closed() {
+                        return Ok(());
+                    }
+                    screen.show(Step::App);
+                    publish(Phase::Open, c.account_name.as_deref());
+                    screen.run(c, inbox.clone(), open.clone())
+                },
+                // Après un échec aussi, la fenêtre se ferme sans attendre
+                // l'arrêt d'Android.
+                closing: &|| {
+                    closing();
+                    screen.close();
+                },
+            },
+        )
+    })
+    .and_then(|result| result);
+    // Avant la destruction de l'instance, donc tant que le verrou est tenu.
+    if let Some(publisher) = &publisher {
+        let failed = result.as_ref().err().and_then(|e| {
+            let chosen = chosen.into_inner().unwrap_or_else(PoisonError::into_inner);
+            // Une demande acceptée avant l'échec n'aura pas d'autre réponse.
+            let pending = chosen.or_else(|| inbox.as_ref().and_then(Inbox::close_and_take));
+            preload::failure(pending, e)
+        });
+        match failed {
+            Some(state) => publisher.publish(&state),
+            None => publisher.clear(),
+        }
+    }
+    result
+}
+
+/// Démarre Android à l'avance, puis attend le compte que la fenêtre des comptes
+/// demandera. Elle tient l'entrée de ce programme : une fois fermée sans compte
+/// demandé, Android s'éteint. Ne fait rien si Android n'est pas installé ou si
+/// un RiotDroid est déjà ouvert.
+fn preload_command() -> i32 {
+    let window_closed = preload::watch(std::io::stdin());
+    exit_code((|| {
+        let cfg = Config::load_or_default(&default_config_path())?;
+        if needs_setup(&cfg) {
+            return Ok(());
+        }
+        let reg_path = registry_path()?;
+        let instance_file = instance_path()
+            .ok_or_else(|| anyhow::anyhow!("Dossier de configuration introuvable."))?;
+        let instance = match Instance::start(&instance_file) {
+            Ok(instance) => instance,
+            Err(_) if is_open(&instance_file) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let inbox = instance.inbox.clone();
+        let gone = || window_closed.load(Ordering::SeqCst) || !emulator::running(&cfg);
+        session(
+            &cfg,
+            reg_path,
+            Some(instance),
+            &Steps {
+                chosen: None,
+                starting: &|stage| (stage.publish)(Phase::Warming, None),
+                choose: &|stage| {
+                    if let Ok(installed) = app::is_installed(&SystemRunner, &cfg) {
+                        app::remember(&cfg, installed);
+                    }
+                    (stage.publish)(Phase::Ready, None);
+                    let sel = preload::wait_choice(&inbox, &gone)?;
+                    (stage.publish)(Phase::Opening, Some(sel.name()));
+                    stage.screen.show(Step::Account(sel.name().to_string()));
+                    Some(sel)
+                },
+            },
+        )
+        .map(|_| ())
+    })())
+}
+
 /// Choisit le compte selon `choice`. Si un RiotDroid est déjà ouvert, il le lui
-/// transmet ; sinon il démarre tout, affiche Riot Mobile, puis éteint
-/// l'émulateur qu'on a démarré. Il publie alors où il en est dans `etat.toml`.
+/// transmet ; sinon il ouvre lui-même la session.
 fn run(choice: Choice<'_>, double_click: bool) -> i32 {
     if let Some(code) = before_run() {
         return code;
@@ -555,10 +767,7 @@ fn run(choice: Choice<'_>, double_click: bool) -> i32 {
         };
         let instance_file = instance_path()
             .ok_or_else(|| anyhow::anyhow!("Dossier de configuration introuvable."))?;
-        let name = match &sel {
-            Selection::Existing(account) => &account.name,
-            Selection::New(name) => name,
-        };
+        let name = sel.name();
         // Gardée jusqu'à la fin, donc jusqu'après l'arrêt de l'émulateur : un
         // compte lancé pendant la fermeture attend au lieu de démarrer trop tôt.
         let instance = match join(&instance_file, &sel, &|text| println!("{text}"))? {
@@ -572,127 +781,25 @@ fn run(choice: Choice<'_>, double_click: bool) -> i32 {
                 None
             }
         };
-        // Seul celui qui reçoit les demandes publie son état.
-        let publisher = instance
-            .as_ref()
-            .and_then(|_| state_path())
-            .map(Publisher::new);
-        let publish = |phase, account: Option<&String>, message| {
-            if let Some(publisher) = &publisher {
-                publisher.publish(&State {
-                    phase,
-                    account: account.cloned(),
-                    message,
-                });
-            }
-        };
-        let inbox = instance.as_ref().map(|i| i.inbox.clone());
-        let closing = {
-            let inbox = inbox.clone();
-            let publisher = publisher.clone();
-            let published_closing = Arc::new(AtomicBool::new(false));
-            move || {
-                if let Some(inbox) = &inbox {
-                    inbox.close();
-                }
-                if let Some(publisher) = &publisher {
-                    if !published_closing.swap(true, Ordering::SeqCst) {
-                        publisher.publish(&State {
-                            phase: Phase::Closing,
-                            account: None,
-                            message: None,
-                        });
-                    }
-                }
-            }
-        };
-        // Ctrl+C : arrête notre appareil virtuel (sans effet s'il ne tourne pas,
-        // ni si adb n'est pas encore installé), ferme la caméra (l'assistant,
-        // lancé sans console, ne reçoit pas Ctrl+C), puis quitte avec le code
-        // habituel 130. À la fermeture de la console, ce code est aussi appelé,
-        // mais Windows peut couper le processus avant la fin : rien n'est
-        // garanti (`riotdroid stop` arrête alors l'émulateur).
-        let handler_cfg = cfg.clone();
-        let handler_closing = closing.clone();
-        let handler_claim = instance.as_ref().map(|i| i.claim());
-        let handler_publisher = publisher.clone();
-        if let Err(e) = ctrlc::set_handler(move || {
-            handler_closing();
-            if let Err(e) = emulator::stop_if_installed(&SystemRunner, &handler_cfg) {
-                eprintln!("✘ Arrêt de l'émulateur impossible : {e:#}");
-            }
-            // `exit` ne détruit pas la caméra : elle est fermée ici, comme à la
-            // fermeture normale.
-            camera::release_active_camera();
-            // `exit` ne détruit pas non plus l'instance : son fichier est retiré
-            // ici, comme l'état publié. Le verrou, lui, est rendu par Windows.
-            if let Some(publisher) = &handler_publisher {
-                publisher.clear();
-            }
-            if let Some(claim) = &handler_claim {
-                claim.remove_file();
-            }
-            std::process::exit(130);
-        }) {
-            eprintln!("Ctrl+C ne pourra pas arrêter l'émulateur : {e}");
-        }
-        let open_cfg = cfg.clone();
-        let mut open: OpenAccount = Arc::new(move |sel: &Selection| {
-            let shortcut =
-                |n: &str| create_shortcut(&SystemRunner, &std::env::current_exe()?, Some(n));
-            open_account(&SystemRunner, &open_cfg, &reg_path, sel, &shortcut)
-        });
-        if let Some(publisher) = &publisher {
-            open = published(open, publisher.clone());
-        }
-        // La fenêtre tourne sur ce fil ; tout le reste se fait dans un autre,
-        // et l'écran de chargement s'affiche dès qu'Android démarre.
-        let result = with_window(settings_path(), inbox.clone(), |screen| {
-            run_all(
-                &SystemRunner,
-                &cfg,
-                &Hooks {
-                    starting: &|| {
-                        publish(Phase::Starting, Some(name), None);
-                        screen.show(Step::Android);
-                    },
-                    choose: &|| {
-                        if screen.closed() {
-                            return None;
-                        }
-                        screen.show(Step::Account(name.clone()));
-                        Some(sel.clone())
-                    },
-                    closed: &|| screen.closed(),
-                    window: &|c| {
-                        // Fermée pendant le lancement : rien à annoncer.
-                        if screen.closed() {
-                            return Ok(());
-                        }
-                        screen.show(Step::App);
-                        publish(Phase::Open, c.account_name.as_ref(), None);
-                        screen.run(c, inbox.clone(), open.clone())
-                    },
-                    // Après un échec aussi, la fenêtre se ferme sans attendre
-                    // l'arrêt d'Android.
-                    closing: &|| {
-                        closing();
-                        screen.close();
-                    },
+        session(
+            &cfg,
+            reg_path,
+            instance,
+            &Steps {
+                chosen: Some(&sel),
+                starting: &|stage| {
+                    (stage.publish)(Phase::Starting, Some(name));
+                    stage.screen.show(Step::Android);
                 },
-            )
-        })
-        .and_then(|result| result);
-        // Avant la destruction de l'instance, donc tant que le verrou est tenu.
-        match &result {
-            Ok(_) => {
-                if let Some(publisher) = &publisher {
-                    publisher.clear();
-                }
-            }
-            Err(e) => publish(Phase::Failed, Some(name), Some(format!("{e:#}"))),
-        }
-        result
+                choose: &|stage| {
+                    if stage.screen.closed() {
+                        return None;
+                    }
+                    stage.screen.show(Step::Account(name.to_string()));
+                    Some(sel.clone())
+                },
+            },
+        )
     });
     match result {
         Ok(ready) => {
@@ -741,7 +848,7 @@ fn wait_for_enter() {
 
 fn main() {
     // Gardé jusqu'à la fin du programme. Sans effet dans un terminal.
-    let _work = match hold_work(&riotdroid_open) {
+    let _work = match hold_work(&riotdroid_busy) {
         Ok(work) => work,
         Err(e) => std::process::exit(exit_code(Err(e))),
     };
@@ -783,6 +890,7 @@ fn main() {
             };
             run(choice, double_click)
         }
+        Command::Prechauffe => preload_command(),
         Command::Install { fichier } => install(&fichier),
         Command::Installation {
             action: InstallationAction::Apres,

@@ -21,6 +21,7 @@ pub mod java;
 pub mod launcher;
 pub mod loader;
 pub mod menu;
+pub mod preload;
 pub mod prerequis;
 pub mod runner;
 pub mod sdk;

@@ -122,6 +122,39 @@ fn only_the_latest_request_is_followed() {
 }
 
 #[test]
+fn received_request_wins_over_stop() {
+    let (_dir, path, instance) = start();
+    assert_eq!(send(&path, &existing("Un")), Handover::Accepted);
+    assert_eq!(send(&path, &existing("Deux")), Handover::Accepted);
+    assert_eq!(instance.inbox.next_until(&|| true), Some(arrived("Deux")));
+    assert_eq!(instance.inbox.next_until(&|| true), None);
+    // `next_until` ne ferme pas la boîte.
+    assert_eq!(send(&path, &existing("Trois")), Handover::Accepted);
+}
+
+#[test]
+fn close_and_take_returns_the_latest_request() {
+    let (_dir, path, instance) = start();
+    assert_eq!(send(&path, &existing("Un")), Handover::Accepted);
+    assert_eq!(send(&path, &existing("Deux")), Handover::Accepted);
+    // Déjà fermée par la fin du travail : la demande acceptée n'est pas perdue.
+    instance.inbox.close();
+    assert_eq!(instance.inbox.close_and_take(), Some(arrived("Deux")));
+    assert_eq!(instance.inbox.close_and_take(), None);
+}
+
+#[test]
+fn close_and_take_refuses_later_requests() {
+    let (_dir, path, instance) = start();
+    assert_eq!(instance.inbox.close_and_take(), None);
+    let request = format!("RIOTDROID 1 {}\ncompte\nTest\n", token(&path));
+    assert_eq!(
+        raw(instance.addr(), request.as_bytes()),
+        b"RIOTDROID FERMETURE\n"
+    );
+}
+
+#[test]
 fn no_file_means_no_instance() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("instance.toml");

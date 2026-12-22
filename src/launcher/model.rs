@@ -500,7 +500,7 @@ impl Model {
                     Phase::Opening => return RowStatus::Opening,
                     Phase::Open => return RowStatus::Open,
                     Phase::Closing => return RowStatus::Closing,
-                    Phase::Failed => {}
+                    Phase::Warming | Phase::Ready | Phase::Failed => {}
                 }
             }
         }
