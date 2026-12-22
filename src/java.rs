@@ -78,7 +78,7 @@ fn replaceable(home: &Path) -> bool {
     }
 }
 
-/// Extrait Java dans `<home>.nouveau`, puis le renomme en `home` : une
+/// Extrait Java dans `<home>.riotdroid-nouveau`, puis le renomme en `home` : une
 /// extraction interrompue ne laisse pas un Java à moitié posé.
 pub fn unpack(zip: &Path, home: &Path) -> anyhow::Result<()> {
     if !replaceable(home) {
@@ -87,14 +87,14 @@ pub fn unpack(zip: &Path, home: &Path) -> anyhow::Result<()> {
             home.display()
         );
     }
-    let new = sibling(home, ".nouveau");
+    let new = sibling(home, ".riotdroid-nouveau");
     remove_if_present(&new)?;
     let done = std::fs::create_dir_all(&new)
         .map_err(anyhow::Error::from)
         .and_then(|()| extract_into(zip, &new))
         .and_then(|()| {
             // L'ancien est d'abord écarté d'un bloc : jamais à moitié supprimé.
-            let old = sibling(home, ".ancien");
+            let old = sibling(home, ".riotdroid-ancien");
             remove_if_present(&old)?;
             if home.exists() {
                 std::fs::rename(home, &old)
@@ -116,7 +116,7 @@ pub fn unpack(zip: &Path, home: &Path) -> anyhow::Result<()> {
 /// Télécharge, vérifie et pose le Java de RiotDroid.
 pub fn install(cfg: &Config) -> anyhow::Result<()> {
     let home = private_home(cfg);
-    let zip = sibling(&home, ".zip");
+    let zip = sibling(&home, ".riotdroid-temurin.zip");
     println!("Téléchargement de Java 21 (pour RiotDroid seulement)…");
     download_verified(JAVA_URL, &zip, JAVA_SHA256, &mut show_progress)?;
     println!();

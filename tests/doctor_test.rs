@@ -530,7 +530,8 @@ fn private_java_is_used_when_path_is_too_old() {
     // PATH = 21 : il passe avant le Java de RiotDroid.
     let r = FakeRunner::new();
     r.expect(private_exe.to_str().unwrap(), &[], java_out(java21));
-    r.expect("jdk8/bin/java.exe", &[], java_out(java8));
+    let jdk8_exe = PathBuf::from("/opt/jdk8").join("bin").join("java.exe");
+    r.expect(jdk8_exe.to_str().unwrap(), &[], java_out(java8));
     r.expect(
         "java",
         &[],

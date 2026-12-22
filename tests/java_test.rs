@@ -53,6 +53,24 @@ fn unpack_strips_the_top_folder() {
 }
 
 #[test]
+fn unpack_keeps_the_users_neighbour_folders() {
+    let tmp = TempDir::new().unwrap();
+    let zip = tmp.path().join("a.zip");
+    let home = tmp.path().join("java");
+    for name in ["java.ancien", "java.nouveau"] {
+        std::fs::create_dir(tmp.path().join(name)).unwrap();
+        std::fs::write(tmp.path().join(name).join("a-moi"), "x").unwrap();
+    }
+    make_zip(&zip, &[("j/bin/java.exe", "v1")]);
+    // Deux fois : pose, puis remplacement.
+    unpack(&zip, &home).unwrap();
+    unpack(&zip, &home).unwrap();
+    for name in ["java.ancien", "java.nouveau"] {
+        assert!(tmp.path().join(name).join("a-moi").is_file(), "{name}");
+    }
+}
+
+#[test]
 fn unpack_never_replaces_a_folder_it_did_not_make() {
     let tmp = TempDir::new().unwrap();
     let zip = tmp.path().join("java.zip");
@@ -80,7 +98,7 @@ fn unpack_rejects_paths_outside() {
             "avant"
         );
         assert!(!tmp.path().join("x").exists(), "{bad}");
-        assert!(!tmp.path().join("java.nouveau").exists(), "{bad}");
+        assert!(!tmp.path().join("java.riotdroid-nouveau").exists(), "{bad}");
     }
 }
 

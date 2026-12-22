@@ -178,9 +178,8 @@ fn dism_codes() {
     ] {
         assert!(script.contains(part), "{script}");
     }
-    assert!(r.run_envs()[0]
-        .iter()
-        .any(|(k, v)| k == "RIOTDROID_DISM" && v.to_string_lossy().ends_with("dism")));
+    assert!(r.run_envs()[0].iter().any(|(k, v)| k == "RIOTDROID_DISM"
+        && std::path::Path::new(v).file_stem() == Some("dism".as_ref())));
 }
 
 #[test]
