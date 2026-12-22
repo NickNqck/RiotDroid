@@ -23,6 +23,7 @@ pub mod runner;
 pub mod sdk;
 pub mod setup;
 pub mod shortcut;
+pub mod state;
 pub mod switch;
 pub mod title;
 pub mod update;

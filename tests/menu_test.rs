@@ -1,5 +1,5 @@
-use riotdroid::accounts::{Account, Registry};
-use riotdroid::menu::{choose, resolve, select_named, Selection};
+use riotdroid::accounts::{validate_name, Account, Registry};
+use riotdroid::menu::{choose, resolve, select_named, select_new, Selection};
 use std::io::Cursor;
 
 fn reg(names: &[&str]) -> Registry {
@@ -138,4 +138,23 @@ fn resolve_cases() {
         resolve(&r, &unknown).unwrap_err().to_string(),
         "Compte « X » inconnu. Comptes : Main, Smurf."
     );
+}
+
+#[test]
+fn select_new_accepts_a_free_name() {
+    let sel = select_new(&reg(&["Test"]), "Test3").unwrap();
+    assert_eq!(sel, Selection::New("Test3".into()));
+}
+
+#[test]
+fn select_new_refuses_a_taken_name() {
+    let error = select_new(&reg(&["Test"]), "test").unwrap_err();
+    assert_eq!(error.to_string(), "Le compte « test » existe déjà.");
+}
+
+#[test]
+fn select_new_refuses_a_bad_name() {
+    let error = select_new(&reg(&[]), "a/b").unwrap_err();
+    let expected = validate_name("a/b").unwrap_err();
+    assert_eq!(error.to_string(), expected.to_string());
 }

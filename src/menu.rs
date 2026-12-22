@@ -40,12 +40,8 @@ fn ask_new_name(
         let Some(name) = read_line(input)? else {
             return Err(closed());
         };
-        let check = validate_name(&name).and_then(|()| match reg.find(&name) {
-            Some(_) => bail!("Le compte « {name} » existe déjà."),
-            None => Ok(()),
-        });
-        match check {
-            Ok(()) => return Ok(name),
+        match select_new(reg, &name) {
+            Ok(_) => return Ok(name),
             Err(e) => writeln!(out, "{e}")?,
         }
         prompt = "Nom du compte : ";
@@ -100,6 +96,15 @@ pub fn select_named(reg: &Registry, name: &str) -> anyhow::Result<Selection> {
         format!("Comptes : {}.", names.join(", "))
     };
     bail!("Compte « {name} » inconnu. {known}")
+}
+
+/// Compte à créer demandé par `--nouveau <nom>` : nom valide et pas encore pris.
+pub fn select_new(reg: &Registry, name: &str) -> anyhow::Result<Selection> {
+    validate_name(name)?;
+    if reg.find(name).is_some() {
+        bail!("Le compte « {name} » existe déjà.");
+    }
+    Ok(Selection::New(name.to_string()))
 }
 
 /// Choix reçu d'un autre RiotDroid, revu avec le registre actuel : un nom déjà

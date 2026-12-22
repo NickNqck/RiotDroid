@@ -13,17 +13,19 @@ use riotdroid::installation::{
     after_install, before_uninstall, installed_dir, unreadable_config_warning, After, DataDirs,
 };
 use riotdroid::instance::{instance_path, is_open, join, Role};
-use riotdroid::menu::{self, select_named, Selection};
+use riotdroid::menu::{self, select_named, select_new, Selection};
 use riotdroid::prerequis::Ready;
 use riotdroid::run_all;
 use riotdroid::runner::SystemRunner;
 use riotdroid::setup::run_setup;
 use riotdroid::shortcut::{create_shortcut, remove_shortcut};
+use riotdroid::state::{published, state_path, Phase, Publisher, State};
 use riotdroid::switch::open_account;
 use riotdroid::update::{self, Outcome};
 use riotdroid::window::{run_window, OpenAccount};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,6 +47,9 @@ struct Cli {
     /// raccourcis des comptes)
     #[arg(long = "compte", value_name = "NOM")]
     compte: Option<String>,
+    /// Crée ce compte puis l'ouvre (c'est ce qu'utilise la fenêtre des comptes)
+    #[arg(long, value_name = "NOM", hide = true, conflicts_with = "compte")]
+    nouveau: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -514,10 +519,20 @@ fn update_command() -> i32 {
     })())
 }
 
-/// Choisit le compte (`account`, sinon menu de la console). Si un RiotDroid est
-/// déjà ouvert, il le lui transmet ; sinon il démarre tout, affiche Riot Mobile,
-/// puis éteint l'émulateur qu'on a démarré.
-fn run(account: Option<&str>, double_click: bool) -> i32 {
+/// Comment le compte à ouvrir est désigné.
+enum Choice<'a> {
+    /// Menu de la console.
+    Menu,
+    /// `--compte <nom>`.
+    Named(&'a str),
+    /// `--nouveau <nom>`.
+    New(&'a str),
+}
+
+/// Choisit le compte selon `choice`. Si un RiotDroid est déjà ouvert, il le lui
+/// transmet ; sinon il démarre tout, affiche Riot Mobile, puis éteint
+/// l'émulateur qu'on a démarré. Il publie alors où il en est dans `etat.toml`.
+fn run(choice: Choice<'_>, double_click: bool) -> i32 {
     if let Some(code) = before_run() {
         return code;
     }
@@ -526,20 +541,23 @@ fn run(account: Option<&str>, double_click: bool) -> i32 {
         // compte inconnu ou un registre illisible n'allume rien.
         let reg_path = registry_path()?;
         let reg = Registry::load(&reg_path)?;
-        let sel = match account {
-            Some(name) => select_named(&reg, name)?,
-            None => menu::choose(&reg, &mut std::io::stdin().lock(), &mut std::io::stdout())?,
+        let sel = match choice {
+            Choice::Named(name) => select_named(&reg, name)?,
+            Choice::New(name) => select_new(&reg, name)?,
+            Choice::Menu => {
+                menu::choose(&reg, &mut std::io::stdin().lock(), &mut std::io::stdout())?
+            }
         };
         let instance_file = instance_path()
             .ok_or_else(|| anyhow::anyhow!("Dossier de configuration introuvable."))?;
+        let name = match &sel {
+            Selection::Existing(account) => &account.name,
+            Selection::New(name) => name,
+        };
         // Gardée jusqu'à la fin, donc jusqu'après l'arrêt de l'émulateur : un
         // compte lancé pendant la fermeture attend au lieu de démarrer trop tôt.
         let instance = match join(&instance_file, &sel, &|text| println!("{text}"))? {
             Role::Handed => {
-                let name = match &sel {
-                    Selection::Existing(account) => &account.name,
-                    Selection::New(name) => name,
-                };
                 println!("RiotDroid est déjà ouvert : « {name} » s'y ouvre.");
                 return Ok(Ready::Continue);
             }
@@ -549,12 +567,38 @@ fn run(account: Option<&str>, double_click: bool) -> i32 {
                 None
             }
         };
+        // Seul celui qui reçoit les demandes publie son état.
+        let publisher = instance
+            .as_ref()
+            .and_then(|_| state_path())
+            .map(Publisher::new);
+        let publish = |phase, account: Option<&String>, message| {
+            if let Some(publisher) = &publisher {
+                publisher.publish(&State {
+                    phase,
+                    account: account.cloned(),
+                    message,
+                });
+            }
+        };
+        publish(Phase::Starting, Some(name), None);
         let inbox = instance.as_ref().map(|i| i.inbox.clone());
         let closing = {
             let inbox = inbox.clone();
+            let publisher = publisher.clone();
+            let published_closing = Arc::new(AtomicBool::new(false));
             move || {
                 if let Some(inbox) = &inbox {
                     inbox.close();
+                }
+                if let Some(publisher) = &publisher {
+                    if !published_closing.swap(true, Ordering::SeqCst) {
+                        publisher.publish(&State {
+                            phase: Phase::Closing,
+                            account: None,
+                            message: None,
+                        });
+                    }
                 }
             }
         };
@@ -567,6 +611,7 @@ fn run(account: Option<&str>, double_click: bool) -> i32 {
         let handler_cfg = cfg.clone();
         let handler_closing = closing.clone();
         let handler_claim = instance.as_ref().map(|i| i.claim());
+        let handler_publisher = publisher.clone();
         if let Err(e) = ctrlc::set_handler(move || {
             handler_closing();
             if let Err(e) = emulator::stop_if_installed(&SystemRunner, &handler_cfg) {
@@ -576,7 +621,10 @@ fn run(account: Option<&str>, double_click: bool) -> i32 {
             // fermeture normale.
             camera::release_active_camera();
             // `exit` ne détruit pas non plus l'instance : son fichier est retiré
-            // ici. Le verrou, lui, est rendu par Windows.
+            // ici, comme l'état publié. Le verrou, lui, est rendu par Windows.
+            if let Some(publisher) = &handler_publisher {
+                publisher.clear();
+            }
             if let Some(claim) = &handler_claim {
                 claim.remove_file();
             }
@@ -585,13 +633,29 @@ fn run(account: Option<&str>, double_click: bool) -> i32 {
             eprintln!("Ctrl+C ne pourra pas arrêter l'émulateur : {e}");
         }
         let open_cfg = cfg.clone();
-        let open: OpenAccount = Arc::new(move |sel: &Selection| {
+        let mut open: OpenAccount = Arc::new(move |sel: &Selection| {
             let shortcut =
                 |n: &str| create_shortcut(&SystemRunner, &std::env::current_exe()?, Some(n));
             open_account(&SystemRunner, &open_cfg, &reg_path, sel, &shortcut)
         });
-        let window = |c: &Config| run_window(c, inbox.clone(), open.clone());
-        run_all(&SystemRunner, &cfg, &window, &sel, &closing)
+        if let Some(publisher) = &publisher {
+            open = published(open, publisher.clone());
+        }
+        let window = |c: &Config| {
+            publish(Phase::Open, c.account_name.as_ref(), None);
+            run_window(c, inbox.clone(), open.clone())
+        };
+        let result = run_all(&SystemRunner, &cfg, &window, &sel, &closing);
+        // Avant la destruction de l'instance, donc tant que le verrou est tenu.
+        match &result {
+            Ok(_) => {
+                if let Some(publisher) = &publisher {
+                    publisher.clear();
+                }
+            }
+            Err(e) => publish(Phase::Failed, Some(name), Some(format!("{e:#}"))),
+        }
+        result
     });
     match result {
         Ok(ready) => {
@@ -641,9 +705,16 @@ fn main() {
     // Double-clic ou raccourci du bureau (sans commande) : la console reste
     // ouverte à la fin pour qu'on puisse lire un éventuel message d'erreur.
     let double_click = cli.command.is_none();
-    if cli.compte.is_some() && !matches!(cli.command, None | Some(Command::Run)) {
-        eprintln!("✘ L'option --compte ne sert qu'au lancement : `riotdroid --compte <nom>`.");
-        std::process::exit(2);
+    let option = match (&cli.compte, &cli.nouveau) {
+        (Some(_), _) => Some("--compte"),
+        (None, Some(_)) => Some("--nouveau"),
+        (None, None) => None,
+    };
+    if let Some(option) = option {
+        if !matches!(cli.command, None | Some(Command::Run)) {
+            eprintln!("✘ L'option {option} ne sert qu'au lancement : `riotdroid {option} <nom>`.");
+            std::process::exit(2);
+        }
     }
     let code = match cli.command.unwrap_or(Command::Run) {
         Command::Doctor => doctor(),
@@ -660,7 +731,14 @@ fn main() {
         } => remove_account(&nom),
         Command::Start => start(),
         Command::Stop => stop(),
-        Command::Run => run(cli.compte.as_deref(), double_click),
+        Command::Run => {
+            let choice = match (&cli.compte, &cli.nouveau) {
+                (Some(name), _) => Choice::Named(name),
+                (None, Some(name)) => Choice::New(name),
+                (None, None) => Choice::Menu,
+            };
+            run(choice, double_click)
+        }
         Command::Install { fichier } => install(&fichier),
         Command::Installation {
             action: InstallationAction::Apres,
