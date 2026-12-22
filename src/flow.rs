@@ -148,7 +148,7 @@ pub fn run_all_with(
     let _closing = OnDrop(closing);
     // Une erreur de l'ouverture du compte, du lancement ou de la fenêtre
     // l'emporte sur celle de l'arrêt (affichée seulement).
-    let account = enter(r, cfg, sel)?;
+    let account = enter(r, cfg, sel).inspect_err(|e| app::remember_refusal(cfg, e))?;
     let window_cfg = Config {
         account_name: Some(account.name),
         ..cfg.clone()

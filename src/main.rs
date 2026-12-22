@@ -4,6 +4,7 @@ use directories::BaseDirs;
 use riotdroid::account_ops;
 use riotdroid::accounts::{accounts_path, Registry};
 use riotdroid::apk;
+use riotdroid::app;
 use riotdroid::camera;
 use riotdroid::camera_install;
 use riotdroid::config::{default_config_path, Config};
@@ -679,7 +680,9 @@ fn install(file: &Path) -> i32 {
     let result = Config::load_or_default(&default_config_path()).and_then(|cfg| {
         apk::ensure_ready(&cfg)?;
         emulator::with_running(&SystemRunner, &cfg, || {
-            apk::install(&SystemRunner, &cfg, file)
+            apk::install(&SystemRunner, &cfg, file)?;
+            app::remember(&cfg, true);
+            Ok(())
         })
     });
     match result {

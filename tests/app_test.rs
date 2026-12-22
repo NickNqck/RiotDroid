@@ -1,4 +1,5 @@
 use riotdroid::app::*;
+use riotdroid::avd::avd_dir;
 use riotdroid::config::Config;
 use riotdroid::runner::{FakeRunner, Output};
 use std::path::Path;
@@ -129,4 +130,56 @@ fn not_installed_message_is_exact() {
         NOT_INSTALLED,
         "Riot Mobile n'est pas installé dans l'émulateur. Télécharge-le (.apk, .xapk ou .apkm) puis lance `riotdroid install <fichier>`."
     );
+}
+
+/// Configuration dont le dossier `.avd` existe, sous un dossier temporaire.
+fn cfg_with_avd() -> (tempfile::TempDir, Config) {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        sdk_dir: dir.path().join("sdk é"),
+        ..Config::default()
+    };
+    std::fs::create_dir_all(avd_dir(&cfg)).unwrap();
+    (dir, cfg)
+}
+
+#[test]
+fn nothing_remembered_without_a_known_content() {
+    let (_dir, cfg) = cfg_with_avd();
+    assert_eq!(remembered(&cfg), None);
+    std::fs::write(avd_dir(&cfg).join("riot-mobile.txt"), "peut-être").unwrap();
+    assert_eq!(remembered(&cfg), None);
+}
+
+#[test]
+fn the_last_answer_is_remembered() {
+    let (_dir, cfg) = cfg_with_avd();
+    remember(&cfg, true);
+    assert_eq!(remembered(&cfg), Some(true));
+    remember(&cfg, false);
+    assert_eq!(remembered(&cfg), Some(false));
+}
+
+#[test]
+fn remembering_without_a_device_creates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        sdk_dir: dir.path().join("sdk"),
+        ..Config::default()
+    };
+    remember(&cfg, true);
+    assert!(!avd_dir(&cfg).exists());
+    assert_eq!(remembered(&cfg), None);
+}
+
+#[test]
+fn launch_remembers_what_it_saw() {
+    for (stdout, expected) in [(format!("package:{PKG}\n"), true), (String::new(), false)] {
+        let (_dir, cfg) = cfg_with_avd();
+        let r = FakeRunner::new();
+        expect_list(&r, &stdout);
+        r.expect("adb.exe", &["monkey"], out(0, "Events injected: 1", ""));
+        assert_eq!(launch(&r, &cfg).is_ok(), expected);
+        assert_eq!(remembered(&cfg), Some(expected));
+    }
 }

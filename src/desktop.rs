@@ -1,5 +1,5 @@
-//! Appels à Windows de la fenêtre des comptes : premier plan et boîte de
-//! message. Sans effet ailleurs.
+//! Appels à Windows de la fenêtre des comptes : premier plan, boîte de message
+//! et navigateur. Sans effet ailleurs, sauf `open_url` qui y échoue.
 
 #[cfg(windows)]
 mod sys {
@@ -19,6 +19,19 @@ mod sys {
         ) -> i32;
     }
 
+    #[link(name = "shell32")]
+    extern "system" {
+        pub fn ShellExecuteW(
+            owner: *mut c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> *mut c_void;
+    }
+
+    pub const SW_SHOWNORMAL: i32 = 1;
     pub const SW_RESTORE: i32 = 9;
     pub const ASFW_ANY: u32 = u32::MAX;
     pub const MB_ICONERROR: u32 = 0x0000_0010;
@@ -83,3 +96,35 @@ pub fn error_box(text: &str) {
 
 #[cfg(not(windows))]
 pub fn error_box(_text: &str) {}
+
+/// Ouvre `url` dans le navigateur par défaut.
+#[cfg(windows)]
+pub fn open_url(url: &str) -> anyhow::Result<()> {
+    let operation = sys::wide("open");
+    let file = sys::wide(url);
+    // SÛRETÉ : les deux textes sont terminés par un zéro et vivent pendant tout
+    // l'appel ; les autres pointeurs peuvent être nuls.
+    let result = unsafe {
+        sys::ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            sys::SW_SHOWNORMAL,
+        )
+    };
+    // Pas un vrai pointeur : jusqu'à 32, c'est un code d'erreur.
+    if result as usize <= 32 {
+        anyhow::bail!(
+            "Windows n'a pas pu ouvrir {url} (code {}).",
+            result as usize
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn open_url(url: &str) -> anyhow::Result<()> {
+    anyhow::bail!("Impossible d'ouvrir {url} hors de Windows.")
+}

@@ -22,6 +22,17 @@ const GREEN: Color32 = Color32::from_rgb(0x00, 0xC8, 0x53);
 const RED: Color32 = Color32::from_rgb(0xE5, 0x48, 0x4D);
 
 const INSTALL: &str = "Installer Riot Mobile…";
+const WHERE: &str = "Où le trouver ?";
+const HELP_STEPS: [&str; 4] = [
+    "Riot Mobile n'est pas fourni avec RiotDroid. On le trouve par exemple sur APKMirror.",
+    "1. Ouvre la page et choisis la version la plus récente.",
+    "2. Télécharge le fichier « APK » ou « BUNDLE ».",
+    "3. Reviens ici et clique sur « Installer Riot Mobile… ».",
+];
+const HELP_WARNING: &str =
+    "Riot Mobile appartient à Riot Games et APKMirror est un site indépendant. RiotDroid n'est \
+     lié ni à l'un ni à l'autre, ne vérifie pas ce fichier et n'est pas responsable de ce qu'il \
+     contient ni de ses conséquences.";
 /// Hauteur laissée à la liste quand le reste prend presque toute la fenêtre.
 const MIN_LIST: f32 = 48.0;
 /// Au-delà, le texte d'une erreur défile dans son encadré.
@@ -67,9 +78,10 @@ pub fn style(ctx: &Context) {
 /// Dessine la fenêtre et rend ce que l'utilisateur vient d'y faire.
 pub fn show(ui: &mut Ui, model: &Model) -> Vec<Event> {
     let mut events = Vec::new();
-    if model.screen == Screen::List {
+    if matches!(model.screen, Screen::List | Screen::Help) {
         ui.data_mut(|data| data.remove::<String>(focus_id()));
-    } else if !Popup::is_any_open(ui.ctx()) && ui.input(escape_pressed) {
+    }
+    if model.screen != Screen::List && !Popup::is_any_open(ui.ctx()) && ui.input(escape_pressed) {
         events.push(Event::Cancel);
     }
 
@@ -99,6 +111,7 @@ pub fn show(ui: &mut Ui, model: &Model) -> Vec<Event> {
     CentralPanel::default()
         .frame(panel_frame())
         .show(ui, |ui| match &model.facts.accounts {
+            _ if model.screen == Screen::Help => help(ui, model, &mut events),
             Err(error) => {
                 ScrollArea::vertical().show(ui, |ui| {
                     error_frame().show(ui, |ui| {
@@ -231,7 +244,11 @@ fn notice_box(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
     let Some(notice) = &model.notice else {
         return;
     };
-    let editing = model.screen != Screen::List;
+    let editing = !matches!(model.screen, Screen::List | Screen::Help);
+    // La seule réparation qu'un encadré propose, si le bouton n'est pas déjà là.
+    let repair = notice.action == Some(Request::InstallApp)
+        && !missing_app_shown(model)
+        && model.screen != Screen::Help;
     let height = if editing {
         MAX_ERROR_WHILE_EDITING
     } else {
@@ -248,7 +265,7 @@ fn notice_box(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
     error_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         // Pendant une saisie, « OK » passe à côté du texte pour gagner sa ligne.
-        if editing && notice.action.is_none() {
+        if editing && !repair {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("OK").clicked() {
@@ -264,10 +281,7 @@ fn notice_box(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
             if ui.button("OK").clicked() {
                 events.push(Event::DismissNotice);
             }
-            // La seule réparation qu'un encadré propose.
-            if notice.action == Some(Request::InstallApp)
-                && gated(ui, model, &Request::InstallApp, primary(INSTALL)).clicked()
-            {
+            if repair && gated(ui, model, &Request::InstallApp, primary(INSTALL)).clicked() {
                 events.push(Event::InstallApp);
             }
         });
@@ -291,12 +305,18 @@ fn camera_line(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
     });
 }
 
+/// Vrai si l'encadré « Il manque Riot Mobile » est à l'écran.
+fn missing_app_shown(model: &Model) -> bool {
+    model.screen != Screen::Help && model.facts.accounts.is_ok() && model.app_missing()
+}
+
 fn footer(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
     let current = env!("CARGO_PKG_VERSION");
+    // L'encadré et l'aide ont déjà leur bouton d'installation.
+    let install = model.screen != Screen::Help && !missing_app_shown(model);
+    // Le fond du bouton d'installation ne doit pas prendre de place à la liste.
+    ui.spacing_mut().button_padding.y = 2.5;
     ui.horizontal(|ui| {
-        if gated(ui, model, &Request::InstallApp, quiet_button(INSTALL)).clicked() {
-            events.push(Event::InstallApp);
-        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             match model.update.as_ref().filter(|update| update.quiet) {
                 Some(update) => {
@@ -309,8 +329,61 @@ fn footer(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
                     ui.label(RichText::new(current).color(SECONDARY));
                 }
             }
+            // Dans la place restante : « Où le trouver ? » passe dessous si la
+            // fenêtre est étroite.
+            let left = Layout::left_to_right(Align::Center).with_main_wrap(true);
+            ui.with_layout(left, |ui| {
+                if install {
+                    if gated(ui, model, &Request::InstallApp, Button::new(INSTALL)).clicked() {
+                        events.push(Event::InstallApp);
+                    }
+                    if ui.add(quiet_button(WHERE)).clicked() {
+                        events.push(Event::ShowHelp);
+                    }
+                }
+            });
         });
     });
+}
+
+fn missing_app(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
+    card().stroke(Stroke::new(1.0, GREEN)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new("Il manque Riot Mobile").strong());
+        ui.label("Télécharge son fichier (.apk, .xapk ou .apkm), puis installe-le ici.");
+        ui.horizontal_wrapped(|ui| {
+            if gated(ui, model, &Request::InstallApp, primary(INSTALL)).clicked() {
+                events.push(Event::InstallApp);
+            }
+            if ui.button(WHERE).clicked() {
+                events.push(Event::ShowHelp);
+            }
+        });
+    });
+}
+
+/// Comment trouver le fichier de Riot Mobile, à la place de la liste.
+fn help(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
+    ScrollArea::vertical()
+        .id_salt("aide")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for step in HELP_STEPS {
+                ui.label(step);
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Ouvrir APKMirror").clicked() {
+                    events.push(Event::OpenSite);
+                }
+                if gated(ui, model, &Request::InstallApp, primary(INSTALL)).clicked() {
+                    events.push(Event::InstallApp);
+                }
+                if ui.button("Retour").clicked() {
+                    events.push(Event::Cancel);
+                }
+            });
+            ui.label(RichText::new(HELP_WARNING).color(SECONDARY));
+        });
 }
 
 fn setup(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
@@ -338,6 +411,9 @@ fn list_and_below(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
         return;
     };
     let page = ui.clip_rect().height();
+    if missing_app_shown(model) {
+        missing_app(ui, model, events);
+    }
     ui.label(RichText::new("Tes comptes").heading());
 
     // Les hauteurs de ce qui suit la liste et de la confirmation sont celles
@@ -393,7 +469,7 @@ fn list_and_below(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
     // On ne replace la page que si sa mise en place change : ensuite elle reste
     // là où l'utilisateur l'a mise.
     let target = match model.screen {
-        Screen::List => None,
+        Screen::List | Screen::Help => None,
         Screen::Adding(_) => Some(drawn),
         Screen::Removing { .. } => Some(list.inner_rect),
     };

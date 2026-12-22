@@ -32,7 +32,8 @@ pub fn open_account(
     shortcut: &ShortcutFn,
 ) -> anyhow::Result<Account> {
     let sel = resolve(&Registry::load(reg_path)?, sel)?;
-    let account = enter(r, cfg, reg_path, &sel, shortcut)?;
+    let account =
+        enter(r, cfg, reg_path, &sel, shortcut).inspect_err(|e| app::remember_refusal(cfg, e))?;
     app::launch(r, cfg)?;
     Ok(account)
 }

@@ -1,4 +1,6 @@
 use riotdroid::accounts::{Account, Registry};
+use riotdroid::app::remember;
+use riotdroid::avd::avd_dir;
 use riotdroid::camera_install::InstallState;
 use riotdroid::config::Config;
 use riotdroid::instance::Instance;
@@ -92,4 +94,13 @@ fn camera_exists_only_on_windows() {
         ..Config::default()
     };
     assert_eq!(camera_state(&cfg), None);
+}
+
+#[test]
+fn remembered_app_is_passed_on() {
+    let (_dir, sources, cfg) = files();
+    assert_eq!(read_facts(&sources, &cfg, None).app, None);
+    std::fs::create_dir_all(avd_dir(&cfg)).unwrap();
+    remember(&cfg, false);
+    assert_eq!(read_facts(&sources, &cfg, None).app, Some(false));
 }

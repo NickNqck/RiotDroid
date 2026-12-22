@@ -5,6 +5,7 @@ use egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, HarnessBuilder};
 use riotdroid::accounts::{validate_name, Account, Registry};
+use riotdroid::app::NOT_INSTALLED;
 use riotdroid::camera_install::InstallState;
 use riotdroid::launcher::model::{Available, Event, Facts, Model, Request, Screen};
 use riotdroid::launcher::view;
@@ -34,6 +35,7 @@ fn facts(names: &[&str]) -> Facts {
         needs_setup: false,
         state: None,
         camera: None,
+        app: None,
     }
 }
 
@@ -464,4 +466,142 @@ fn foreign_letters_do_not_crash() {
     );
     assert!(shows(&h, "Ouvrir 漢字"));
     assert!(shows(&h, "Ouvrir Élodie"));
+}
+
+const HELP: &str = "Où le trouver ?";
+const MISSING: &str = "Il manque Riot Mobile";
+const EXPLAIN: &str = "Télécharge son fichier (.apk, .xapk ou .apkm), puis installe-le ici.";
+/// La taille d'ouverture et la plus petite.
+const SIZES: [[f32; 2]; 2] = [view::SIZE, view::MIN_SIZE];
+
+fn app_model(names: &[&str], app: Option<bool>) -> Model {
+    Model::new(Facts {
+        app,
+        ..facts(names)
+    })
+}
+
+fn sized(size: [f32; 2], model: Model) -> Harness<'static, App> {
+    build(builder().with_size(size), model)
+}
+
+fn one(h: &Harness<'_, App>, label: &str) -> bool {
+    h.query_all_by_label(label).count() == 1
+}
+
+#[test]
+fn missing_app_is_put_forward() {
+    for size in SIZES {
+        let mut h = sized(size, app_model(&["Test"], Some(false)));
+        let title = h.get_by_label("Tes comptes").rect();
+        for label in [MISSING, EXPLAIN, INSTALL, HELP] {
+            assert!(one(&h, label), "{label}");
+            let rect = h.get_by_label(label).rect();
+            assert!(rect.max.y <= title.min.y, "{label} : {rect} sous {title}");
+            assert!(rect.min.y >= 0.0 && rect.max.x <= size[0], "{label}");
+        }
+        click(&mut h, INSTALL);
+        click(&mut h, HELP);
+        assert_eq!(h.state().events, [Event::InstallApp, Event::ShowHelp]);
+    }
+}
+
+#[test]
+fn missing_app_without_account_shows_box_and_field() {
+    for size in SIZES {
+        let h = sized(size, app_model(&[], None));
+        assert!(one(&h, MISSING));
+        assert!(one(&h, INSTALL));
+        assert!(h.get_by_role(Role::TextInput).is_focused());
+    }
+}
+
+#[test]
+fn notice_has_no_second_install_button() {
+    for size in SIZES {
+        let mut model = app_model(&["Test"], Some(false));
+        model.finished(&Request::Camera, 1, &format!("✘ {NOT_INSTALLED}"));
+        let h = sized(size, model);
+        assert!(shows(&h, "Riot Mobile n'est pas encore installé."));
+        assert!(one(&h, INSTALL));
+        assert!(one(&h, "OK"));
+    }
+}
+
+#[test]
+fn installed_app_keeps_the_button_at_the_bottom() {
+    for size in SIZES {
+        let mut h = sized(size, app_model(&["Test"], Some(true)));
+        assert!(!shows(&h, MISSING));
+        let add = h.get_by_label(ADD).rect();
+        for label in [INSTALL, HELP] {
+            assert!(one(&h, label), "{label}");
+            assert!(h.get_by_label(label).rect().min.y > add.max.y, "{label}");
+        }
+        click(&mut h, HELP);
+        assert_eq!(h.state().events, [Event::ShowHelp]);
+    }
+}
+
+#[test]
+fn help_is_whole_and_reachable() {
+    let texts = [
+        "Riot Mobile n'est pas fourni avec RiotDroid. On le trouve par exemple sur APKMirror.",
+        "1. Ouvre la page et choisis la version la plus récente.",
+        "2. Télécharge le fichier « APK » ou « BUNDLE ».",
+        "3. Reviens ici et clique sur « Installer Riot Mobile… ».",
+        "Riot Mobile appartient à Riot Games et APKMirror est un site indépendant. RiotDroid \
+         n'est lié ni à l'un ni à l'autre, ne vérifie pas ce fichier et n'est pas responsable \
+         de ce qu'il contient ni de ses conséquences.",
+    ];
+    let buttons = [
+        ("Ouvrir APKMirror", Event::OpenSite),
+        (INSTALL, Event::InstallApp),
+        ("Retour", Event::Cancel),
+    ];
+    for app in [Some(false), Some(true)] {
+        for (button, event) in &buttons {
+            let mut model = app_model(&["Test"], app);
+            model.handle(Event::ShowHelp);
+            let mut h = harness(model);
+            assert!(!shows(&h, "Tes comptes"));
+            assert!(!shows(&h, MISSING));
+            for text in texts {
+                h.get_by_label(text).scroll_to_me();
+                h.run();
+                assert!(inside_window(&h, text), "{text}");
+            }
+            h.get_by_label(button).scroll_to_me();
+            h.run();
+            assert!(inside_window(&h, button), "{button}");
+            click(&mut h, button);
+            assert_eq!(h.state().events, std::slice::from_ref(event));
+        }
+    }
+    let mut model = app_model(&["Test"], Some(true));
+    model.handle(Event::ShowHelp);
+    let mut h = harness(model);
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().events, [Event::Cancel]);
+    assert_eq!(h.state().model.screen, Screen::List);
+}
+
+#[test]
+fn bottom_buttons_do_not_overlap() {
+    let line = format!("{} → 1.1.0", env!("CARGO_PKG_VERSION"));
+    let mut model = app_model(&["Test"], Some(true));
+    model.update = Some(Available {
+        version: Version(1, 1, 0),
+        quiet: true,
+    });
+    let h = harness(model);
+    let labels = [INSTALL, HELP, line.as_str()];
+    for (i, label) in labels.iter().enumerate() {
+        assert!(inside_window(&h, label), "{label}");
+        for other in &labels[i + 1..] {
+            let (a, b) = (h.get_by_label(label).rect(), h.get_by_label(other).rect());
+            assert!(!a.intersect(b).is_positive(), "{label} {a} / {other} {b}");
+        }
+    }
 }

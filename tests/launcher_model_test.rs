@@ -3,7 +3,7 @@
 use riotdroid::accounts::{validate_name, Account, Registry};
 use riotdroid::app::NOT_INSTALLED;
 use riotdroid::launcher::model::{
-    Available, Effect, Event, Facts, Model, Request, RowStatus, Screen,
+    Available, Effect, Event, Facts, Model, Request, RowStatus, Screen, SITE,
 };
 use riotdroid::state::{Phase, State};
 use riotdroid::update::Version;
@@ -32,6 +32,7 @@ fn facts(names: &[&str]) -> Facts {
         needs_setup: false,
         state: None,
         camera: None,
+        app: None,
     }
 }
 
@@ -548,4 +549,71 @@ fn the_wait_line_is_not_part_of_the_error() {
         second.set_facts(failed.clone());
         assert_eq!(second.notice, None, "{output:?}");
     }
+}
+
+fn with_app(names: &[&str], app: Option<bool>) -> Model {
+    Model::new(Facts {
+        app,
+        ..facts(names)
+    })
+}
+
+#[test]
+fn app_is_missing_when_known_absent_or_never_used() {
+    assert!(with_app(&["Test"], Some(false)).app_missing());
+    assert!(with_app(&[], None).app_missing());
+    assert!(!with_app(&["Test"], None).app_missing());
+    assert!(!with_app(&[], Some(true)).app_missing());
+    assert!(!with_app(&["Test"], Some(true)).app_missing());
+    let setup = Model::new(Facts {
+        needs_setup: true,
+        app: Some(false),
+        ..facts(&[])
+    });
+    assert!(!setup.app_missing());
+}
+
+#[test]
+fn help_opens_and_cancel_returns_to_the_list() {
+    let mut model = model();
+    assert_eq!(model.handle(Event::ShowHelp), None);
+    assert_eq!(model.screen, Screen::Help);
+    model.set_facts(facts(&["Test", "Test2"]));
+    assert_eq!(model.screen, Screen::Help);
+    assert_eq!(model.handle(Event::Cancel), None);
+    assert_eq!(model.screen, Screen::List);
+}
+
+#[test]
+fn help_opens_even_when_installing_is_blocked() {
+    let mut model = Model::new(with_state(Phase::Open, Some("Test"), None));
+    assert!(model.blocked(&Request::InstallApp).is_some());
+    model.handle(Event::ShowHelp);
+    assert_eq!(model.screen, Screen::Help);
+    // Refusée, l'installation laisse l'aide ouverte.
+    assert_eq!(model.handle(Event::InstallApp), None);
+    assert_eq!(model.screen, Screen::Help);
+}
+
+#[test]
+fn install_from_the_help_returns_to_the_list() {
+    let mut model = model();
+    model.handle(Event::ShowHelp);
+    assert_eq!(
+        model.handle(Event::InstallApp),
+        Some(Effect::Run(Request::InstallApp))
+    );
+    assert_eq!(model.screen, Screen::List);
+}
+
+#[test]
+fn open_site_asks_the_window() {
+    let mut model = model();
+    model.handle(Event::ShowHelp);
+    assert_eq!(model.handle(Event::OpenSite), Some(Effect::OpenSite));
+    assert_eq!(model.screen, Screen::Help);
+    assert_eq!(
+        SITE,
+        "https://www.apkmirror.com/apk/riot-games-inc/league-friends/"
+    );
 }

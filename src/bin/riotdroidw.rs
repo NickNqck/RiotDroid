@@ -123,13 +123,13 @@ mod app {
     use riotdroid::accounts::accounts_path;
     use riotdroid::camera_install::InstallState;
     use riotdroid::config::{default_config_path, Config};
-    use riotdroid::desktop::allow_foreground;
+    use riotdroid::desktop::{allow_foreground, open_url};
     use riotdroid::installation::installed_dir;
     use riotdroid::instance::{instance_path, is_open, lock};
     use riotdroid::launcher::facts::{camera_state, read_facts, Sources};
     use riotdroid::launcher::jobs::{lock_within, Job};
     use riotdroid::launcher::model::{
-        Available, Effect, Event, Facts, Model, Notice, Request, BUSY,
+        Available, Effect, Event, Facts, Model, Notice, Request, BUSY, SITE,
     };
     use riotdroid::launcher::view;
     use riotdroid::state::{self, state_path, Phase, Publisher};
@@ -208,6 +208,7 @@ mod app {
                     needs_setup: false,
                     state: state::read(&self.sources.state, &self.sources.instance),
                     camera: None,
+                    app: None,
                 },
             }
         }
@@ -424,6 +425,14 @@ mod app {
                     }
                 }
                 Effect::ClearFailure => self.paths.clear_failure(),
+                Effect::OpenSite => {
+                    allow_foreground();
+                    if open_url(SITE).is_err() {
+                        self.notify(format!(
+                            "Impossible d'ouvrir le navigateur. L'adresse est : {SITE}"
+                        ));
+                    }
+                }
             }
         }
 
@@ -1063,6 +1072,15 @@ mod app {
             send(&mut app, Event::Update);
             assert!(!run_until(&mut app, |app| app.jobs.is_empty()));
             assert_eq!(notice(&app), Some("Serveur absent"));
+        }
+
+        #[test]
+        fn unopened_site_gives_its_address() {
+            let (_tmp, paths) = folder(true, "");
+            let mut app = App::new(paths, None, no_pick());
+            app.execute(Effect::OpenSite, &Context::default());
+            let notice = app.model.notice.unwrap();
+            assert!(notice.text.contains(SITE), "{}", notice.text);
         }
     }
 }

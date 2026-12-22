@@ -2,6 +2,7 @@
 //! d'un `etat.toml` périmé que `state::read` supprime.
 
 use crate::accounts::Registry;
+use crate::app;
 use crate::camera_install::{self, InstallState};
 use crate::config::Config;
 use crate::flow::needs_setup;
@@ -26,6 +27,7 @@ pub fn read_facts(sources: &Sources, cfg: &Config, camera: Option<InstallState>)
         needs_setup: needs_setup(cfg),
         state: state::read(&sources.state, &sources.instance),
         camera,
+        app: app::remembered(cfg),
     }
 }
 

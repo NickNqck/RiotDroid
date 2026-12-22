@@ -167,6 +167,28 @@ fn missing_app_stops_emulator_without_window() {
 
 #[cfg(unix)]
 #[test]
+fn refused_account_remembers_the_missing_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installed_cfg(dir.path());
+    riotdroid::app::remember(&cfg, true);
+    let r = running_fake(true);
+    run_all_with(
+        &r,
+        &cfg,
+        &|_| panic!("la fenêtre ne doit pas s'ouvrir"),
+        &no_setup,
+        &started,
+        &no_camera,
+        &|_, _, _| Err(anyhow::anyhow!(riotdroid::app::NOT_INSTALLED)),
+        &main_sel(),
+        &|| {},
+    )
+    .unwrap_err();
+    assert_eq!(riotdroid::app::remembered(&cfg), Some(false));
+}
+
+#[cfg(unix)]
+#[test]
 fn window_error_still_stops_emulator() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = installed_cfg(dir.path());

@@ -15,6 +15,8 @@ pub const BUSY: &str = "Attends la fin de l'opération en cours.";
 const NO_ANDROID: &str = "Android n'est pas encore installé.";
 pub const CLOSE_FIRST: &str = "Ferme d'abord Riot Mobile.";
 const NO_APP: &str = "Riot Mobile n'est pas encore installé.";
+/// La page où l'on trouve le fichier de Riot Mobile (site indépendant).
+pub const SITE: &str = "https://www.apkmirror.com/apk/riot-games-inc/league-friends/";
 
 /// Ce qui a été lu sur le disque.
 #[derive(Clone, Debug)]
@@ -24,6 +26,8 @@ pub struct Facts {
     pub needs_setup: bool,
     pub state: Option<State>,
     pub camera: Option<InstallState>,
+    /// Riot Mobile installé, d'après ce qui a été retenu ; `None` : inconnu.
+    pub app: Option<bool>,
 }
 
 /// Ce que la fenêtre demande à `riotdroid.exe`.
@@ -58,6 +62,8 @@ pub enum Screen {
         account: String,
         typed: String,
     },
+    /// L'aide pour trouver le fichier de Riot Mobile, à la place de la liste.
+    Help,
 }
 
 /// L'encadré d'erreur, avec le bouton qui la répare s'il y en a un.
@@ -103,6 +109,8 @@ pub enum Event {
     ConfirmRemove,
     Cancel,
     InstallApp,
+    ShowHelp,
+    OpenSite,
     Camera,
     Update,
     Later,
@@ -117,6 +125,8 @@ pub enum Effect {
     SkipVersion(Version),
     /// Supprimer `etat.toml`.
     ClearFailure,
+    /// Ouvrir `SITE` dans le navigateur.
+    OpenSite,
 }
 
 /// Ce qu'une ligne de compte affiche.
@@ -332,7 +342,18 @@ impl Model {
                 self.screen = Screen::List;
                 None
             }
-            Event::InstallApp => self.run(Request::InstallApp),
+            Event::InstallApp => {
+                let effect = self.run(Request::InstallApp);
+                if effect.is_some() && self.screen == Screen::Help {
+                    self.screen = Screen::List;
+                }
+                effect
+            }
+            Event::ShowHelp => {
+                self.screen = Screen::Help;
+                None
+            }
+            Event::OpenSite => Some(Effect::OpenSite),
             Event::Camera => self.run(Request::Camera),
             Event::Update => self.run(Request::Update),
             Event::Setup => self.run(Request::Setup),
@@ -412,6 +433,13 @@ impl Model {
             self.reported = Some(text.clone());
         }
         self.notice = Some(Notice::from_message(&text));
+    }
+
+    /// Vrai s'il faut mettre en avant l'installation de Riot Mobile : il est
+    /// absent, ou rien ne le dit et aucun compte n'a encore servi.
+    pub fn app_missing(&self) -> bool {
+        let unused = matches!(&self.facts.accounts, Ok(reg) if reg.accounts.is_empty());
+        !self.facts.needs_setup && self.facts.app.map_or(unused, |installed| !installed)
     }
 
     /// Pourquoi cette demande n'est pas permise maintenant.
@@ -498,7 +526,7 @@ impl Model {
     /// Vrai si la saisie permet de confirmer (écran `Adding` ou `Removing`).
     pub fn can_confirm(&self) -> bool {
         match &self.screen {
-            Screen::List => false,
+            Screen::List | Screen::Help => false,
             Screen::Adding(name) => !name.is_empty() && self.name_error().is_none(),
             Screen::Removing { account, typed } => typed_confirms(typed, account),
         }

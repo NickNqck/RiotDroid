@@ -221,3 +221,20 @@ fn missing_app_is_a_failure() {
     );
     assert!(!args(&r).iter().any(|c| c.contains("monkey")));
 }
+
+#[test]
+fn missing_app_is_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, r) = android(dir.path(), "");
+    let cfg = Config {
+        sdk_dir: dir.path().join("sdk"),
+        ..Config::default()
+    };
+    std::fs::create_dir_all(riotdroid::avd::avd_dir(&cfg)).unwrap();
+    riotdroid::app::remember(&cfg, true);
+    open_account(&r, &cfg, &path, &existing("Main"), &|_| {
+        panic!("aucun raccourci attendu")
+    })
+    .unwrap_err();
+    assert_eq!(riotdroid::app::remembered(&cfg), Some(false));
+}
