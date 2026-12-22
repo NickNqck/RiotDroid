@@ -67,7 +67,7 @@ Avec la commande `riotdroid` dans un terminal, c'est une question :
 - **Oui** (ou Entrée) : la nouvelle version est téléchargée, vérifiée et essayée, puis remplace l'ancienne, et RiotDroid s'ouvre.
 - **Non** : cette version n'est plus proposée. Une ligne rappelle la commande `riotdroid maj`.
 
-`riotdroid maj` (RiotDroid fermé) cherche et installe à tout moment, y compris une version refusée. Sans réseau, RiotDroid démarre normalement. Pour ne plus chercher à l'ouverture, ajoute à `config.toml` (voir [Configuration](#configuration)) :
+`riotdroid maj` (RiotDroid fermé, fenêtre des comptes comprise) cherche et installe à tout moment, y compris une version refusée. Sans réseau, RiotDroid démarre normalement. Pour ne plus chercher à l'ouverture, ajoute à `config.toml` (voir [Configuration](#configuration)) :
 
 ```toml
 maj = false
@@ -85,13 +85,14 @@ Seule la préparation d'Android ouvre une fenêtre noire où tu as quelque chose
 
 ### Premier lancement
 
-1. Si la fenêtre propose « Préparer Android », clique dessus et suis la fenêtre noire. À la fin, choisis le fichier Riot Mobile (ou plus tard : voir [Installer Riot Mobile](#installer-riot-mobile-sans-google)).
-2. Sans compte, la fenêtre affiche « Aucun compte pour l'instant. » et le champ « Nom du compte » est déjà ouvert : tape un nom, puis « Créer et ouvrir ».
-3. Connecte-toi à ton compte Riot dans la fenêtre de Riot Mobile.
+1. Si la fenêtre propose « Préparer Android », clique dessus et suis la fenêtre noire. À la fin, choisis le fichier Riot Mobile (ou plus tard : voir [Installer Riot Mobile](#installer-riot-mobile-depuis-la-fenêtre)).
+2. S'il manque Riot Mobile, un encadré « Il manque Riot Mobile » le propose au-dessus de « Tes comptes ».
+3. Sans compte, la fenêtre affiche « Aucun compte pour l'instant. » et le champ « Nom du compte » est déjà ouvert : tape un nom, puis « Créer et ouvrir ».
+4. Connecte-toi à ton compte Riot dans la fenêtre de Riot Mobile.
 
 ### Ouvrir et changer de compte
 
-Clique sur « Ouvrir » (ou double-clique sur la ligne du compte). La ligne affiche « Démarrage… », puis « Ouvert ». Le démarrage d'Android peut prendre jusqu'à 180 s.
+Clique sur « Ouvrir » (ou double-clique sur la ligne du compte). La fenêtre de Riot Mobile s'ouvre avec un [écran de chargement](#écran-de-chargement), et la ligne passe à « Ouvert » quand le compte est prêt. Si Android est déjà prêt (« Android est prêt. », voir [Android à l'avance](#android-à-lavance)), il n'y a pas à attendre son démarrage. Si tu cliques pendant « Android se prépare… », la ligne affiche « Démarrage… » et la fenêtre de Riot Mobile s'ouvre dès qu'Android est prêt, sans second clic. RiotDroid attend le démarrage d'Android 180 s au plus, puis abandonne.
 
 Pour changer de compte, clique sur « Ouvrir » à côté d'un autre : la fenêtre de Riot Mobile bascule dessus, et sa ligne passe par « Ouverture… » avant « Ouvert ». Sur le compte ouvert, le bouton devient « Afficher » et ramène Riot Mobile au premier plan.
 
@@ -105,7 +106,52 @@ Ferme d'abord Riot Mobile. Clique sur « … » à droite du compte, puis « Sup
 
 ### Installer Riot Mobile depuis la fenêtre
 
-Riot Mobile fermé, clique sur « Installer Riot Mobile… » en bas de la fenêtre et choisis le fichier que tu as téléchargé. Si l'ouverture d'un compte échoue parce que Riot Mobile manque, la fenêtre affiche « Riot Mobile n'est pas encore installé. » avec le même bouton.
+Riot Mobile fermé, clique sur « Installer Riot Mobile… » et choisis le fichier que tu as téléchargé. Le bouton est :
+
+- dans l'encadré à bord vert « Il manque Riot Mobile » (« Télécharge son fichier (.apk, .xapk ou .apkm), puis installe-le ici. »), quand RiotDroid sait qu'il manque, ou quand il ne sait pas encore et qu'aucun compte n'existe ;
+- sinon, en bas de la fenêtre.
+
+Si l'ouverture d'un compte échoue parce que Riot Mobile manque, la fenêtre affiche « Riot Mobile n'est pas encore installé. ».
+
+**Où trouver le fichier :** « Où le trouver ? », à côté du bouton, affiche l'aide à la place de la liste :
+
+> Riot Mobile n'est pas fourni avec RiotDroid. On le trouve par exemple sur APKMirror.
+>
+> 1. Ouvre la page et choisis la version la plus récente.
+> 2. Télécharge le fichier « APK » ou « BUNDLE ».
+> 3. Reviens ici et clique sur « Installer Riot Mobile… ».
+
+« Ouvrir APKMirror » ouvre la [page de Riot Mobile](https://www.apkmirror.com/apk/riot-games-inc/league-friends/) dans ton navigateur ; « Retour » (ou Échap) revient à la liste. L'aide se termine par cet avertissement :
+
+> Riot Mobile appartient à Riot Games et APKMirror est un site indépendant. RiotDroid n'est lié ni à l'un ni à l'autre, ne vérifie pas ce fichier et n'est pas responsable de ce qu'il contient ni de ses conséquences.
+
+### Réglages
+
+« Réglages », en bas de la fenêtre des comptes, contient deux cases, cochées par défaut. Elles agissent tout de suite, y compris pendant un chargement.
+
+| Case | Décochée |
+| --- | --- |
+| « Animations » | L'écran de chargement est immobile et ne change qu'à chaque étape, sans fondu à la fin. |
+| « Préparer Android à l'avance » | Android ne démarre que quand tu ouvres un compte. S'il attendait sans compte, il s'éteint. |
+
+Elles sont enregistrées dans `%APPDATA%\RiotDroid\reglages.toml` (`animations` et `prechargement`), à part de `config.toml`, que RiotDroid ne modifie jamais. Si ce fichier est absent ou illisible, tout est coché.
+
+### Android à l'avance
+
+Pour qu'un compte s'ouvre plus vite, la fenêtre des comptes démarre Android en arrière-plan, sans rien afficher d'autre que « Android se prépare… », puis « Android est prêt. » en bas.
+
+**Coût : Android garde jusqu'à 4 Go de mémoire tant que la fenêtre des comptes est ouverte.** Pour le couper : « Réglages », puis décoche « Préparer Android à l'avance ».
+
+- **Quand il démarre :** à l'ouverture de la fenêtre (sauf si un raccourci de compte ouvre déjà un compte), quand tu recoches la case, et après une suppression, une installation, l'installation de la caméra ou la préparation d'Android. **Pas** après la fermeture de Riot Mobile, pour ne pas ralentir une partie qui commence.
+- **Quand il s'éteint :** quand tu fermes la fenêtre des comptes sans compte ouvert. S'il est en plein démarrage, RiotDroid attend la fin avant de l'éteindre, et pendant un travail (suppression, installation…), la fin du travail. Un compte ouvert n'est jamais fermé.
+- **Pendant ce temps :** installer Riot Mobile et supprimer un compte attendent qu'Android soit prêt et s'en servent ; la mise à jour et la caméra l'éteignent d'abord. Si tu fermes la fenêtre avant que le travail ait commencé, il est abandonné.
+- **S'il ne démarre pas :** rien n'est affiché. « Ouvrir » réessaie et montre l'erreur.
+
+### Écran de chargement
+
+La fenêtre de Riot Mobile affiche, pendant qu'un compte s'ouvre, une animation avec le nom du compte, l'étape en cours (« Démarrage d'Android… », « Ouverture de « Test »… », « Lancement de Riot Mobile… ») et un trait de progression, puis fond vers l'écran d'Android. Le même écran couvre un changement de compte. La case « Animations » (voir [Réglages](#réglages)) le rend immobile.
+
+Fermer la fenêtre pendant le premier chargement annule l'ouverture : Riot Mobile n'est pas lancé et Android s'éteint (à la fin de son démarrage, s'il n'est pas terminé).
 
 ### Mettre à jour
 
@@ -113,7 +159,7 @@ Voir [Mises à jour](#mises-à-jour) : « Mettre à jour » dans le bandeau, ou 
 
 ### Fermer la fenêtre des comptes
 
-Fermer la fenêtre des comptes **ne ferme pas Riot Mobile**. Une suppression, une installation ou une mise à jour en cours se termine aussi.
+Fermer la fenêtre des comptes **ne ferme pas Riot Mobile**. Une suppression, une installation ou une mise à jour en cours se termine aussi. Sans compte ouvert, [Android préparé à l'avance](#android-à-lavance) s'éteint, ce qui peut prendre un moment.
 
 ### Contrôles dans la fenêtre de Riot Mobile
 
@@ -126,11 +172,11 @@ Fermer la fenêtre des comptes **ne ferme pas Riot Mobile**. Une suppression, un
 
 ### Fermer Riot Mobile
 
-Fermer la fenêtre de Riot Mobile éteint l'émulateur, mais seulement si RiotDroid l'a démarré lui-même. Un émulateur `riotdroid` déjà lancé (par `riotdroid start`) est réutilisé et laissé en marche.
+Fermer la fenêtre de Riot Mobile éteint l'émulateur si RiotDroid l'a démarré lui-même, à l'avance ou non, même si la fenêtre des comptes reste ouverte. Un émulateur `riotdroid` que tu as lancé par `riotdroid start` est réutilisé et laissé en marche.
 
 ## Dans un terminal
 
-La commande `riotdroid` (équivalente à `riotdroid run`) fait la même chose sans la fenêtre des comptes. RiotDroid te demande d'abord quel compte ouvrir, puis démarre l'émulateur sans fenêtre, attend la fin du démarrage d'Android (jusqu'à 180 s), ouvre Riot Mobile et affiche l'écran. L'émulateur démarre toujours à froid (sans instantané), avec ou sans caméra : le démarrage est plus long, mais un ancien instantané ne peut pas effacer les comptes et connexions créés depuis.
+La commande `riotdroid` (équivalente à `riotdroid run`) fait la même chose sans la fenêtre des comptes. RiotDroid te demande d'abord quel compte ouvrir, puis ouvre la fenêtre de Riot Mobile sur l'[écran de chargement](#écran-de-chargement), démarre l'émulateur sans fenêtre, attend la fin du démarrage d'Android (180 s au plus), ouvre Riot Mobile et affiche l'écran. L'émulateur démarre toujours à froid (sans instantané), avec ou sans caméra : le démarrage est plus long, mais un ancien instantané ne peut pas effacer les comptes et connexions créés depuis.
 
 Au double-clic sur `riotdroid.exe`, la console reste ouverte en cas d'erreur (« Appuie sur Entrée pour fermer. ») pour que tu puisses lire le message.
 
@@ -243,7 +289,7 @@ Une seule fois, Riot Mobile fermé. La fenêtre des comptes affiche « La camér
 riotdroid camera installer
 ```
 
-Windows demande les droits administrateur : la webcam est copiée dans `%ProgramFiles%\RiotDroid`. Quand `riotdroid setup` s'exécute, il la propose aussi à la fin (`o/N`). Tant que la caméra est activée (`camera`, voir [Réglages](#réglages)), `riotdroid doctor` dit si elle est installée et à jour. Si la webcam a changé avec une mise à jour, la fenêtre des comptes affiche « La caméra a changé. » avec « Mettre à jour », et la commande `riotdroid` le propose au lancement (droits administrateur).
+Windows demande les droits administrateur : la webcam est copiée dans `%ProgramFiles%\RiotDroid`. Quand `riotdroid setup` s'exécute, il la propose aussi à la fin (`o/N`). Tant que la caméra est activée (`camera`, voir [Réglages de la caméra](#réglages-de-la-caméra)), `riotdroid doctor` dit si elle est installée et à jour. Si la webcam a changé avec une mise à jour, la fenêtre des comptes affiche « La caméra a changé. » avec « Mettre à jour », et la commande `riotdroid` le propose au lancement (droits administrateur).
 
 ### Utilisation
 
@@ -253,7 +299,7 @@ Windows demande les droits administrateur : la webcam est copiée dans `%Program
 
 La zone fait 400 × 400 pixels réels. Près d'un bord, elle est décalée pour rester entière sur l'écran où se trouve la souris. Le cadre n'est pas dans l'image, laisse passer les clics, et le pointeur de la souris n'est pas filmé.
 
-### Réglages
+### Réglages de la caméra
 
 Dans `config.toml` (voir [Configuration](#configuration)), pour changer le côté de la zone (de 200 à 1000 ; une valeur hors limites est ramenée à la plus proche) :
 
@@ -270,7 +316,7 @@ camera = false
 ### Vie privée
 
 - **Pas de cadre, pas de capture** : l'écran n'est filmé que pendant qu'une application utilise la webcam, et le cadre est alors affiché.
-- La webcam n'existe que pendant que RiotDroid tourne avec la caméra. Pendant ce temps, **toute application de ta session** peut l'ouvrir, comme n'importe quelle webcam : le cadre apparaît alors aussi.
+- La webcam n'existe que pendant que RiotDroid tourne avec la caméra, **y compris pendant qu'Android se prépare ou est prêt** ([Android à l'avance](#android-à-lavance)), fenêtre de Riot Mobile pas encore ouverte : elle existe alors sans filmer. Pendant ce temps, **toute application de ta session** peut l'ouvrir, comme n'importe quelle webcam : le cadre apparaît alors aussi.
 - L'image passe par le fichier `%ProgramData%\RiotDroid\camera\image.bin`, réservé à toi, aux administrateurs et à Windows (dont son service caméra). Il est effacé et supprimé à la fermeture.
 
 ### À savoir
