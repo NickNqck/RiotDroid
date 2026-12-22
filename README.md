@@ -65,6 +65,8 @@ Si Riot Mobile n'est pas installé, RiotDroid s'arrête avec : « Riot Mobile n'
 | `riotdroid install <fichier>` | Installe Riot Mobile depuis un .apk, .xapk ou .apkm |
 | `riotdroid doctor` | Diagnostic de la machine |
 | `riotdroid setup` | Installe le SDK et crée l'appareil virtuel |
+| `riotdroid camera installer` | Installe ou met à jour la webcam « RiotDroid Camera » (droits administrateur) |
+| `riotdroid camera desinstaller` | Retire la webcam (droits administrateur) |
 | `riotdroid shortcut` | Crée le raccourci RiotDroid (menu) sur le bureau |
 | `riotdroid shortcut --compte <nom>` | Crée le raccourci d'un compte sur le bureau |
 | `riotdroid start` | Démarre seulement l'émulateur |
@@ -148,17 +150,32 @@ Les premières versions de RiotDroid utilisaient l'image Android avec Play Store
 
 ## Caméra = écran du PC
 
-La caméra marche pour tous les comptes. Pour scanner un QR code (connexion au client Riot sur PC, par exemple), Riot Mobile utilise comme caméra l'image de ton écran principal.
+Pour scanner un QR code (connexion au client Riot sur PC, par exemple), Riot Mobile utilise comme caméra la zone de ton écran **autour de la souris**, délimitée par un cadre vert. RiotDroid a sa propre webcam, « RiotDroid Camera », qui marche pour tous les comptes. Elle demande **Windows 11**.
 
-1. Installe [OBS Studio](https://obsproject.com) à son emplacement par défaut. Ouvre OBS une fois après l'installation, puis ferme-le.
-2. C'est tout : il n'y a rien à régler dans OBS. Au lancement, RiotDroid démarre OBS sur l'écran principal avec sa caméra virtuelle, la donne à l'émulateur, et ferme OBS quand tu fermes RiotDroid.
+### Installation
 
-Ton OBS peut rester ouvert (pendant un stream, par exemple) : RiotDroid lance une instance à part, avec sa propre collection de scènes « RiotDroid » et son propre profil « RiotDroid ». Il ne touche ni à tes scènes ni à ton profil, et ton OBS se rouvrira ensuite sur ta collection et ton profil habituels.
+Une seule fois, RiotDroid fermé :
 
-Si OBS est installé ailleurs, indique son chemin dans `config.toml` :
+```
+riotdroid camera installer
+```
+
+Windows demande les droits administrateur : la webcam est copiée dans `%ProgramFiles%\RiotDroid`. Quand `riotdroid setup` s'exécute, il la propose aussi à la fin (`o/N`). `riotdroid doctor` dit si elle est installée et à jour. Après une mise à jour de RiotDroid, s'il affiche « Caméra à mettre à jour », relance la même commande.
+
+### Utilisation
+
+1. Lance RiotDroid comme d'habitude. Aucun cadre à l'écran pour l'instant.
+2. Dans Riot Mobile, ouvre le scan : un cadre vert carré apparaît autour de la souris et la suit.
+3. Pose la souris sur le QR code : ce qui est dans le cadre est ce que voit Riot Mobile. Quand il ferme la caméra, le cadre disparaît.
+
+La zone fait 400 × 400 pixels réels. Près d'un bord, elle est décalée pour rester entière sur l'écran où se trouve la souris. Le cadre n'est pas dans l'image, laisse passer les clics, et le pointeur de la souris n'est pas filmé.
+
+### Réglages
+
+Dans `config.toml` (voir [Configuration](#configuration)), pour changer le côté de la zone (de 200 à 1000 ; une valeur hors limites est ramenée à la plus proche) :
 
 ```toml
-obs_path = 'D:\Logiciels\obs-studio\bin\64bit\obs64.exe'
+camera_zone = 600
 ```
 
 Pour ne pas utiliser la caméra :
@@ -167,14 +184,32 @@ Pour ne pas utiliser la caméra :
 camera = false
 ```
 
-Sans OBS, ou si la caméra ne démarre pas, RiotDroid s'ouvre quand même, sans caméra, avec un message qui dit quoi faire. Si un émulateur `riotdroid` tournait déjà sans caméra, RiotDroid referme aussitôt son OBS : la caméra sera active au prochain démarrage (`riotdroid stop` puis relance).
+### Vie privée
 
-### Limites connues
+- **Pas de cadre, pas de capture** : l'écran n'est filmé que pendant qu'une application utilise la webcam, et le cadre est alors affiché.
+- La webcam n'existe que pendant que RiotDroid tourne avec la caméra. Pendant ce temps, **toute application de ta session** peut l'ouvrir, comme n'importe quelle webcam : le cadre apparaît alors aussi.
+- L'image passe par le fichier `%ProgramData%\RiotDroid\camera\image.bin`, réservé à toi, aux administrateurs et à Windows (dont son service caméra). Il est effacé et supprimé à la fermeture.
 
-- Une seule caméra virtuelle OBS peut tourner à la fois : si ton OBS a déjà démarré sa propre caméra virtuelle, Riot Mobile verra son image. Arrête-la pendant le scan.
-- Quand RiotDroid ferme son instance OBS, OBS peut afficher « confirmer la fermeture » ; elle est alors arrêtée de force après 15 s.
-- Ne lance pas ton OBS pendant que RiotDroid tourne : les deux partagent le fichier de configuration d'OBS, et la collection de RiotDroid peut s'ouvrir dans ton OBS. Ouvre ton OBS avant RiotDroid, ou après l'avoir fermé.
-- Fermer la fenêtre de la console (et non Ctrl+C) ne referme pas l'instance OBS de RiotDroid ni ne remet ta collection OBS : fermer avec Ctrl+C ou en fermant la fenêtre RiotDroid.
+### À savoir
+
+- Avec la caméra, l'émulateur démarre à froid (sans instantané) : le **démarrage est un peu plus long**.
+- Si un émulateur `riotdroid` tournait déjà (lancé par `riotdroid start`, par exemple), il est réutilisé **sans la caméra** : elle sera active au prochain démarrage (`riotdroid stop` puis relance).
+- **Un seul RiotDroid à la fois** peut utiliser la caméra : un second s'ouvre sans elle.
+- Si la webcam n'est pas installée ou ne démarre pas, RiotDroid s'ouvre quand même, sans caméra, avec un message `⚠` qui dit ce qui ne va pas.
+
+### Pas encore essayé sur un vrai Windows
+
+Un premier essai a montré que l'émulateur voit une webcam virtuelle et que l'appareil photo d'Android affiche son image. La caméra actuelle, elle, reste à essayer, en particulier :
+
+- le scan d'un vrai QR code par Riot Mobile ;
+- la position du cadre avec plusieurs écrans ou une mise à l'échelle (125 %, 150 %) ;
+- la disparition du cadre et de la webcam à la fermeture (fenêtre, Ctrl+C, console) ;
+- un second RiotDroid lancé en même temps, ou une autre webcam virtuelle active ;
+- le refus de la demande de droits, la mise à jour et le retrait de la webcam.
+
+### Tu avais utilisé la caméra avec OBS ?
+
+RiotDroid ne se sert plus d'OBS. Si une ancienne version l'a utilisé, il reste dans OBS une collection de scènes et un profil nommés « RiotDroid » : supprime-les (menus **Collection de scènes** et **Profil** : sélectionne « RiotDroid », puis **Supprimer**). La ligne `obs_path` de `config.toml`, si tu l'avais ajoutée, est ignorée : tu peux l'effacer.
 
 ## Configuration
 
@@ -193,5 +228,6 @@ gpu = "swiftshader_indirect"
 ## Désinstallation
 
 1. Ferme RiotDroid (`riotdroid stop` si un émulateur tourne encore).
-2. Supprime le dossier `%LOCALAPPDATA%\RiotDroid` (SDK, image système et appareil virtuel, avec les données de tous les comptes).
-3. Supprime si présent `%APPDATA%\RiotDroid` (configuration et liste des comptes), `riotdroid.exe` et les raccourcis « RiotDroid » du bureau.
+2. Si tu as installé la webcam : `riotdroid camera desinstaller` (droits administrateur), **avant** de supprimer `riotdroid.exe`. Les fichiers encore utilisés par Windows sont supprimés au prochain redémarrage.
+3. Supprime le dossier `%LOCALAPPDATA%\RiotDroid` (SDK, image système et appareil virtuel, avec les données de tous les comptes).
+4. Supprime si présent `%APPDATA%\RiotDroid` (configuration et liste des comptes), `riotdroid.exe` et les raccourcis « RiotDroid » du bureau.
