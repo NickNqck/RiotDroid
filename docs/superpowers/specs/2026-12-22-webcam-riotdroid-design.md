@@ -1,6 +1,6 @@
 # Webcam RiotDroid : la zone autour de la souris comme caméra de Riot Mobile
 
-État : à valider par NickNqck. Remplace la partie caméra de la v2 (OBS).
+État : validée par NickNqck le 22/12/2026. Remplace la partie caméra de la v2 (OBS).
 
 ## But
 
