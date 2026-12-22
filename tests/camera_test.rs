@@ -1,7 +1,9 @@
 use riotdroid::camera::*;
 use riotdroid::config::Config;
 use riotdroid::runner::{FakeRunner, Output};
+use std::io::{self, Cursor, Read};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 const WINDOWS_LIST: &str = "List of web cameras connected to the computer:\n\
  Camera 'DroidCam Source 3' can be specified by label as 'webcam0' or by id as '\\\\?\\root#media' and will use pixel format 'BGR3'\r\n\
@@ -83,13 +85,6 @@ fn camera_off_does_nothing() {
     assert!(r.calls().is_empty());
 }
 
-#[test]
-fn camera_not_yet_available_gives_no_camera_without_any_call() {
-    let r = FakeRunner::new();
-    assert!(prepare_camera(&r, &Config::default()).is_none());
-    assert!(r.calls().is_empty());
-}
-
 /// Seul test qui touche la caméra globale (partagée entre les tests).
 #[test]
 fn global_release_closes_only_once() {
@@ -107,4 +102,120 @@ fn global_release_closes_only_once() {
     release_active_camera();
     release_active_camera();
     assert_eq!(closes.load(Ordering::SeqCst), 1);
+}
+
+fn ready(text: &str) -> Result<(), String> {
+    wait_ready(
+        Cursor::new(text.as_bytes().to_vec()),
+        Duration::from_secs(2),
+    )
+}
+
+#[test]
+fn wait_ready_accepts_pret() {
+    assert_eq!(ready("PRET\r\n"), Ok(()));
+    assert_eq!(ready("PRET\n"), Ok(()));
+}
+
+#[test]
+fn wait_ready_gives_helper_error() {
+    assert_eq!(
+        ready("ERREUR Windows 11 est nécessaire pour la caméra.\n"),
+        Err("Windows 11 est nécessaire pour la caméra.".to_string())
+    );
+}
+
+#[test]
+fn wait_ready_when_helper_dies() {
+    assert_eq!(
+        ready(""),
+        Err("L'assistant de la caméra s'est arrêté.".to_string())
+    );
+}
+
+#[test]
+fn wait_ready_rejects_an_unknown_line() {
+    assert_eq!(
+        ready("bonjour\n"),
+        Err("L'assistant de la caméra ne répond pas.".to_string())
+    );
+}
+
+/// Lecteur qui ne rend rien avant longtemps.
+struct Silent;
+
+impl Read for Silent {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        std::thread::sleep(Duration::from_secs(10));
+        Ok(0)
+    }
+}
+
+#[test]
+fn wait_ready_times_out() {
+    let start = Instant::now();
+    assert_eq!(
+        wait_ready(Silent, Duration::from_millis(100)),
+        Err("L'assistant de la caméra ne répond pas.".to_string())
+    );
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn zone_is_clamped() {
+    for (zone, expected) in [(400, "400"), (50, "200"), (5000, "1000")] {
+        let cfg = Config {
+            camera_zone: zone,
+            ..Config::default()
+        };
+        assert_eq!(helper_args(&cfg), ["--zone", expected]);
+    }
+}
+
+#[test]
+fn missing_install_gives_no_camera() {
+    let empty = tempfile::TempDir::new().unwrap();
+    let r = FakeRunner::new();
+    for dir in [None, Some(empty.path())] {
+        assert!(prepare_camera_with(&r, &Config::default(), dir, &|_| {}, &Instant::now).is_none());
+    }
+    assert!(r.calls().is_empty());
+}
+
+#[test]
+fn outdated_install_gives_no_camera() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(dir.path().join("RiotDroidCam.dll"), b"ancienne").unwrap();
+    let r = FakeRunner::new();
+    let dir = Some(dir.path());
+    assert!(prepare_camera_with(&r, &Config::default(), dir, &|_| {}, &Instant::now).is_none());
+    assert!(r.calls().is_empty());
+}
+
+#[cfg(unix)]
+fn piped(program: &str, args: &[&str]) -> std::process::Child {
+    std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn close_helper_closes_stdin_first() {
+    // `cat` s'arrête seul dès la fin de son entrée.
+    let start = Instant::now();
+    close_helper(piped("cat", &[]), Duration::from_secs(10));
+    assert!(start.elapsed() < Duration::from_secs(1));
+
+    // `sleep` ignore son entrée : il est tué après l'attente.
+    let child = piped("sleep", &["60"]);
+    let process = Path::new("/proc").join(child.id().to_string());
+    let start = Instant::now();
+    close_helper(child, Duration::from_millis(300));
+    assert!(start.elapsed() >= Duration::from_millis(300));
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(!process.exists());
 }

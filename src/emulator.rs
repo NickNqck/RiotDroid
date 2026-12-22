@@ -50,6 +50,8 @@ pub fn emulator_args(cfg: &Config) -> Vec<OsString> {
             webcam.clone(),
             "-camera-front".to_string(),
             webcam.clone(),
+            // Un instantané pris sans caméra ne doit pas être repris.
+            "-no-snapshot".to_string(),
         ]);
     }
     args.into_iter().map(OsString::from).collect()

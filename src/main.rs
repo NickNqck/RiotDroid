@@ -314,7 +314,8 @@ fn run(account: Option<&str>) -> i32 {
         };
         // Ctrl+C ou fermeture de la console : arrête notre appareil virtuel (sans
         // effet s'il ne tourne pas, ni si adb n'est pas encore installé), ferme
-        // la caméra, puis quitte avec le code habituel 130.
+        // la caméra (l'assistant, lancé sans console, ne reçoit pas Ctrl+C),
+        // puis quitte avec le code habituel 130.
         let handler_cfg = cfg.clone();
         if let Err(e) = ctrlc::set_handler(move || {
             if let Err(e) = emulator::stop_if_installed(&SystemRunner, &handler_cfg) {

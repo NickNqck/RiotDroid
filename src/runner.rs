@@ -53,6 +53,13 @@ pub trait CommandRunner {
         env: &[(&str, &OsStr)],
         log: Option<&Path>,
     ) -> anyhow::Result<Child>;
+
+    /// Lance le programme en arrière-plan, sans console, entrée et sortie
+    /// standard redirigées vers l'appelant (stderr ignoré). Fermer son entrée
+    /// lui dit de s'arrêter : aucun autre processus n'en hérite.
+    fn spawn_piped(&self, program: &Path, _args: &[&OsStr]) -> anyhow::Result<Child> {
+        Err(anyhow!("spawn_piped indisponible : {}", program.display()))
+    }
 }
 
 /// Implémentation réelle basée sur `std::process::Command`.
@@ -173,6 +180,16 @@ impl CommandRunner for SystemRunner {
         cmd.stdin(Stdio::null())
             .stdout(out)
             .stderr(err)
+            .spawn()
+            .with_context(|| format!("Impossible de lancer {}", program.display()))
+    }
+
+    fn spawn_piped(&self, program: &Path, args: &[&OsStr]) -> anyhow::Result<Child> {
+        let mut cmd = build(program, args, &[]);
+        no_window(&mut cmd);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn()
             .with_context(|| format!("Impossible de lancer {}", program.display()))
     }
@@ -311,6 +328,13 @@ impl CommandRunner for FakeRunner {
         self.record_and_match(program, args)?;
         Err(anyhow!(
             "FakeRunner ne peut pas créer de vrai processus (spawn)"
+        ))
+    }
+
+    fn spawn_piped(&self, program: &Path, args: &[&OsStr]) -> anyhow::Result<Child> {
+        self.record_and_match(program, args)?;
+        Err(anyhow!(
+            "FakeRunner ne peut pas créer de vrai processus (spawn_piped)"
         ))
     }
 }

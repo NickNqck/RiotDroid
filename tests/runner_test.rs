@@ -144,3 +144,22 @@ fn spawn_redirects_output_to_log_and_truncates() {
     assert!(text.contains("sortie") && text.contains("erreur"), "{text}");
     assert!(!text.contains("ancien"), "{text}");
 }
+
+#[cfg(unix)]
+#[test]
+fn spawn_piped_redirects_input_and_output() {
+    use std::io::{Read, Write};
+    let mut child = SystemRunner
+        .spawn_piped(Path::new("cat"), &[])
+        .expect("cat lancé");
+    child.stdin.take().unwrap().write_all(b"PRET\n").unwrap();
+    let mut text = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    child.wait().unwrap();
+    assert_eq!(text, "PRET\n");
+}

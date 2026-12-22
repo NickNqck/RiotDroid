@@ -1,17 +1,40 @@
 //! Caméra de Riot Mobile : détection de la webcam « RiotDroid Camera » et sa
 //! libération à la fin.
 
+use crate::camera_install::{self, InstallState, HELPER_NAME};
 use crate::config::Config;
+use crate::emulator::wait_or_kill_within;
 use crate::runner::CommandRunner;
 use crate::sdk::SdkPaths;
 use crate::setup::{env_refs, sdk_env};
-use std::ffi::OsStr;
-use std::sync::{Mutex, PoisonError};
+use std::ffi::{OsStr, OsString};
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+use std::process::Child;
+use std::sync::{mpsc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Début du nom de la webcam de RiotDroid (Windows y ajoute un suffixe).
 const WEBCAM_NAME: &str = "RiotDroid Camera";
 
-const NOT_AVAILABLE_WARNING: &str = "Caméra pas encore disponible.";
+const MISSING_WARNING: &str =
+    "Caméra non installée : lance « riotdroid camera installer » pour scanner les QR codes.";
+const OUTDATED_WARNING: &str = "Caméra à mettre à jour : relance « riotdroid camera installer ».";
+const NOT_SEEN_WARNING: &str =
+    "La webcam RiotDroid n'apparaît pas dans l'émulateur. Relance « riotdroid camera installer ».";
+const READY_TEXT: &str =
+    "Caméra : pose la souris sur le QR code, le cadre vert montre ce que voit Riot Mobile.";
+
+const HELPER_STOPPED: &str = "L'assistant de la caméra s'est arrêté.";
+const HELPER_SILENT: &str = "L'assistant de la caméra ne répond pas.";
+
+/// Attente de la ligne « PRET » de l'assistant.
+const READY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Recherche de la webcam dans l'émulateur : durée et intervalle.
+const DETECT_TIMEOUT: Duration = Duration::from_secs(5);
+const DETECT_INTERVAL: Duration = Duration::from_millis(500);
+/// Délai laissé à l'assistant pour s'arrêter avant d'être tué.
+const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 /// Webcams listées par `emulator -webcam-list` : (label `webcamN`, nom). Deux
 /// formats de ligne sont lus, les autres lignes sont ignorées :
@@ -96,12 +119,116 @@ fn warn(text: &str) {
     eprintln!("⚠ {text}");
 }
 
-/// Prépare la caméra de Riot Mobile. Elle n'est pas encore disponible :
-/// avertissement si `camera = true`, et toujours `None`. La caméra n'arrête
-/// jamais RiotDroid.
-pub fn prepare_camera(_r: &dyn CommandRunner, cfg: &Config) -> Option<ActiveCamera> {
-    if cfg.camera {
-        warn(NOT_AVAILABLE_WARNING);
+/// Arguments de l'assistant : `--zone <côté>`, ramené entre 200 et 1000.
+pub fn helper_args(cfg: &Config) -> Vec<OsString> {
+    vec![
+        "--zone".into(),
+        cfg.camera_zone.clamp(200, 1000).to_string().into(),
+    ]
+}
+
+/// Attend la première ligne de l'assistant : « PRET », ou « ERREUR <texte> »
+/// dont le texte est rendu. La lecture se fait dans un fil à part : un
+/// assistant muet ne bloque pas plus de `timeout`.
+pub fn wait_ready(out: impl Read + Send + 'static, timeout: Duration) -> Result<(), String> {
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = Vec::new();
+        // Une erreur de lecture vaut une fin de flux : la ligne reste vide.
+        let _ = BufReader::new(out).read_until(b'\n', &mut line);
+        // Personne n'écoute plus après le délai.
+        let _ = send.send(String::from_utf8_lossy(&line).trim().to_string());
+    });
+    let line = receive
+        .recv_timeout(timeout)
+        .map_err(|_| HELPER_SILENT.to_string())?;
+    match line.as_str() {
+        "PRET" => Ok(()),
+        "" => Err(HELPER_STOPPED.to_string()),
+        other => Err(other
+            .strip_prefix("ERREUR ")
+            .unwrap_or(HELPER_SILENT)
+            .to_string()),
     }
-    None
+}
+
+/// Arrête l'assistant : la fermeture de son entrée le lui demande, et il est
+/// tué s'il tourne encore après `wait`.
+pub fn close_helper(mut child: Child, wait: Duration) {
+    drop(child.stdin.take());
+    wait_or_kill_within(&mut child, wait);
+}
+
+/// Prépare la caméra de Riot Mobile. La caméra n'arrête jamais RiotDroid : un
+/// échec donne un avertissement et `None`.
+pub fn prepare_camera(r: &dyn CommandRunner, cfg: &Config) -> Option<ActiveCamera> {
+    let dir = camera_install::install_dir();
+    prepare_camera_with(r, cfg, dir.as_deref(), &std::thread::sleep, &Instant::now)
+}
+
+/// Comme `prepare_camera`, avec le dossier d'installation et l'horloge fournis.
+pub fn prepare_camera_with(
+    r: &dyn CommandRunner,
+    cfg: &Config,
+    dir: Option<&Path>,
+    sleep: &dyn Fn(Duration),
+    now: &dyn Fn() -> Instant,
+) -> Option<ActiveCamera> {
+    if !cfg.camera {
+        return None;
+    }
+    let installed = dir.map(|dir| (dir, camera_install::state(dir)));
+    let dir = match installed {
+        Some((dir, InstallState::Ready)) => dir,
+        Some((_, InstallState::Outdated)) => {
+            warn(OUTDATED_WARNING);
+            return None;
+        }
+        Some((_, InstallState::Missing)) | None => {
+            warn(MISSING_WARNING);
+            return None;
+        }
+    };
+    match start_camera(r, cfg, &dir.join(HELPER_NAME), sleep, now) {
+        Ok(webcam) => {
+            println!("{READY_TEXT}");
+            Some(ActiveCamera::new(webcam, Box::new(release_active_camera)))
+        }
+        Err(text) => {
+            warn(&text);
+            release_active_camera();
+            None
+        }
+    }
+}
+
+/// Lance l'assistant, l'enregistre aussitôt pour qu'il soit fermé même sur
+/// Ctrl+C, puis rend la webcam vue par l'émulateur.
+fn start_camera(
+    r: &dyn CommandRunner,
+    cfg: &Config,
+    helper: &Path,
+    sleep: &dyn Fn(Duration),
+    now: &dyn Fn() -> Instant,
+) -> Result<String, String> {
+    let args = helper_args(cfg);
+    let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
+    let mut child = r
+        .spawn_piped(helper, &args)
+        .map_err(|e| format!("Caméra impossible à lancer : {e:#}"))?;
+    let out = child.stdout.take();
+    register_active_camera(Box::new(move || close_helper(child, CLOSE_WAIT)));
+    let out = out.ok_or(HELPER_SILENT)?;
+    wait_ready(out, READY_TIMEOUT)?;
+    let deadline = now() + DETECT_TIMEOUT;
+    loop {
+        // Une erreur de l'émulateur vaut « pas encore vue ».
+        if let Ok(Some(webcam)) = detect_webcam(r, cfg) {
+            return Ok(webcam);
+        }
+        if now() >= deadline {
+            return Err(NOT_SEEN_WARNING.to_string());
+        }
+        sleep(DETECT_INTERVAL);
+    }
 }
