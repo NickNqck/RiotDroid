@@ -4,7 +4,8 @@
 use crate::accounts::Registry;
 use crate::camera_install;
 use crate::config::Config;
-use crate::emulator;
+use crate::emulator::{self, EXIT_WAIT};
+use crate::java;
 use crate::runner::CommandRunner;
 use crate::sdk::SdkPaths;
 use crate::shortcut::{
@@ -14,7 +15,7 @@ use anyhow::bail;
 use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Désinstalleur posé à côté de `riotdroid.exe` : sa présence marque la copie
 /// installée.
@@ -31,8 +32,7 @@ if ($env:RIOTDROID_ADD -eq '1') { $parts = @($env:RIOTDROID_DIR) + $parts }
 $k.SetValue('Path', ($parts -join ';'), 'ExpandString')
 [Environment]::SetEnvironmentVariable('RIOTDROID_SIGNAL', $null, 'User')"#;
 
-/// Essais d'effacement : l'émulateur met un moment à rendre ses fichiers.
-const ERASE_TRIES: u32 = 10;
+/// Pause entre deux essais d'effacement.
 const ERASE_PAUSE: Duration = Duration::from_millis(500);
 
 /// Dossier de `exe` s'il a été posé par l'installateur.
@@ -175,8 +175,12 @@ pub fn before_uninstall_with(
     if let Some(data) = erase {
         // Le serveur adb, lancé depuis le SDK, empêcherait de l'effacer. S'il
         // reste, l'effacement le signalera.
+        // Un SDK extérieur n'est pas effacé : son serveur est laissé.
+        let ours = [&data.local, &data.roaming]
+            .iter()
+            .any(|dir| cfg.sdk_dir.starts_with(dir));
         let adb = SdkPaths::new(&cfg.sdk_dir).adb;
-        if adb.is_file() {
+        if ours && adb.is_file() {
             let _ = r.run(&adb, &[OsStr::new("kill-server")], &[]);
         }
         for dir in [&data.local, &data.roaming] {
@@ -184,26 +188,68 @@ pub fn before_uninstall_with(
         }
         // Vérifié après l'effacement : tout ce qui reste est ailleurs.
         if cfg.sdk_dir.exists() && !cfg.sdk_dir.starts_with(&data.local) {
-            warnings.push(format!(
-                "Le dossier Android « {} » est en dehors de RiotDroid : il a été gardé. \
-                 Supprime-le toi-même si tu n'en as plus besoin.",
-                cfg.sdk_dir.display()
-            ));
+            warnings.push(external_sdk_warning(cfg));
         }
     }
     warnings
 }
 
+/// Le SDK hors de RiotDroid est gardé, avec l'appareil virtuel et ses comptes.
+fn external_sdk_warning(cfg: &Config) -> String {
+    let mut text = format!(
+        "Le dossier Android « {} » est en dehors de RiotDroid : il a été gardé, et il contient \
+         encore les données des comptes (connexions Riot).",
+        cfg.sdk_dir.display()
+    );
+    let java = java::private_home(cfg);
+    // La marque distingue le Java de RiotDroid d'un « java » de l'utilisateur.
+    if java.join(java::MARKER).is_file() {
+        text.push_str(&format!(
+            " Le Java de RiotDroid, « {} », à côté, est gardé aussi.",
+            java.display()
+        ));
+    }
+    text.push_str(" Supprime-les toi-même si tu n'en as plus besoin.");
+    text
+}
+
+/// Avertissement du retrait quand `config.toml` ne se lit pas.
+pub fn unreadable_config_warning(error: &anyhow::Error, erase: bool) -> String {
+    let mut text = format!("{error:#}");
+    if erase {
+        text.push_str(
+            "\nUn emplacement personnalisé d'Android (sdk_dir) n'a pas pu être lu : \
+             des données peuvent y rester.",
+        );
+    }
+    text
+}
+
 /// Efface `dir` et son contenu ; absent = Ok.
 fn erase_folder(dir: &Path) -> anyhow::Result<()> {
-    let mut tries = 1;
+    erase_folder_with(
+        dir,
+        &|d| std::fs::remove_dir_all(d),
+        &std::thread::sleep,
+        &Instant::now,
+    )
+}
+
+/// Comme `erase_folder`, avec l'effacement et l'horloge fournis. Réessaie aussi
+/// longtemps que l'émulateur peut mettre à se fermer et à rendre ses fichiers.
+pub fn erase_folder_with(
+    dir: &Path,
+    remove: &dyn Fn(&Path) -> std::io::Result<()>,
+    sleep: &dyn Fn(Duration),
+    now: &dyn Fn() -> Instant,
+) -> anyhow::Result<()> {
+    let deadline = now() + EXIT_WAIT;
     loop {
-        match std::fs::remove_dir_all(dir) {
+        match remove(dir) {
             Ok(()) => return Ok(()),
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(e) if tries == ERASE_TRIES => bail!("{} : {e}", dir.display()),
-            Err(_) => std::thread::sleep(ERASE_PAUSE),
+            Err(e) if now() >= deadline => bail!("{} : {e}", dir.display()),
+            Err(_) => sleep(ERASE_PAUSE),
         }
-        tries += 1;
     }
 }

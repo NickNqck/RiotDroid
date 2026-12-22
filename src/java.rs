@@ -12,7 +12,7 @@ pub const JAVA_SHA256: &str = "e15ee1e54a5a3b38027a09cedfa87bc3348d7dd3ce50866dd
 
 /// Fichier posé dans le dossier de Java : seul un dossier qui le contient (ou
 /// vide) est remplacé, `sdk_dir` pouvant être voisin d'un « java » de l'utilisateur.
-const MARKER: &str = ".riotdroid";
+pub(crate) const MARKER: &str = ".riotdroid";
 
 /// `<parent de sdk_dir>/java`.
 pub fn private_home(cfg: &Config) -> PathBuf {

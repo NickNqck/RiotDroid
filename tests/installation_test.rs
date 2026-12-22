@@ -1,11 +1,15 @@
 use riotdroid::accounts::{Account, Registry};
 use riotdroid::camera_install::{DLL_NAME, HELPER_NAME};
 use riotdroid::config::Config;
+use riotdroid::emulator::EXIT_WAIT;
 use riotdroid::installation::*;
 use riotdroid::runner::{FakeRunner, Output};
 use riotdroid::sdk::SdkPaths;
 use riotdroid::shortcut::*;
+use std::cell::Cell;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 fn out(status: i32, stdout: &str) -> Output {
@@ -227,6 +231,91 @@ fn uninstall_erases_only_the_two_folders() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     let sdk = pc.cfg.sdk_dir.to_string_lossy();
     assert!(warnings[0].contains(&*sdk), "{warnings:?}");
+    assert!(warnings[0].contains("données des comptes"), "{warnings:?}");
+    assert!(!warnings[0].contains("Java"), "{warnings:?}");
+}
+
+#[test]
+fn external_sdk_warning_mentions_the_private_java_beside_it() {
+    let mut pc = pc();
+    pc.cfg.sdk_dir = pc.other.join("sdk");
+    file(&pc.cfg.sdk_dir.join("temoin"));
+    let java = pc.other.join("java");
+    file(&java.join(".riotdroid"));
+    let r = FakeRunner::new();
+    powershell_ok(&r, "");
+    let warnings = uninstall(&pc, &r, &accounts(&[]), true);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains(&*java.to_string_lossy()),
+        "{warnings:?}"
+    );
+    assert!(java.join(".riotdroid").is_file());
+}
+
+#[test]
+fn adb_server_is_left_alone_for_an_external_sdk() {
+    let mut pc = pc();
+    pc.cfg.sdk_dir = pc.other.join("sdk");
+    file(&SdkPaths::new(&pc.cfg.sdk_dir).adb);
+    let r = FakeRunner::new();
+    powershell_ok(&r, "");
+    r.expect("adb", &["devices"], out(0, "List of devices attached\n"));
+    r.expect("adb", &["kill-server"], out(0, ""));
+    uninstall(&pc, &r, &accounts(&[]), true);
+    assert!(r.calls().iter().all(|(_, args)| args[0] != "kill-server"));
+}
+
+/// Efface avec une fausse horloge : le dossier reste bloqué pendant `locked`.
+fn erase_locked_for(locked: Duration) -> (anyhow::Result<()>, Duration) {
+    let start = Instant::now();
+    let elapsed = Cell::new(Duration::ZERO);
+    let remove = |_: &Path| {
+        if elapsed.get() < locked {
+            Err(std::io::Error::from(ErrorKind::PermissionDenied))
+        } else {
+            Ok(())
+        }
+    };
+    let sleep = |d: Duration| elapsed.set(elapsed.get() + d);
+    let now = || start + elapsed.get();
+    let done = erase_folder_with(Path::new("donnees"), &remove, &sleep, &now);
+    (done, elapsed.get())
+}
+
+#[test]
+fn erase_waits_as_long_as_the_emulator_may_take_to_exit() {
+    let (done, _) = erase_locked_for(EXIT_WAIT - Duration::from_secs(1));
+    done.unwrap();
+}
+
+#[test]
+fn erase_gives_up_after_the_deadline() {
+    let (done, waited) = erase_locked_for(Duration::from_secs(3600));
+    let e = format!("{:#}", done.unwrap_err());
+    assert!(e.contains("donnees"), "{e}");
+    assert!(waited >= EXIT_WAIT && waited < EXIT_WAIT + Duration::from_secs(2));
+}
+
+#[test]
+fn erase_does_not_wait_when_nothing_is_locked() {
+    let (done, waited) = erase_locked_for(Duration::ZERO);
+    done.unwrap();
+    assert_eq!(waited, Duration::ZERO);
+}
+
+#[test]
+fn unreadable_config_warns_about_a_custom_sdk_only_when_erasing() {
+    let error = anyhow::anyhow!("Configuration invalide : config.toml");
+    let erasing = unreadable_config_warning(&error, true);
+    assert!(erasing.contains("config.toml"), "{erasing}");
+    assert!(
+        erasing.contains("des données peuvent y rester"),
+        "{erasing}"
+    );
+    let keeping = unreadable_config_warning(&error, false);
+    assert!(keeping.contains("config.toml"), "{keeping}");
+    assert!(!keeping.contains("peuvent y rester"), "{keeping}");
 }
 
 #[test]

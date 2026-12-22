@@ -8,7 +8,9 @@ use riotdroid::camera_install;
 use riotdroid::config::{default_config_path, Config};
 use riotdroid::doctor::{run_doctor, Check};
 use riotdroid::emulator;
-use riotdroid::installation::{after_install, before_uninstall, After, DataDirs};
+use riotdroid::installation::{
+    after_install, before_uninstall, unreadable_config_warning, After, DataDirs,
+};
 use riotdroid::instance::{instance_path, join, Role};
 use riotdroid::menu::{self, select_named, Selection};
 use riotdroid::prerequis::Ready;
@@ -227,7 +229,7 @@ fn installation_removal(erase: bool) -> i32 {
     let mut warnings = Vec::new();
     // Rien ne bloque la désinstallation : illisible, on continue sans.
     let cfg = Config::load_or_default(&default_config_path()).unwrap_or_else(|e| {
-        warnings.push(format!("{e:#}"));
+        warnings.push(unreadable_config_warning(&e, erase));
         Config::default()
     });
     let reg = registry_path()
