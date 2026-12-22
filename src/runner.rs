@@ -53,17 +53,6 @@ pub trait CommandRunner {
         env: &[(&str, &OsStr)],
         log: Option<&Path>,
     ) -> anyhow::Result<Child>;
-
-    /// Lance le programme en arrière-plan dans le dossier `cwd`, sans attendre,
-    /// sorties ignorées. Contrairement à `spawn`, la fenêtre du programme n'est
-    /// pas cachée (OBS a la sienne).
-    fn spawn_in(
-        &self,
-        program: &Path,
-        args: &[&OsStr],
-        env: &[(&str, &OsStr)],
-        cwd: &Path,
-    ) -> anyhow::Result<Child>;
 }
 
 /// Implémentation réelle basée sur `std::process::Command`.
@@ -187,22 +176,6 @@ impl CommandRunner for SystemRunner {
             .spawn()
             .with_context(|| format!("Impossible de lancer {}", program.display()))
     }
-
-    fn spawn_in(
-        &self,
-        program: &Path,
-        args: &[&OsStr],
-        env: &[(&str, &OsStr)],
-        cwd: &Path,
-    ) -> anyhow::Result<Child> {
-        build(program, args, env)
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .with_context(|| format!("Impossible de lancer {}", program.display()))
-    }
 }
 
 struct Expectation {
@@ -224,7 +197,6 @@ pub struct FakeRunner {
     stdins: Mutex<Vec<String>>,
     spawns: Mutex<Vec<SpawnInfo>>,
     run_envs: Mutex<Vec<Vec<(String, OsString)>>>,
-    spawn_in_cwds: Mutex<Vec<PathBuf>>,
 }
 
 impl FakeRunner {
@@ -261,11 +233,6 @@ impl FakeRunner {
     /// Journal et environnement reçus par chaque `spawn`, dans l'ordre.
     pub fn spawn_infos(&self) -> Vec<SpawnInfo> {
         self.spawns.lock().unwrap().clone()
-    }
-
-    /// Dossier de travail reçu par chaque `spawn_in`, dans l'ordre.
-    pub fn spawn_in_cwds(&self) -> Vec<PathBuf> {
-        self.spawn_in_cwds.lock().unwrap().clone()
     }
 
     fn record_and_match(&self, program: &Path, args: &[&OsStr]) -> anyhow::Result<Output> {
@@ -340,20 +307,6 @@ impl CommandRunner for FakeRunner {
         self.record_and_match(program, args)?;
         Err(anyhow!(
             "FakeRunner ne peut pas créer de vrai processus (spawn)"
-        ))
-    }
-
-    fn spawn_in(
-        &self,
-        program: &Path,
-        args: &[&OsStr],
-        _env: &[(&str, &OsStr)],
-        cwd: &Path,
-    ) -> anyhow::Result<Child> {
-        self.spawn_in_cwds.lock().unwrap().push(cwd.to_path_buf());
-        self.record_and_match(program, args)?;
-        Err(anyhow!(
-            "FakeRunner ne peut pas créer de vrai processus (spawn_in)"
         ))
     }
 }

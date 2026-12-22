@@ -190,7 +190,7 @@ fn warning_does_not_stop_setup() {
         vec![
             Check::Ok("ok".into()),
             Check::Warn {
-                what: "OBS Studio introuvable".into(),
+                what: "Avertissement".into(),
                 fix: "x".into(),
             },
         ]
@@ -312,15 +312,6 @@ fn licenses_use_inherited_stdio_runner() {
             l: Option<&Path>,
         ) -> anyhow::Result<Child> {
             self.inner.spawn(p, a, e, l)
-        }
-        fn spawn_in(
-            &self,
-            p: &Path,
-            a: &[&OsStr],
-            e: &[(&str, &OsStr)],
-            c: &Path,
-        ) -> anyhow::Result<Child> {
-            self.inner.spawn_in(p, a, e, c)
         }
     }
     let _: Option<PathBuf> = None;
@@ -638,15 +629,6 @@ impl CommandRunner for Recorder {
         l: Option<&Path>,
     ) -> anyhow::Result<Child> {
         self.inner.spawn(p, a, e, l)
-    }
-    fn spawn_in(
-        &self,
-        p: &Path,
-        a: &[&OsStr],
-        e: &[(&str, &OsStr)],
-        c: &Path,
-    ) -> anyhow::Result<Child> {
-        self.inner.spawn_in(p, a, e, c)
     }
 }
 

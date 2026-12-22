@@ -558,7 +558,7 @@ fn reused_emulator_with_camera_is_reported() {
         &*r,
         &cfg,
         &|_| {
-            // Instance OBS inutile : déjà libérée avant la fenêtre.
+            // Caméra inutile : déjà libérée avant la fenêtre.
             assert_eq!(released.borrow().as_ref().unwrap().get(), Some(0));
             Ok(())
         },

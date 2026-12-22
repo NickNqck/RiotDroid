@@ -88,10 +88,7 @@ fn gpu_defaults_to_host_and_can_be_overridden() {
 fn camera_defaults() {
     let c = Config::default();
     assert!(c.camera);
-    assert_eq!(
-        c.obs_path,
-        std::path::PathBuf::from(r"C:\Program Files\obs-studio\bin\64bit\obs64.exe")
-    );
+    assert_eq!(c.camera_zone, 400);
     assert_eq!(c.camera_webcam, None);
 }
 
@@ -99,10 +96,20 @@ fn camera_defaults() {
 fn camera_options_can_be_overridden() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
-    std::fs::write(&path, "camera = false\nobs_path = \"D:\\\\obs64.exe\"\n").unwrap();
+    std::fs::write(&path, "camera = false\ncamera_zone = 600\n").unwrap();
     let c = Config::load_or_default(&path).unwrap();
     assert!(!c.camera);
-    assert_eq!(c.obs_path, std::path::PathBuf::from("D:\\obs64.exe"));
+    assert_eq!(c.camera_zone, 600);
+}
+
+#[test]
+fn old_obs_path_is_ignored_and_zone_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "obs_path = 'D:\\obs64.exe'\n").unwrap();
+    let c = Config::load_or_default(&path).unwrap();
+    assert!(c.camera);
+    assert_eq!(c.camera_zone, 400);
 }
 
 #[test]

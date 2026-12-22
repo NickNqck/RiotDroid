@@ -257,14 +257,14 @@ fn run(account: Option<&str>) -> i32 {
         };
         // Ctrl+C ou fermeture de la console : arrête notre appareil virtuel (sans
         // effet s'il ne tourne pas, ni si adb n'est pas encore installé), ferme
-        // l'instance OBS de RiotDroid, puis quitte avec le code habituel 130.
+        // la caméra, puis quitte avec le code habituel 130.
         let handler_cfg = cfg.clone();
         if let Err(e) = ctrlc::set_handler(move || {
             if let Err(e) = emulator::stop_if_installed(&SystemRunner, &handler_cfg) {
                 eprintln!("✘ Arrêt de l'émulateur impossible : {e:#}");
             }
-            // `exit` ne détruit pas la caméra : fermeture de l'instance OBS et
-            // remise du choix de l'utilisateur, comme à la fermeture normale.
+            // `exit` ne détruit pas la caméra : elle est fermée ici, comme à la
+            // fermeture normale.
             camera::release_active_camera();
             std::process::exit(130);
         }) {

@@ -104,7 +104,7 @@ pub fn run_all_with(
     let child = start(r, start_cfg)?;
     if let Some(text) = reuse_warning(camera.is_some(), child.is_some()) {
         eprintln!("⚠ {text}");
-        // L'émulateur réutilisé n'a pas la caméra : l'instance OBS ne servirait
+        // L'émulateur réutilisé n'a pas la caméra : elle ne servirait
         // à rien pendant cette session, elle est fermée tout de suite.
         drop(camera.take());
     }

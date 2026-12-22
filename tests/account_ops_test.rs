@@ -279,15 +279,6 @@ fn add_with_hook(
         ) -> anyhow::Result<std::process::Child> {
             self.inner.spawn(p, a, e, l)
         }
-        fn spawn_in(
-            &self,
-            p: &Path,
-            a: &[&std::ffi::OsStr],
-            e: &[(&str, &std::ffi::OsStr)],
-            c: &Path,
-        ) -> anyhow::Result<std::process::Child> {
-            self.inner.spawn_in(p, a, e, c)
-        }
     }
     let h = Hooked { inner: r, hook };
     add(&h, &cfg(), path, name, shortcut).unwrap_err()

@@ -17,7 +17,6 @@ const FIX_SVM: &str = "Active « SVM Mode » dans le BIOS de ta carte MSI (touch
 pub const FIX_HYPERVISOR: &str = "Lance en administrateur : `dism /online /enable-feature /featurename:HypervisorPlatform /all` puis redémarre.";
 const FIX_JAVA: &str =
     "Installe Java 17 ou plus récent et ajoute-le au PATH (ou définis JAVA_HOME).";
-pub const FIX_OBS: &str = "Installe OBS Studio (https://obsproject.com) ou indique son chemin dans `obs_path` de config.toml. Sans OBS, la caméra reste noire ; mets `camera = false` pour ne plus voir ce message.";
 const FIX_DISK: &str = "Libère au moins 15 Go sur le disque qui contient le SDK, ou change `sdk_dir` dans config.toml.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,12 +271,6 @@ pub fn run_doctor_with(
     });
     checks.push(check_java(r, java_home.as_deref()).0);
     checks.push(check_disk(r, cfg));
-    if cfg.camera && !cfg.obs_path.is_file() {
-        checks.push(Check::Warn {
-            what: "OBS Studio introuvable (caméra de Riot Mobile)".to_string(),
-            fix: FIX_OBS.to_string(),
-        });
-    }
     checks
 }
 
