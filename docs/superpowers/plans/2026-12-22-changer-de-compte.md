@@ -34,7 +34,7 @@
 
 **Files:**
 - Create: `src/instance.rs`, `tests/instance_test.rs`
-- Modify: `src/lib.rs`, `src/menu.rs` (dérivations de `Selection` : `Clone, Debug, PartialEq`)
+- Modify: `src/lib.rs`
 
 **Interfaces:**
 - Consumes: `menu::Selection`, `accounts::validate_name`.
