@@ -441,7 +441,7 @@ pub fn elevate(r: &dyn CommandRunner, exe: &Path, action: &str) -> anyhow::Resul
         bail!("Action inconnue : {action}");
     }
     let script = format!(
-        "$p = Start-Process -FilePath $env:RIOTDROID_EXE -ArgumentList 'camera','{action}','--eleve' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+        "$ErrorActionPreference='Stop'; $p = Start-Process -FilePath $env:RIOTDROID_EXE -ArgumentList 'camera','{action}','--eleve' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
     );
     let program = system_program(
         system_dirs::system32(),

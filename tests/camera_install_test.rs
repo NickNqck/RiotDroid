@@ -363,7 +363,7 @@ fn elevate_passes_path_by_env() {
             [
                 "-NoProfile".to_string(),
                 "-Command".to_string(),
-                format!("$p = Start-Process -FilePath $env:RIOTDROID_EXE -ArgumentList 'camera','{action}','--eleve' -Verb RunAs -Wait -PassThru; exit $p.ExitCode")
+                format!("$ErrorActionPreference='Stop'; $p = Start-Process -FilePath $env:RIOTDROID_EXE -ArgumentList 'camera','{action}','--eleve' -Verb RunAs -Wait -PassThru; exit $p.ExitCode")
             ]
         );
     }
