@@ -101,7 +101,10 @@ fn type_in_field(h: &mut Harness<'_, App>, text: &str) {
 
 /// Le texte est entièrement dans la plus petite fenêtre.
 fn inside_window(h: &Harness<'_, App>, label: &str) -> bool {
-    let [width, height] = view::MIN_SIZE;
+    inside(h, label, view::MIN_SIZE)
+}
+
+fn inside(h: &Harness<'_, App>, label: &str, [width, height]: [f32; 2]) -> bool {
     let rect = h.get_by_label(label).rect();
     rect.min.x >= 0.0 && rect.min.y >= 0.0 && rect.max.x <= width && rect.max.y <= height
 }
@@ -559,21 +562,24 @@ fn help_is_whole_and_reachable() {
         (INSTALL, Event::InstallApp),
         ("Retour", Event::Cancel),
     ];
-    for app in [Some(false), Some(true)] {
+    let cases = SIZES
+        .into_iter()
+        .flat_map(|size| [(size, Some(false)), (size, Some(true))]);
+    for (size, app) in cases {
         for (button, event) in &buttons {
             let mut model = app_model(&["Test"], app);
             model.handle(Event::ShowHelp);
-            let mut h = harness(model);
+            let mut h = sized(size, model);
             assert!(!shows(&h, "Tes comptes"));
             assert!(!shows(&h, MISSING));
             for text in texts {
                 h.get_by_label(text).scroll_to_me();
                 h.run();
-                assert!(inside_window(&h, text), "{text}");
+                assert!(inside(&h, text, size), "{size:?} {text}");
             }
             h.get_by_label(button).scroll_to_me();
             h.run();
-            assert!(inside_window(&h, button), "{button}");
+            assert!(inside(&h, button, size), "{size:?} {button}");
             click(&mut h, button);
             assert_eq!(h.state().events, std::slice::from_ref(event));
         }
@@ -603,5 +609,23 @@ fn bottom_buttons_do_not_overlap() {
             let (a, b) = (h.get_by_label(label).rect(), h.get_by_label(other).rect());
             assert!(!a.intersect(b).is_positive(), "{label} {a} / {other} {b}");
         }
+    }
+}
+
+/// L'encadré en plus du pire cas : il prend de la place, mais tout reste
+/// atteignable.
+#[test]
+fn worst_case_with_the_missing_app_stays_usable() {
+    let (mut model, _) = worst_case();
+    model.facts.app = Some(false);
+    let mut h = harness(model);
+    assert!(one(&h, MISSING));
+    assert!(one(&h, INSTALL));
+    h.get_by_label(ADD).scroll_to_me();
+    h.run();
+    assert_above_footer(&h, ADD);
+    click(&mut h, ADD);
+    for label in ["Nom du compte", "Créer et ouvrir", "Annuler"] {
+        assert_above_footer(&h, label);
     }
 }

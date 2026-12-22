@@ -3,6 +3,7 @@
 
 use crate::accounts::accounts_path;
 use crate::apk;
+use crate::app;
 use crate::avd::{
     avd_complete, avd_dir, avd_home, has_user_data, patch_config_ini, uses_play_store,
     AVD_OVERRIDES,
@@ -205,7 +206,10 @@ fn offer_app(r: &dyn CommandRunner, cfg: &Config) {
         None => Ok(false),
     });
     match done {
-        Ok(true) => println!("Riot Mobile installé pour tous les comptes."),
+        Ok(true) => {
+            app::remember(cfg, true);
+            println!("Riot Mobile installé pour tous les comptes.");
+        }
         Ok(false) => eprintln!("⚠ Aucun fichier choisi. {LATER}"),
         Err(e) => eprintln!("⚠ Riot Mobile non installé : {e:#}\n  {LATER}"),
     }
@@ -426,4 +430,64 @@ fn patch_config(ini: &Path) -> anyhow::Result<()> {
             .with_context(|| format!("Impossible d'écrire {}", ini.display()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runner::FakeRunner;
+    use std::net::TcpListener;
+
+    fn out(stdout: &str) -> Output {
+        Output {
+            status: 0,
+            stdout: stdout.to_string(),
+            stderr: String::new(),
+        }
+    }
+
+    #[test]
+    fn app_installed_during_setup_is_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        // Port console pris et notre appareil au bout : l'émulateur est réutilisé.
+        let port = TcpListener::bind("127.0.0.1:0").unwrap();
+        let cfg = Config {
+            sdk_dir: dir.path().join("sdk"),
+            console_port: port.local_addr().unwrap().port(),
+            ..Config::default()
+        };
+        std::fs::create_dir_all(crate::avd::avd_dir(&cfg)).unwrap();
+        let apk = dir.path().join("riot.apk");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&apk).unwrap());
+        zip.start_file(
+            "AndroidManifest.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.finish().unwrap();
+
+        let r = FakeRunner::new();
+        r.expect("powershell", &[], out(apk.to_str().unwrap()));
+        let device = format!(
+            "List of devices attached\n{}\tdevice\n",
+            crate::emulator::serial(&cfg)
+        );
+        r.expect("adb.exe", &["devices"], out(&device));
+        r.expect("adb.exe", &["emu", "avd", "name"], out("riotdroid\nOK\n"));
+        r.expect("adb.exe", &["sys.boot_completed"], out("1\n"));
+        r.expect("adb.exe", &["install-multiple"], out("Success\n"));
+        r.expect(
+            "adb.exe",
+            &["pm", "list", "packages"],
+            out(&format!("package:{}\n", cfg.package)),
+        );
+
+        offer_app(&r, &cfg);
+
+        assert!(r
+            .calls()
+            .iter()
+            .any(|(_, a)| a.iter().any(|s| s == "install-multiple")));
+        assert_eq!(app::remembered(&cfg), Some(true));
+    }
 }
