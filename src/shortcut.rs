@@ -11,6 +11,9 @@ pub const EXE_ENV: &str = "RIOTDROID_EXE";
 /// Variable d'environnement qui porte le nom du compte au script PowerShell.
 pub const ACCOUNT_ENV: &str = "RIOTDROID_ACCOUNT";
 
+/// La fenêtre des comptes, posée à côté de `riotdroid.exe`.
+pub const WINDOW_PROGRAM: &str = "riotdroidw.exe";
+
 pub const SHORTCUT_NAME: &str = "RiotDroid.lnk";
 
 /// Script PowerShell du raccourci du menu : le chemin de l'exe arrive par la variable
@@ -99,13 +102,25 @@ pub(crate) fn detail(o: &crate::runner::Output) -> &str {
     }
 }
 
+/// Le programme qu'un raccourci ouvre : `riotdroidw.exe`, sans terminal, s'il est
+/// à côté de `exe` ; sinon `exe`.
+pub fn window_program(exe: &Path) -> PathBuf {
+    let window = exe.with_file_name(WINDOW_PROGRAM);
+    if window.is_file() {
+        window
+    } else {
+        exe.to_path_buf()
+    }
+}
+
 /// Crée (ou remplace) le raccourci du menu (`account` = `None`) ou d'un compte
-/// sur le bureau réel et renvoie son chemin.
+/// sur le bureau réel et renvoie son chemin. Il ouvre `window_program(exe)`.
 pub fn create_shortcut(
     r: &dyn CommandRunner,
     exe: &Path,
     account: Option<&str>,
 ) -> anyhow::Result<PathBuf> {
+    let exe = window_program(exe);
     let o = match account {
         None => powershell(r, SHORTCUT_SCRIPT, &[(EXE_ENV, exe.as_os_str())])?,
         Some(name) => {

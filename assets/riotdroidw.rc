@@ -1,0 +1,2 @@
+// riotdroidw.exe : mêmes icône et version que riotdroid.exe ; build.rs donne son nom.
+#include "riotdroid.rc"

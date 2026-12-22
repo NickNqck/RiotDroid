@@ -1,6 +1,7 @@
 1 ICON "riotdroid.ico"
 
-// Version de riotdroid.exe : les valeurs RD_* viennent de Cargo.toml (build.rs).
+// Version de riotdroid.exe et de riotdroidw.exe : les valeurs RD_* viennent de
+// build.rs (version de Cargo.toml, nom du programme).
 1 VERSIONINFO
 FILEVERSION RD_MAJEUR,RD_MINEUR,RD_CORRECTIF,0
 PRODUCTVERSION RD_MAJEUR,RD_MINEUR,RD_CORRECTIF,0
@@ -18,7 +19,7 @@ BEGIN
             VALUE "FileDescription", "RiotDroid"
             VALUE "FileVersion", RD_VERSION
             VALUE "LegalCopyright", "Copyright (c) 2026 NickNqck"
-            VALUE "OriginalFilename", "riotdroid.exe"
+            VALUE "OriginalFilename", RD_FICHIER
             VALUE "ProductName", "RiotDroid"
             VALUE "ProductVersion", RD_VERSION
         END

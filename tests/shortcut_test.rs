@@ -205,3 +205,38 @@ fn remove_menu_shortcut_only_targets_the_menu() {
     let e = format!("{:#}", remove_menu_shortcut(&r).unwrap_err());
     assert!(e.contains("Accès refusé"), "{e}");
 }
+
+/// La cible donnée au script pour chaque raccourci : menu, puis compte.
+fn targets(exe: &Path) -> Vec<PathBuf> {
+    [None, Some("Test")]
+        .into_iter()
+        .map(|account| {
+            let r = FakeRunner::new();
+            r.expect("powershell", &[], out(0, "C:\\x\\RiotDroid.lnk\r\n", ""));
+            create_shortcut(&r, exe, account).unwrap();
+            let envs = r.run_envs();
+            let (_, target) = envs[0].iter().find(|(k, _)| k == EXE_ENV).unwrap();
+            PathBuf::from(target)
+        })
+        .collect()
+}
+
+#[test]
+fn shortcuts_open_the_window_program_next_to_the_exe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = tmp.path().join("riotdroid.exe");
+    let window = tmp.path().join("riotdroidw.exe");
+    std::fs::write(&window, "").unwrap();
+    assert_eq!(window_program(&exe), window);
+    assert_eq!(targets(&exe), [window.clone(), window]);
+}
+
+#[test]
+fn shortcuts_open_the_exe_when_it_is_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = tmp.path().join("riotdroid.exe");
+    // Un dossier de ce nom n'est pas le programme.
+    std::fs::create_dir(tmp.path().join(WINDOW_PROGRAM)).unwrap();
+    assert_eq!(window_program(&exe), exe);
+    assert_eq!(targets(&exe), [exe.clone(), exe]);
+}

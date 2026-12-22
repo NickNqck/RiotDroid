@@ -3,6 +3,7 @@ name = "riotdroid"
 version = "1.0.0"
 edition = "2021"
 rust-version = "1.95"
+default-run = "riotdroid"
 license = "MIT"
 description = "Lanceur Windows qui pilote l'émulateur Android officiel pour afficher Riot Mobile"
 
@@ -29,6 +30,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5"
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "system_fonts"] }
 
 [build-dependencies]
 embed-resource = "3"

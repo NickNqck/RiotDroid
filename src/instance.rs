@@ -119,7 +119,7 @@ impl Inbox {
 
 /// Prend le verrou à côté de `path` ; `None` si un autre RiotDroid le tient.
 /// Il est rendu à la fermeture du fichier. (`File::try_lock` demande Rust 1.89.)
-pub(crate) fn lock(path: &Path) -> std::io::Result<Option<File>> {
+pub fn lock(path: &Path) -> std::io::Result<Option<File>> {
     let path = path.with_extension("lock");
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
