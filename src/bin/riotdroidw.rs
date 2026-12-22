@@ -128,7 +128,9 @@ mod app {
     use riotdroid::instance::{instance_path, lock};
     use riotdroid::launcher::facts::{camera_state, read_facts, Sources};
     use riotdroid::launcher::jobs::Job;
-    use riotdroid::launcher::model::{Available, Effect, Event, Facts, Model, Notice, Request};
+    use riotdroid::launcher::model::{
+        Available, Effect, Event, Facts, Model, Notice, Request, BUSY,
+    };
     use riotdroid::launcher::view;
     use riotdroid::state::{self, state_path, Phase, Publisher};
     use riotdroid::update::{self, Offer, Version};
@@ -184,6 +186,11 @@ mod app {
             self.config_dir.join("fenetre.lock")
         }
 
+        /// Tenu pendant un travail qui interdit tout le reste.
+        pub fn work_file(&self) -> PathBuf {
+            self.config_dir.join("travail.lock")
+        }
+
         fn facts(&self, camera: Option<InstallState>) -> Facts {
             match Config::load_or_default(&self.config) {
                 Ok(cfg) => read_facts(&self.sources, &cfg, camera),
@@ -225,8 +232,19 @@ mod app {
     }
 
     /// Une fenêtre des comptes est déjà ouverte : lance seulement le compte
-    /// demandé, s'il existe et si Android est prêt.
+    /// demandé, s'il existe et si Android est prêt. Pendant un travail de la
+    /// première fenêtre, rien : elle affiche déjà lequel (`busy_text`).
     pub fn open_in_first(paths: &Paths, account: Option<&str>) -> anyhow::Result<()> {
+        if account.is_none() {
+            return Ok(());
+        }
+        // Gardé pendant le lancement : aucun travail ne commence entre-temps.
+        let _work = match lock(&paths.work_file()) {
+            Ok(None) => return Ok(()),
+            Ok(work) => work,
+            // Sans verrou possible (dossier protégé), comme pour la fenêtre.
+            Err(_) => None,
+        };
         let facts = paths.facts(None);
         let (Some(name), Ok(registry), false) = (account, &facts.accounts, facts.needs_setup)
         else {
@@ -275,7 +293,9 @@ mod app {
         paths: Paths,
         model: Model,
         camera: Option<InstallState>,
-        jobs: Vec<Job>,
+        /// Les programmes lancés, chacun avec `travail.lock` s'il interdit tout le
+        /// reste : le verrou est rendu avec lui.
+        jobs: Vec<(Job, Option<File>)>,
         pick: Pick,
         /// La réponse attendue du choix de fichier ouvert.
         picking: Option<Receiver<anyhow::Result<Option<PathBuf>>>>,
@@ -412,11 +432,21 @@ mod app {
 
         /// Lance `riotdroid.exe` pour `request`.
         fn start(&mut self, request: Request, file: Option<&Path>) {
+            let work = if matches!(request, Request::Open(_) | Request::Create(_)) {
+                None
+            } else {
+                match lock(&self.paths.work_file()) {
+                    // Une seconde fenêtre est en train de lancer un compte.
+                    Ok(None) => return self.failed(&request, &anyhow::anyhow!(BUSY)),
+                    Ok(work) => work,
+                    Err(_) => None,
+                }
+            };
             allow_foreground();
             match Job::start(&self.paths.console, request.clone(), file) {
                 Ok(job) => {
                     self.model.started(request);
-                    self.jobs.push(job);
+                    self.jobs.push((job, work));
                 }
                 Err(e) => self.failed(&request, &e),
             }
@@ -438,7 +468,7 @@ mod app {
         /// réussie.
         fn follow_jobs(&mut self) -> bool {
             let mut ended = Vec::new();
-            self.jobs.retain_mut(|job| match job.poll() {
+            self.jobs.retain_mut(|(job, _)| match job.poll() {
                 Some((code, output)) => {
                     ended.push((job.request.clone(), code, output));
                     false
@@ -684,6 +714,78 @@ mod app {
             let (_dir, paths) = folder(false, "");
             std::fs::remove_file(&paths.console).unwrap();
             open_in_first(&paths, Some("Test")).unwrap();
+        }
+
+        #[test]
+        fn second_window_launches_nothing_during_exclusive_work() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (dir, paths) = folder(true, "");
+            let work = lock(&paths.work_file()).unwrap();
+            assert!(work.is_some());
+            // Sans programme, le moindre lancement serait une erreur.
+            let hidden = dir.path().join("cache.exe");
+            std::fs::rename(&paths.console, &hidden).unwrap();
+            open_in_first(&paths, Some("Test")).unwrap();
+            std::fs::rename(&hidden, &paths.console).unwrap();
+            assert!(calls(&dir).is_empty());
+
+            drop(work);
+            open_in_first(&paths, Some("Test")).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while calls(&dir).is_empty() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(calls(&dir), ["--compte=Test"]);
+        }
+
+        #[test]
+        fn exclusive_work_holds_its_lock_until_it_ends() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            for (event, end) in [(Event::Camera, "exit 0"), (Event::Update, "exit 1")] {
+                let (_dir, paths) = folder(true, &format!("sleep 1; {end}"));
+                let file = paths.work_file();
+                let mut app = App::new(paths, None, no_pick());
+                send(&mut app, event);
+                assert!(lock(&file).unwrap().is_none());
+                assert!(app.model.busy_text().is_some());
+                run_until(&mut app, |app| app.jobs.is_empty());
+                assert!(lock(&file).unwrap().is_some());
+            }
+        }
+
+        #[test]
+        fn opening_an_account_is_not_exclusive() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (_dir, paths) = folder(true, "sleep 1");
+            let file = paths.work_file();
+            let mut app = App::new(paths, None, no_pick());
+            send(&mut app, Event::Open("Test".to_string()));
+            assert_eq!(app.jobs.len(), 1);
+            assert!(lock(&file).unwrap().is_some());
+        }
+
+        #[test]
+        fn work_that_does_not_start_releases_its_lock() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (_dir, paths) = folder(true, "");
+            std::fs::remove_file(&paths.console).unwrap();
+            let file = paths.work_file();
+            let mut app = App::new(paths, None, no_pick());
+            send(&mut app, Event::Camera);
+            assert!(notice(&app).unwrap().starts_with("Impossible de lancer"));
+            assert!(lock(&file).unwrap().is_some());
+        }
+
+        #[test]
+        fn work_waits_for_a_second_window_that_is_launching() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (dir, paths) = folder(true, "");
+            let held = lock(&paths.work_file()).unwrap();
+            let mut app = App::new(paths, None, no_pick());
+            send(&mut app, Event::Camera);
+            assert_eq!(notice(&app), Some(BUSY));
+            assert!(app.jobs.is_empty() && calls(&dir).is_empty());
+            drop(held);
         }
 
         #[test]

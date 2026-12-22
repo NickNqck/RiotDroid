@@ -148,7 +148,11 @@ SOFTWARE."""
 TEXTES_ABSENTS = {
     "accesskit": ACCESSKIT_MIT,
     "ecolor": EGUI_MIT,
+    "eframe": EGUI_MIT,
     "egui": EGUI_MIT,
+    "egui-winit": EGUI_MIT,
+    "egui_glow": EGUI_MIT,
+    "egui_system_font_provider": EGUI_MIT,
     "emath": EGUI_MIT,
     "epaint": EGUI_MIT,
     "profiling": PROFILING_MIT,

@@ -11,7 +11,7 @@ use crate::state::{Phase, State};
 use crate::update::Version;
 
 const UNREADABLE: &str = "La liste des comptes est illisible.";
-const BUSY: &str = "Attends la fin de l'opération en cours.";
+pub const BUSY: &str = "Attends la fin de l'opération en cours.";
 const NO_ANDROID: &str = "Android n'est pas encore installé.";
 const CLOSE_FIRST: &str = "Ferme d'abord Riot Mobile.";
 const NO_APP: &str = "Riot Mobile n'est pas encore installé.";
