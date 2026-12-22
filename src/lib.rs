@@ -19,6 +19,7 @@ pub mod installation;
 pub mod instance;
 pub mod java;
 pub mod launcher;
+pub mod loader;
 pub mod menu;
 pub mod prerequis;
 pub mod runner;
