@@ -1,7 +1,9 @@
 use riotdroid::camera_install::*;
-use riotdroid::runner::{FakeRunner, Output};
-use std::ffi::OsString;
+use riotdroid::runner::{CommandRunner, FakeRunner, Output};
+use std::cell::RefCell;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use tempfile::TempDir;
 
 const DLL: &[u8] = include_bytes!("../native/camera/bin/RiotDroidCam.dll");
@@ -50,6 +52,59 @@ fn succeeding() -> FakeRunner {
     r
 }
 
+/// Nom du programme sans dossier ni « .exe » (chemin complet sous Windows).
+fn stem(program: &Path) -> &str {
+    program.file_stem().and_then(OsStr::to_str).unwrap_or("")
+}
+
+/// Note, à chaque désenregistrement, si la DLL intégrée est bien là.
+struct Unregistrations {
+    inner: FakeRunner,
+    dll: PathBuf,
+    present: RefCell<Vec<bool>>,
+}
+
+impl Unregistrations {
+    fn new(inner: FakeRunner, dir: &Path) -> Self {
+        Self {
+            inner,
+            dll: dir.join(DLL_NAME),
+            present: RefCell::default(),
+        }
+    }
+}
+
+impl CommandRunner for Unregistrations {
+    fn run(&self, p: &Path, a: &[&OsStr], e: &[(&str, &OsStr)]) -> anyhow::Result<Output> {
+        if a.contains(&OsStr::new("/u")) {
+            let present = std::fs::read(&self.dll).is_ok_and(|b| b == DLL);
+            self.present.borrow_mut().push(present);
+        }
+        self.inner.run(p, a, e)
+    }
+    fn run_with_stdin(
+        &self,
+        _: &Path,
+        _: &[&OsStr],
+        _: &[(&str, &OsStr)],
+        _: &str,
+    ) -> anyhow::Result<Output> {
+        unreachable!()
+    }
+    fn run_interactive(&self, _: &Path, _: &[&OsStr], _: &[(&str, &OsStr)]) -> anyhow::Result<i32> {
+        unreachable!()
+    }
+    fn spawn(
+        &self,
+        _: &Path,
+        _: &[&OsStr],
+        _: &[(&str, &OsStr)],
+        _: Option<&Path>,
+    ) -> anyhow::Result<Child> {
+        unreachable!()
+    }
+}
+
 #[test]
 fn state_missing_outdated_ready() {
     let tmp = TempDir::new().unwrap();
@@ -76,7 +131,7 @@ fn install_writes_then_prepares_then_registers() {
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert_eq!(calls[0].0, dir.join(HELPER_NAME));
     assert_eq!(strs(&calls[0].1), ["--preparer-dossier"]);
-    assert!(calls[1].0.ends_with("regsvr32"), "{calls:?}");
+    assert_eq!(stem(&calls[1].0), "regsvr32", "{calls:?}");
     assert_eq!(
         strs(&calls[1].1),
         ["/s".to_string(), dir.join(DLL_NAME).display().to_string()]
@@ -102,30 +157,68 @@ fn install_replaces_existing_files() {
 #[test]
 fn failed_registration_removes_the_dll() {
     let tmp = TempDir::new().unwrap();
-    let r = FakeRunner::new();
-    r.expect("riotdroid-camera.exe", &[], out(0, ""));
-    r.expect("regsvr32", &[], out(5, ""));
+    let fake = FakeRunner::new();
+    fake.expect("riotdroid-camera.exe", &[], out(0, ""));
+    fake.expect("regsvr32", &["/u"], out(0, ""));
+    fake.expect("regsvr32", &[], out(5, ""));
+    let r = Unregistrations::new(fake, tmp.path());
     assert!(install_files(&r, tmp.path()).is_err());
+    assert_eq!(*r.present.borrow(), [true]);
     assert!(!tmp.path().join(DLL_NAME).exists());
     assert_eq!(state(tmp.path()), InstallState::Missing);
 }
 
 #[test]
-fn failed_preparation_reports_the_helper_message_and_removes_the_dll() {
+fn failed_update_unregisters_before_removing_the_dll() {
     let tmp = TempDir::new().unwrap();
-    let r = FakeRunner::new();
-    r.expect(
+    put(tmp.path(), DLL_NAME, b"ancienne dll");
+    put(tmp.path(), HELPER_NAME, b"ancien exe");
+    let fake = FakeRunner::new();
+    fake.expect(
         "riotdroid-camera.exe",
         &[],
         out(1, "ERREUR Dossier d'échange impossible.\n"),
     );
+    fake.expect("regsvr32", &["/u"], out(0, ""));
+    let r = Unregistrations::new(fake, tmp.path());
     let err = install_files(&r, tmp.path()).unwrap_err();
     assert!(
         format!("{err:#}").contains("Dossier d'échange impossible."),
         "{err:#}"
     );
-    assert_eq!(r.calls().len(), 1);
+    assert_eq!(r.inner.calls().len(), 2);
+    assert_eq!(*r.present.borrow(), [true]);
     assert_eq!(state(tmp.path()), InstallState::Missing);
+}
+
+#[test]
+fn uninstall_unregisters_a_deleted_dll() {
+    // DLL supprimée (à la main, ou mise à jour ratée) : la clé peut rester.
+    for with_helper in [true, false] {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("prog");
+        std::fs::create_dir(&dir).unwrap();
+        if with_helper {
+            put(&dir, HELPER_NAME, HELPER);
+        }
+        let fake = FakeRunner::new();
+        fake.expect("regsvr32", &["/u"], out(0, ""));
+        let r = Unregistrations::new(fake, &dir);
+        uninstall_files_with(&r, &dir, None).unwrap();
+        assert_eq!(*r.present.borrow(), [true]);
+        assert!(!dir.exists());
+    }
+}
+
+#[test]
+fn failed_unregistration_of_a_deleted_dll_does_not_leave_the_copy() {
+    let tmp = TempDir::new().unwrap();
+    put(tmp.path(), HELPER_NAME, HELPER);
+    let r = FakeRunner::new();
+    r.expect("regsvr32", &[], out(5, ""));
+    assert!(uninstall_files_with(&r, tmp.path(), None).is_err());
+    assert!(!tmp.path().join(DLL_NAME).exists());
+    assert!(tmp.path().join(HELPER_NAME).exists());
 }
 
 #[test]
@@ -141,7 +234,7 @@ fn uninstall_unregisters_then_deletes() {
     uninstall_files_with(&r, &dir, Some(&data)).unwrap();
     let calls = r.calls();
     assert_eq!(calls.len(), 1, "{calls:?}");
-    assert!(calls[0].0.ends_with("regsvr32"));
+    assert_eq!(stem(&calls[0].0), "regsvr32");
     assert_eq!(
         strs(&calls[0].1),
         [
@@ -168,7 +261,6 @@ fn failed_unregistration_keeps_the_files() {
 fn uninstall_when_missing_is_ok() {
     let tmp = TempDir::new().unwrap();
     let r = FakeRunner::new();
-    uninstall_files(&r, &tmp.path().join("absent")).unwrap();
     uninstall_files_with(&r, &tmp.path().join("absent"), Some(tmp.path())).unwrap();
     assert!(r.calls().is_empty());
 }
@@ -240,7 +332,7 @@ fn elevate_passes_path_by_env() {
     elevate(&r, exe, "installer").unwrap();
     elevate(&r, exe, "desinstaller").unwrap();
     for ((program, args), action) in r.calls().iter().zip(["installer", "desinstaller"]) {
-        assert!(program.ends_with("powershell"));
+        assert_eq!(stem(program), "powershell");
         assert_eq!(
             strs(args),
             [
@@ -259,8 +351,10 @@ fn elevate_passes_path_by_env() {
     refused.expect("powershell", &[], out(1, ""));
     let err = elevate(&refused, exe, "installer").unwrap_err();
     assert_eq!(format!("{err:#}"), "Installation refusée ou impossible.");
+    let err = elevate(&refused, exe, "desinstaller").unwrap_err();
+    assert_eq!(format!("{err:#}"), "Retrait refusé ou impossible.");
     assert!(elevate(&refused, exe, "autre'; calc").is_err());
-    assert_eq!(refused.calls().len(), 1);
+    assert_eq!(refused.calls().len(), 2);
 }
 
 #[test]
@@ -274,7 +368,8 @@ fn request_checks_the_result_even_when_powershell_says_ok() {
     request_uninstall(&r, exe, tmp.path()).unwrap();
     put_installed(tmp.path());
     request_install(&r, exe, tmp.path()).unwrap();
-    assert!(request_uninstall(&r, exe, tmp.path()).is_err());
+    let err = request_uninstall(&r, exe, tmp.path()).unwrap_err();
+    assert_eq!(format!("{err:#}"), "Retrait refusé ou impossible.");
 }
 
 #[test]
@@ -285,4 +380,29 @@ fn pending_removal_sees_old_files() {
     assert!(!pending_removal(tmp.path()));
     put(tmp.path(), "RiotDroidCam.dll.2.old", b"");
     assert!(pending_removal(tmp.path()));
+}
+
+#[test]
+fn uninstall_report_says_what_was_kept() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("prog");
+    let data = tmp.path().join("data");
+    assert_eq!(
+        uninstall_report(&dir, Some(&data)),
+        ["Caméra RiotDroid retirée."]
+    );
+    assert_eq!(uninstall_report(&dir, None), ["Caméra RiotDroid retirée."]);
+    put(&data.join("RiotDroid").join("camera"), "autre.txt", b"");
+    put(&dir, "RiotDroidCam.dll.old", b"");
+    assert_eq!(
+        uninstall_report(&dir, Some(&data)),
+        [
+            format!(
+                "Caméra RiotDroid retirée, mais le dossier « {} » a été gardé : il contient des fichiers que RiotDroid ne connaît pas.",
+                data.join("RiotDroid").display()
+            ),
+            "Des fichiers encore utilisés par Windows seront supprimés au prochain redémarrage."
+                .to_string(),
+        ]
+    );
 }

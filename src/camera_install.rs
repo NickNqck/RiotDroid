@@ -4,7 +4,7 @@
 
 use crate::runner::CommandRunner;
 use anyhow::{anyhow, bail, Context};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
@@ -20,6 +20,7 @@ pub const ACTION_INSTALL: &str = "installer";
 pub const ACTION_UNINSTALL: &str = "desinstaller";
 
 const REFUSED: &str = "Installation refusée ou impossible.";
+const REFUSED_UNINSTALL: &str = "Retrait refusé ou impossible.";
 const IN_USE: &str =
     "La caméra est encore utilisée : ferme RiotDroid, puis relance `riotdroid camera desinstaller`.";
 
@@ -34,24 +35,124 @@ pub enum InstallState {
     Ready,
 }
 
-fn env_dir(name: &str) -> Option<PathBuf> {
-    std::env::var_os(name)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+/// Dossiers système demandés à Windows, jamais lus dans l'environnement : un
+/// utilisateur peut y redéfinir `ProgramFiles` ou `SystemRoot`, que le processus
+/// administrateur reprendrait.
+#[cfg(windows)]
+mod system_dirs {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
+
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+
+    // Valeurs de `knownfolders.h`.
+    const PROGRAM_FILES: Guid = Guid(
+        0x905e_63b6,
+        0xc1bf,
+        0x494e,
+        [0xb2, 0x9c, 0x65, 0xb7, 0x32, 0xd3, 0xd2, 0x1a],
+    );
+    const PROGRAM_DATA: Guid = Guid(
+        0x62ab_5d82,
+        0xfdc1,
+        0x4dc3,
+        [0xa9, 0xdd, 0x07, 0x0d, 0x1d, 0x49, 0x5d, 0x97],
+    );
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetKnownFolderPath(
+            id: *const Guid,
+            flags: u32,
+            token: *mut c_void,
+            path: *mut *mut u16,
+        ) -> i32;
+    }
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoTaskMemFree(memory: *mut c_void);
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+    }
+
+    fn known_folder(id: &Guid) -> Option<PathBuf> {
+        let mut path: *mut u16 = std::ptr::null_mut();
+        // SÛRETÉ : `id` et `path` sont valides pendant l'appel ; un jeton nul
+        // désigne l'utilisateur courant.
+        let result = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut path) };
+        let folder = (result >= 0 && !path.is_null()).then(|| {
+            // SÛRETÉ : en cas de succès, `path` est une chaîne terminée par un zéro.
+            let wide = unsafe {
+                let mut len = 0;
+                while *path.add(len) != 0 {
+                    len += 1;
+                }
+                std::slice::from_raw_parts(path, len)
+            };
+            PathBuf::from(OsString::from_wide(wide))
+        });
+        // SÛRETÉ : à libérer après succès comme après échec ; nul est accepté.
+        unsafe { CoTaskMemFree(path.cast()) };
+        folder
+    }
+
+    pub fn program_files() -> Option<PathBuf> {
+        known_folder(&PROGRAM_FILES)
+    }
+
+    pub fn program_data() -> Option<PathBuf> {
+        known_folder(&PROGRAM_DATA)
+    }
+
+    pub fn system32() -> Option<PathBuf> {
+        let mut buffer = [0u16; 260];
+        // SÛRETÉ : la taille donnée est celle du tampon.
+        let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+        // Jamais de repli sur une recherche par nom : on est peut-être administrateur.
+        Some(if len > 0 && len < buffer.len() {
+            PathBuf::from(OsString::from_wide(&buffer[..len]))
+        } else {
+            PathBuf::from(r"C:\Windows\System32")
+        })
+    }
+}
+
+#[cfg(not(windows))]
+mod system_dirs {
+    use std::path::PathBuf;
+
+    pub fn program_files() -> Option<PathBuf> {
+        None
+    }
+
+    pub fn program_data() -> Option<PathBuf> {
+        None
+    }
+
+    pub fn system32() -> Option<PathBuf> {
+        None
+    }
 }
 
 /// `%ProgramFiles%\RiotDroid` ; `None` hors de Windows.
 pub fn install_dir() -> Option<PathBuf> {
-    env_dir("ProgramFiles").map(|p| p.join("RiotDroid"))
+    system_dirs::program_files().map(|p| p.join("RiotDroid"))
+}
+
+/// `%ProgramData%` ; `None` hors de Windows.
+pub fn program_data() -> Option<PathBuf> {
+    system_dirs::program_data()
 }
 
 /// Chemin d'un outil de `System32`, pour ne pas lancer en administrateur un
-/// programme de même nom trouvé ailleurs ; `name` seul si `SystemRoot` manque.
-fn system_program(system_root: Option<OsString>, folder: &[&str], name: &str) -> PathBuf {
-    match system_root.filter(|v| !v.is_empty()) {
-        Some(root) => {
-            let mut path = PathBuf::from(root);
-            path.push("System32");
+/// programme de même nom trouvé ailleurs ; `name` seul hors de Windows.
+fn system_program(system32: Option<PathBuf>, folder: &[&str], name: &str) -> PathBuf {
+    match system32 {
+        Some(mut path) => {
             path.extend(folder);
             path.push(format!("{name}.exe"));
             path
@@ -61,7 +162,7 @@ fn system_program(system_root: Option<OsString>, folder: &[&str], name: &str) ->
 }
 
 fn regsvr32(r: &dyn CommandRunner, options: &[&str], dll: &Path) -> anyhow::Result<()> {
-    let program = system_program(std::env::var_os("SystemRoot"), &[], "regsvr32");
+    let program = system_program(system_dirs::system32(), &[], "regsvr32");
     let mut args: Vec<&OsStr> = options.iter().map(OsStr::new).collect();
     args.push(dll.as_os_str());
     let out = r.run(&program, &args, &[])?;
@@ -112,7 +213,8 @@ fn set_aside(path: &Path) -> anyhow::Result<PathBuf> {
 }
 
 /// Partie administrateur de l'installation : copie, dossier d'échange, puis
-/// enregistrement de la DLL. En cas d'échec, la DLL est retirée.
+/// enregistrement de la DLL. En cas d'échec, la DLL est désenregistrée puis
+/// retirée.
 pub fn install_files(r: &dyn CommandRunner, dir: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("Impossible de créer {}", dir.display()))?;
@@ -130,9 +232,13 @@ pub fn install_files(r: &dyn CommandRunner, dir: &Path) -> anyhow::Result<()> {
     let done = prepare_folder(r, &dir.join(HELPER_NAME)).and_then(|()| {
         regsvr32(r, &["/s"], &dll).context("Enregistrement de la caméra impossible")
     });
-    if done.is_err() && std::fs::remove_file(&dll).is_err() {
-        // L'erreur d'origine compte plus que ce nettoyage.
-        let _ = set_aside(&dll);
+    if done.is_err() {
+        // L'erreur d'origine compte plus que ce nettoyage. La clé d'une
+        // installation précédente ne doit pas survivre à la DLL.
+        let _ = regsvr32(r, &["/s", "/u"], &dll);
+        if std::fs::remove_file(&dll).is_err() {
+            let _ = set_aside(&dll);
+        }
     }
     done
 }
@@ -153,7 +259,7 @@ fn prepare_folder(r: &dyn CommandRunner, helper: &Path) -> anyhow::Result<()> {
 
 /// Partie administrateur du retrait, avec le vrai `%ProgramData%`.
 pub fn uninstall_files(r: &dyn CommandRunner, dir: &Path) -> anyhow::Result<()> {
-    uninstall_files_with(r, dir, env_dir("ProgramData").as_deref())
+    uninstall_files_with(r, dir, program_data().as_deref())
 }
 
 /// Comme `uninstall_files`, avec `%ProgramData%` fourni.
@@ -162,7 +268,13 @@ pub fn uninstall_files_with(
     dir: &Path,
     program_data: Option<&Path>,
 ) -> anyhow::Result<()> {
-    remove_all(r, dir, program_data, &|p| std::fs::remove_file(p))
+    remove_all(
+        r,
+        dir,
+        program_data,
+        &|p| std::fs::remove_file(p),
+        &delete_on_reboot,
+    )
 }
 
 fn remove_all(
@@ -170,6 +282,7 @@ fn remove_all(
     dir: &Path,
     program_data: Option<&Path>,
     remove: &dyn Fn(&Path) -> io::Result<()>,
+    later: &dyn Fn(&Path),
 ) -> anyhow::Result<()> {
     // L'image d'abord : si la caméra est utilisée, rien d'autre n'est touché.
     let exchange = program_data.and_then(exchange_dir);
@@ -177,23 +290,24 @@ fn remove_all(
         remove_if_present(&camera.join(IMAGE)).context(IN_USE)?;
     }
     let dll = dir.join(DLL_NAME);
-    if dll.exists() {
-        regsvr32(r, &["/s", "/u"], &dll).context("Retrait de la caméra impossible")?;
+    if dir.is_dir() {
+        unregister(r, &dll, remove)?;
     }
     for name in [DLL_NAME, HELPER_NAME] {
         let path = dir.join(name);
         if path.exists() && remove(&path).is_err() {
-            delete_on_reboot(&set_aside(&path)?);
+            // Le balayage des « .old » ci-dessous le programme au redémarrage.
+            set_aside(&path)?;
         }
     }
     for old in old_files(dir) {
         if remove(&old).is_err() {
-            delete_on_reboot(&old);
+            later(&old);
         }
     }
     // Échoue tant qu'il reste un fichier : le dossier est alors gardé.
     if std::fs::remove_dir(dir).is_err() && pending_removal(dir) {
-        delete_on_reboot(dir);
+        later(dir);
     }
     if let (Some(camera), Some(data)) = (exchange, program_data) {
         // La marque en dernier : tant qu'elle est là, le dossier ne peut pas
@@ -209,6 +323,26 @@ fn remove_all(
         }
     }
     Ok(())
+}
+
+/// Désenregistre la webcam. Sans la DLL (supprimée à la main, ou mise à jour
+/// ratée) la clé peut rester : la DLL intégrée est alors remise le temps de le
+/// faire.
+fn unregister(
+    r: &dyn CommandRunner,
+    dll: &Path,
+    remove: &dyn Fn(&Path) -> io::Result<()>,
+) -> anyhow::Result<()> {
+    let restored = !dll.exists();
+    if restored {
+        std::fs::write(dll, DLL_BYTES)
+            .with_context(|| format!("Impossible d'écrire {}", dll.display()))?;
+    }
+    let done = regsvr32(r, &["/s", "/u"], dll).context("Retrait de la caméra impossible");
+    if done.is_err() && restored {
+        let _ = remove(dll);
+    }
+    done
 }
 
 /// Vrai dossier, et non un lien ou une jonction (jamais suivis).
@@ -282,7 +416,7 @@ pub fn elevate(r: &dyn CommandRunner, exe: &Path, action: &str) -> anyhow::Resul
         "$p = Start-Process -FilePath $env:RIOTDROID_EXE -ArgumentList 'camera','{action}','--eleve' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
     );
     let program = system_program(
-        std::env::var_os("SystemRoot"),
+        system_dirs::system32(),
         &["WindowsPowerShell", "v1.0"],
         "powershell",
     );
@@ -293,7 +427,14 @@ pub fn elevate(r: &dyn CommandRunner, exe: &Path, action: &str) -> anyhow::Resul
     ];
     let out = r.run(&program, &args, &[("RIOTDROID_EXE", exe.as_os_str())])?;
     if out.status != 0 {
-        bail!("{REFUSED}");
+        bail!(
+            "{}",
+            if action == ACTION_INSTALL {
+                REFUSED
+            } else {
+                REFUSED_UNINSTALL
+            }
+        );
     }
     Ok(())
 }
@@ -312,9 +453,30 @@ pub fn request_install(r: &dyn CommandRunner, exe: &Path, dir: &Path) -> anyhow:
 pub fn request_uninstall(r: &dyn CommandRunner, exe: &Path, dir: &Path) -> anyhow::Result<()> {
     elevate(r, exe, ACTION_UNINSTALL)?;
     if dir.join(DLL_NAME).exists() || dir.join(HELPER_NAME).exists() {
-        bail!("{REFUSED}");
+        bail!("{REFUSED_UNINSTALL}");
     }
     Ok(())
+}
+
+/// Lignes à afficher après un retrait réussi.
+pub fn uninstall_report(dir: &Path, program_data: Option<&Path>) -> Vec<String> {
+    let kept = program_data
+        .map(|data| data.join("RiotDroid"))
+        .filter(|folder| folder.symlink_metadata().is_ok());
+    let mut lines = vec![match kept {
+        Some(folder) => format!(
+            "Caméra RiotDroid retirée, mais le dossier « {} » a été gardé : il contient des fichiers que RiotDroid ne connaît pas.",
+            folder.display()
+        ),
+        None => "Caméra RiotDroid retirée.".to_string(),
+    }];
+    if pending_removal(dir) {
+        lines.push(
+            "Des fichiers encore utilisés par Windows seront supprimés au prochain redémarrage."
+                .to_string(),
+        );
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -345,18 +507,38 @@ mod tests {
                 std::fs::remove_file(p)
             }
         };
-        remove_all(&r, tmp.path(), None, &remove).unwrap();
+        // Rien n'est vraiment programmé au redémarrage de la machine de test.
+        let later = std::cell::RefCell::new(Vec::new());
+        let note = |p: &Path| later.borrow_mut().push(p.to_path_buf());
+        remove_all(&r, tmp.path(), None, &remove, &note).unwrap();
+        assert_eq!(
+            *later.borrow(),
+            [
+                tmp.path().join(format!("{DLL_NAME}.old")),
+                tmp.path().to_path_buf()
+            ]
+        );
         assert!(!tmp.path().join(DLL_NAME).exists());
         assert!(!tmp.path().join(HELPER_NAME).exists());
         assert!(pending_removal(tmp.path()));
         assert_eq!(state(tmp.path()), InstallState::Missing);
     }
 
+    /// Lecture seule : vérifie les appels à Windows et les identifiants.
+    #[cfg(windows)]
+    #[test]
+    fn windows_gives_the_system_folders() {
+        assert!(install_dir().unwrap().ends_with("Program Files/RiotDroid"));
+        assert!(program_data().unwrap().ends_with("ProgramData"));
+        let regsvr32 = system_program(system_dirs::system32(), &[], "regsvr32");
+        assert!(regsvr32.is_absolute() && regsvr32.is_file(), "{regsvr32:?}");
+    }
+
     #[test]
     fn system_tools_come_from_system32() {
         assert_eq!(
-            system_program(Some("racine".into()), &[], "regsvr32"),
-            Path::new("racine").join("System32").join("regsvr32.exe")
+            system_program(Some("System32".into()), &[], "regsvr32"),
+            Path::new("System32").join("regsvr32.exe")
         );
         assert_eq!(
             system_program(None, &["WindowsPowerShell", "v1.0"], "powershell"),

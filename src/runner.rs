@@ -205,7 +205,8 @@ impl FakeRunner {
     }
 
     /// Programme une réponse : s'applique à un appel dont le programme se termine
-    /// par `program_suffix` et dont les arguments contiennent tous `args_contains`.
+    /// par `program_suffix` (« .exe » final ignoré au besoin : chemin complet sous
+    /// Windows) et dont les arguments contiennent tous `args_contains`.
     /// La première attente correspondante est utilisée.
     pub fn expect(&self, program_suffix: &str, args_contains: &[&str], out: Output) {
         self.expectations.lock().unwrap().push(Expectation {
@@ -248,7 +249,10 @@ impl FakeRunner {
         let exps = self.expectations.lock().unwrap();
         exps.iter()
             .find(|e| {
-                prog.ends_with(&e.program_suffix)
+                (prog.ends_with(&e.program_suffix)
+                    || prog
+                        .strip_suffix(".exe")
+                        .is_some_and(|p| p.ends_with(&e.program_suffix)))
                     && e.args_contains.iter().all(|c| lossy.iter().any(|a| a == c))
             })
             .map(|e| e.out.clone())

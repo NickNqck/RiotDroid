@@ -188,9 +188,9 @@ fn camera_command(action: CameraAction) -> i32 {
             }
             (false, false) => {
                 camera_install::request_uninstall(&SystemRunner, &std::env::current_exe()?, &dir)?;
-                println!("Caméra RiotDroid retirée.");
-                if camera_install::pending_removal(&dir) {
-                    println!("Des fichiers encore utilisés par Windows seront supprimés au prochain redémarrage.");
+                let data = camera_install::program_data();
+                for line in camera_install::uninstall_report(&dir, data.as_deref()) {
+                    println!("{line}");
                 }
                 Ok(())
             }
