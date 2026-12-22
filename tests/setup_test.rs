@@ -1360,7 +1360,7 @@ fn broken_device_with_data_is_kept_when_refused() {
     assert_eq!(
         format!("{err:#}"),
         format!(
-            "Appareil Android gardé tel quel, avec les données de tes comptes. Il manque un de ses fichiers de réglages : ne relance pas l'installation sans avoir sauvegardé le dossier « {} ».",
+            "Appareil Android gardé tel quel, avec les données de tes comptes. Il manque un de ses fichiers de réglages : réponds Non tant que le dossier « {} » n'est pas sauvegardé.",
             avd_home(&cfg).display()
         )
     );
@@ -1658,4 +1658,30 @@ impl CommandRunner for Accel<'_> {
     ) -> anyhow::Result<Child> {
         self.inner.spawn(p, a, e, l)
     }
+}
+
+#[test]
+fn only_one_setup_at_a_time() {
+    let tmp = TempDir::new().unwrap();
+    // Dossier pas encore créé : premier lancement.
+    let file = tmp.path().join("RiotDroid é").join("setup.lock");
+    let ran = Cell::new(false);
+    with_setup_lock(&file, || {
+        let err = with_setup_lock(&file, || -> anyhow::Result<()> {
+            panic!("la seconde installation ne doit pas commencer")
+        })
+        .unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "L'installation d'Android est déjà en cours dans une autre fenêtre."
+        );
+        ran.set(true);
+        Ok(())
+    })
+    .unwrap();
+    assert!(ran.get());
+    assert!(file.is_file());
+    // Rendu à la fin, même après un échec.
+    with_setup_lock(&file, || -> anyhow::Result<()> { anyhow::bail!("raté") }).unwrap_err();
+    with_setup_lock(&file, || Ok(())).unwrap();
 }

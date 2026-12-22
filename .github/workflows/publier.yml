@@ -92,15 +92,7 @@ jobs:
           $cle = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RiotDroid'
 
           function Lancer($fichier) {
-              # L'installateur lance Windows PowerShell 5.1, qui chargerait mal
-              # les modules du PSModulePath hérité de PowerShell 7.
-              $modules = $env:PSModulePath
-              $env:PSModulePath = $null
-              try {
-                  $p = Start-Process -FilePath $fichier -ArgumentList '/S' -Wait -PassThru
-              } finally {
-                  $env:PSModulePath = $modules
-              }
+              $p = Start-Process -FilePath $fichier -ArgumentList '/S' -Wait -PassThru
               if ($p.ExitCode -ne 0) { throw "$fichier rend le code $($p.ExitCode)." }
           }
           function DansLePath {

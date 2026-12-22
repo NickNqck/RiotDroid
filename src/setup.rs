@@ -1,6 +1,7 @@
 //! `riotdroid setup` : Java, hyperviseur, outils du SDK, licences, paquets,
 //! appareil virtuel et Riot Mobile.
 
+use crate::accounts::accounts_path;
 use crate::apk;
 use crate::avd::{
     avd_complete, avd_dir, avd_home, has_user_data, patch_config_ini, uses_play_store,
@@ -11,6 +12,7 @@ use crate::config::Config;
 use crate::doctor::{accel_usable, find_java_home, run_doctor, Check, FIX_HYPERVISOR};
 use crate::download::download_verified;
 use crate::emulator::{stop_if_installed, with_running};
+use crate::instance::lock;
 use crate::java;
 use crate::prerequis::{offer_hypervisor, pick_app, prepare, Ready, REBOOT};
 use crate::runner::{CommandRunner, Output};
@@ -36,7 +38,7 @@ pub const REFUSED: &str = "Appareil virtuel gardé tel quel. RiotDroid ne peut p
 /// Erreur quand la recréation d'un appareil qui contient des données est refusée.
 fn kept(avd_home: &Path) -> String {
     format!(
-        "Appareil Android gardé tel quel, avec les données de tes comptes. Il manque un de ses fichiers de réglages : ne relance pas l'installation sans avoir sauvegardé le dossier « {} ».",
+        "Appareil Android gardé tel quel, avec les données de tes comptes. Il manque un de ses fichiers de réglages : réponds Non tant que le dossier « {} » n'est pas sauvegardé.",
         avd_home.display()
     )
 }
@@ -138,9 +140,28 @@ pub fn fetch_tools_real(cfg: &Config) -> anyhow::Result<()> {
     extracted.context("Extraction des outils du SDK impossible")
 }
 
+/// Fait `setup` en tenant le verrou `path`, pour qu'une seule installation
+/// tourne à la fois (celle que propose l'installateur et celle du raccourci).
+pub fn with_setup_lock<T>(
+    path: &Path,
+    setup: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let Some(_lock) = lock(path).context("Impossible de prendre le verrou d'installation")? else {
+        bail!("L'installation d'Android est déjà en cours dans une autre fenêtre.");
+    };
+    setup()
+}
+
 /// Java et hyperviseur, puis installation. `Reboot` : Windows doit redémarrer
-/// avant la suite, le message est déjà affiché.
+/// avant la suite, le message est déjà affiché. Une seule à la fois.
 pub fn run_setup(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<Ready> {
+    let path = accounts_path()
+        .ok_or_else(|| anyhow!("Dossier de configuration introuvable."))?
+        .with_file_name("setup.lock");
+    with_setup_lock(&path, || run_setup_alone(r, cfg))
+}
+
+fn run_setup_alone(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<Ready> {
     let java_home_env = std::env::var_os("JAVA_HOME")
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from);

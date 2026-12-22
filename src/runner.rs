@@ -90,6 +90,15 @@ fn no_window(_cmd: &mut Command) {}
 
 fn build(program: &Path, args: &[&OsStr], env: &[(&str, &OsStr)]) -> Command {
     let mut cmd = Command::new(program);
+    // Lancé depuis PowerShell 7, RiotDroid en hérite un `PSModulePath` avec
+    // lequel Windows PowerShell 5.1 ne charge plus ses modules. Retiré, il
+    // reprend le sien.
+    if program
+        .file_stem()
+        .is_some_and(|s| s.eq_ignore_ascii_case("powershell"))
+    {
+        cmd.env_remove("PSModulePath");
+    }
     for a in args {
         cmd.arg(a);
     }
@@ -397,5 +406,29 @@ impl CommandRunner for FakeRunner {
         Err(anyhow!(
             "FakeRunner ne peut pas créer de vrai processus (spawn_piped)"
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Vrai si la commande construite retire `PSModulePath` de l'environnement.
+    fn drops_module_path(program: &Path) -> bool {
+        build(program, &[], &[])
+            .get_envs()
+            .any(|(k, v)| k == "PSModulePath" && v.is_none())
+    }
+
+    #[test]
+    fn windows_powershell_does_not_inherit_the_module_path() {
+        assert!(drops_module_path(Path::new("powershell")));
+        let full = Path::new("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("PowerShell.exe");
+        assert!(drops_module_path(&full));
+        assert!(!drops_module_path(Path::new("pwsh")));
+        assert!(!drops_module_path(Path::new("adb.exe")));
     }
 }

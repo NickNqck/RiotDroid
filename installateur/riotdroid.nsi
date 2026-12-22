@@ -44,7 +44,7 @@ BrandingText "RiotDroid ${VERSION}"
 !insertmacro MUI_PAGE_INSTFILES
 
 !define MUI_FINISHPAGE_TITLE "RiotDroid est installé"
-!define MUI_FINISHPAGE_TEXT "Pour l'ouvrir, utilise le raccourci RiotDroid du bureau."
+!define MUI_FINISHPAGE_TEXT "Quand Android est prêt, ouvre RiotDroid avec le raccourci du bureau."
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "Préparer Android maintenant (environ 10 Go)"
 !define MUI_FINISHPAGE_RUN_FUNCTION PreparerAndroid

@@ -300,6 +300,6 @@ git push origin v1.1.0
 
 `.github/workflows/publier.yml` compile, construit l'installateur, l'essaie sur un vrai Windows, puis publie la version avec `RiotDroid-Installateur.exe`, `riotdroid.exe`, `version.toml` et `LICENCES-TIERCES.txt`. La version n'est visible qu'une fois complète, et les copies installées la proposent aussitôt. Le dépôt doit être public. Une version déjà publiée n'est jamais remplacée : pour corriger, publie un numéro plus haut.
 
-Facultatif, mais conseillé : protège les étiquettes `v*` par une règle GitHub (**Settings**, **Rules**, **Rulesets**, **New tag ruleset**, motif `v*`, restreindre la création, la modification et la suppression), pour que toi seul puisses déclencher une publication.
+Facultatif, mais conseillé : protège les étiquettes `v*` par une règle GitHub (**Settings**, **Rules**, **Rulesets**, **New tag ruleset**, motif `v*`, restreindre la création, la modification et la suppression), pour que toi seul puisses déclencher une publication. Dans la règle, ajoute **Repository admin** à la **Bypass list** (sinon tu ne peux plus pousser tes étiquettes) et mets **Enforcement status** sur **Active** (sinon la règle ne s'applique pas).
 
 Le fichier `tests/fixtures/comptes-1.0.0.toml` ne change jamais : il vérifie que les comptes écrits par la 1.0.0 restent lisibles.

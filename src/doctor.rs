@@ -5,7 +5,7 @@ use crate::config::Config;
 use crate::java;
 use crate::runner::{CommandRunner, Output};
 use crate::sdk::SdkPaths;
-use crate::setup::{env_refs, sdk_env};
+use crate::setup::{env_refs, sdk_env, SYSTEM_IMAGE};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -13,14 +13,17 @@ pub const PS_FIRMWARE: &str = "(Get-CimInstance Win32_Processor).VirtualizationF
 pub const PS_HYPERVISOR: &str = "(Get-CimInstance Win32_ComputerSystem).HypervisorPresent";
 
 const MIN_JAVA: u32 = 17;
-const MIN_FREE_BYTES: u64 = 15 * 1024 * 1024 * 1024;
+/// Place libre demandée (Go) avant le téléchargement d'Android.
+const MIN_FREE_GIB: u64 = 15;
+/// Image système déjà là (reprise après un redémarrage, par exemple) : il reste
+/// l'appareil virtuel et ses données (partition de 8 Go, remplie peu à peu).
+const MIN_FREE_GIB_WITH_IMAGE: u64 = 8;
 
 const FIX_SVM: &str = "Active la virtualisation dans le BIOS de ton PC (« SVM Mode » sur AMD, « Intel VT-x » sur Intel), puis redémarre.";
 pub const FIX_HYPERVISOR: &str = "Lance en administrateur : `dism /online /enable-feature /featurename:HypervisorPlatform /all` puis redémarre.";
 const FIX_JAVA: &str =
     "Lance `riotdroid setup` : il télécharge le Java qu'il faut, sans toucher à celui du PC.";
 const FIX_CAMERA: &str = "riotdroid camera installer";
-const FIX_DISK: &str = "Libère au moins 15 Go sur le disque qui contient le SDK, ou change `sdk_dir` dans config.toml.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Check {
@@ -226,24 +229,40 @@ fn drive_letter(sdk_dir: &Path) -> char {
     }
 }
 
+/// Vrai si `sdkmanager` a fini d'installer l'image système (il écrit alors son
+/// `package.xml`).
+fn image_installed(cfg: &Config) -> bool {
+    let mut dir = cfg.sdk_dir.clone();
+    dir.extend(SYSTEM_IMAGE.split(';'));
+    dir.join("package.xml").is_file()
+}
+
 fn check_disk(r: &dyn CommandRunner, cfg: &Config) -> Check {
+    let min = if image_installed(cfg) {
+        MIN_FREE_GIB_WITH_IMAGE
+    } else {
+        MIN_FREE_GIB
+    };
+    let fix = format!(
+        "Libère au moins {min} Go sur le disque qui contient le SDK, ou change `sdk_dir` dans config.toml."
+    );
     let letter = drive_letter(&cfg.sdk_dir);
     let script = format!("(Get-PSDrive {letter}).Free");
     match powershell(r, &script).and_then(|o| parse_free_bytes(&o.stdout)) {
-        Some(b) if b >= MIN_FREE_BYTES => Check::Ok(format!(
+        Some(b) if b >= min * 1024 * 1024 * 1024 => Check::Ok(format!(
             "{} Go libres sur {letter}:.",
             b / (1024 * 1024 * 1024)
         )),
         Some(b) => fail(
             &format!(
-                "Seulement {} Go libres sur {letter}: (15 Go requis).",
+                "Seulement {} Go libres sur {letter}: ({min} Go requis).",
                 b / (1024 * 1024 * 1024)
             ),
-            FIX_DISK,
+            &fix,
         ),
         None => fail(
             &format!("Impossible de lire l'espace libre du disque {letter}:."),
-            FIX_DISK,
+            &fix,
         ),
     }
 }

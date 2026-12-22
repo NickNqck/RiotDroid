@@ -542,3 +542,41 @@ fn private_java_is_used_when_path_is_too_old() {
         Some(PathBuf::from("/usr/lib/jvm/jdk-21"))
     );
 }
+
+/// Image système installée dans `sdk_dir` (marqueur de `sdkmanager`).
+fn cfg_with_image(dir: &std::path::Path) -> Config {
+    let c = Config {
+        sdk_dir: dir.to_path_buf(),
+        ..Config::default()
+    };
+    let image = dir.join("system-images/android-34/google_apis/x86_64");
+    std::fs::create_dir_all(&image).unwrap();
+    std::fs::write(image.join("package.xml"), "").unwrap();
+    c
+}
+
+#[test]
+fn less_disk_is_needed_once_the_system_image_is_installed() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let cfg = cfg_with_image(tmp.path());
+    let disk = |free: u64| {
+        let r = FakeRunner::new();
+        r.expect(
+            "powershell",
+            &["(Get-PSDrive C).Free"],
+            ok(&format!("{free}\r\n")),
+        );
+        healthy_c(&r);
+        run_doctor_with(&r, &cfg, None, None)
+    };
+    let enough = disk(8 * GIB);
+    assert!(fails(&enough).is_empty(), "{enough:?}");
+    let short = disk(7 * GIB);
+    assert_eq!(
+        fails(&short),
+        [(
+            "Seulement 7 Go libres sur C: (8 Go requis).",
+            "Libère au moins 8 Go sur le disque qui contient le SDK, ou change `sdk_dir` dans config.toml."
+        )]
+    );
+}

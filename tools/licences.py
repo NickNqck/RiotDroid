@@ -25,6 +25,34 @@ ACCEPTEES = {
 # Paquet dont le fichier LICENSE donne le texte d'Apache-2.0 pour le fichier proto.
 PAQUET_APACHE = "prost"
 
+# LICENSE-MIT du dépôt rust-lang/rust (bibliothèque standard), recopié ici pour
+# que la sortie ne dépende pas de la boîte à outils installée.
+RUST_MIT = """Copyright (c) The Rust Project Contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE."""
+
 # Texte de COPYING.MinGW-w64-runtime.txt (mingw-w64 11.0.1).
 MINGW = r"""
 MinGW-w64 runtime licensing
@@ -454,6 +482,9 @@ def produire():
     if droits is None:
         arret("mention de droits introuvable dans le fichier proto")
     ajouter(apache, proto)
+    std = "bibliothèque standard de Rust (MIT OR Apache-2.0), liée à riotdroid.exe"
+    ajouter(normaliser(RUST_MIT), std)
+    ajouter(apache, std)
     mingw = "mingw-w64, bibliothèque d'exécution (webcam)"
     gcc = "GCC, libgcc et libstdc++ (webcam) : GPL-3.0 avec exception d'exécution"
     ajouter(normaliser(MINGW), mingw)
@@ -467,6 +498,7 @@ def produire():
         "Bibliothèques Rust liées à riotdroid.exe\n\n" + "\n".join(liste),
         "Autres composants\n\n"
         f"- {proto}, du projet Android, copié sans modification.\n  {droits}\n"
+        f"- {std}\n"
         f"- {mingw}\n"
         f"- {gcc}",
     ]
