@@ -12,10 +12,10 @@ RiotDroid ne contourne aucune détection d'émulateur ni vérification d'intégr
 
 1. Télécharge `RiotDroid-Installateur.exe` depuis la [dernière version](https://github.com/NickNqck/RiotDroid/releases/latest).
 2. **Avertissement de Windows :** les programmes de RiotDroid ne sont pas signés. Windows affiche « Windows a protégé votre ordinateur » : clique sur **Informations complémentaires**, puis **Exécuter quand même**. Le Contrôle intelligent des applications, s'il est activé, peut bloquer RiotDroid sans proposer ce choix.
-3. Lance l'installateur. Il ne demande pas les droits administrateur et pose `riotdroid.exe` dans `%LOCALAPPDATA%\Programs\RiotDroid`, avec le raccourci « RiotDroid » du bureau, la commande `riotdroid` (dans les terminaux ouverts ensuite) et une entrée dans les **Applications installées** de Windows.
-4. Sur la dernière page, laisse cochée « Préparer Android maintenant (environ 10 Go) ». Un terminal s'ouvre et s'occupe du reste (voir ci-dessous).
+3. Lance l'installateur. Il ne demande pas les droits administrateur et pose `riotdroid.exe` et `riotdroidw.exe` (la fenêtre des comptes) dans `%LOCALAPPDATA%\Programs\RiotDroid`, avec le raccourci « RiotDroid » du bureau, la commande `riotdroid` (dans les terminaux ouverts ensuite) et une entrée dans les **Applications installées** de Windows.
+4. Sur la dernière page, laisse cochée « Ouvrir RiotDroid ». La fenêtre des comptes s'ouvre et te propose « Préparer Android » (voir ci-dessous).
 
-Installer par-dessus une version existante garde les comptes et les réglages, et remet les raccourcis des comptes sur le bon programme.
+Installer par-dessus une version existante (RiotDroid fermé, fenêtre des comptes comprise) garde les comptes et les réglages, et remet les raccourcis des comptes sur le bon programme.
 
 ### Prérequis
 
@@ -25,10 +25,10 @@ Installer par-dessus une version existante garde les comptes et les réglages, e
 
 ### Préparation d'Android
 
-C'est la commande `riotdroid setup`, lancée par l'installateur, ou automatiquement à l'ouverture de RiotDroid tant qu'Android ou l'appareil virtuel manque :
+Tant qu'Android ou l'appareil virtuel manque, la fenêtre des comptes affiche à la place de la liste un bouton « Préparer Android ». Il ouvre une fenêtre noire, dans laquelle tu lis et tu réponds ; la liste apparaît quand c'est fini. Dans un terminal, c'est la commande `riotdroid setup`, lancée aussi automatiquement par `riotdroid` :
 
 - **Java :** si le PC n'a pas de Java 17 ou plus récent, RiotDroid télécharge Java 21 (Temurin) dans son propre dossier, sans toucher au Java du PC.
-- **Plateforme d'hyperviseur Windows :** si elle est désactivée, RiotDroid propose de l'activer (droits administrateur), puis te demande de redémarrer Windows. Ouvre RiotDroid après le redémarrage : la préparation reprend.
+- **Plateforme d'hyperviseur Windows :** si elle est désactivée, RiotDroid propose de l'activer (droits administrateur), puis te demande de redémarrer Windows. Après le redémarrage, ouvre RiotDroid et clique de nouveau sur « Préparer Android » : la préparation reprend.
 - **Android :** les outils du SDK, `platform-tools`, `emulator` et l'image système Android 34 **sans Play Store** (`google_apis`) sont téléchargés, puis l'appareil virtuel `riotdroid` est créé. Les licences Google ne sont **jamais acceptées automatiquement** : tu les lis et tu réponds toi-même.
 - **Caméra :** la webcam « RiotDroid Camera » est proposée (`o/N`).
 - **Riot Mobile :** une fenêtre Windows te fait choisir son fichier, que tu as téléchargé toi-même. RiotDroid ne le fournit pas.
@@ -55,35 +55,86 @@ Les comptes, les réglages et Android sont au même endroit : rien n'est à refa
 
 ## Mises à jour
 
-Quand tu ouvres RiotDroid et qu'une version plus récente existe, il demande :
+Quand tu ouvres la fenêtre des comptes et qu'une version plus récente existe, un bandeau l'annonce en haut : « RiotDroid 1.1.0 est disponible. »
+
+- **Mettre à jour** : la nouvelle version est téléchargée, vérifiée et essayée, puis remplace l'ancienne, et la fenêtre des comptes se rouvre toute seule. Riot Mobile doit être fermé.
+- **Plus tard** : le bandeau ne revient plus pour cette version. La ligne « 1.0.0 → 1.1.0 » reste cliquable en bas de la fenêtre.
+
+Avec la commande `riotdroid` dans un terminal, c'est une question :
 
 > RiotDroid 1.1.0 est disponible (tu as la 1.0.0). L'installer maintenant ? (O/n)
 
 - **Oui** (ou Entrée) : la nouvelle version est téléchargée, vérifiée et essayée, puis remplace l'ancienne, et RiotDroid s'ouvre.
 - **Non** : cette version n'est plus proposée. Une ligne rappelle la commande `riotdroid maj`.
 
-`riotdroid maj` (RiotDroid fermé) cherche et installe à tout moment, y compris une version refusée. Sans réseau, RiotDroid démarre normalement. Pour ne plus chercher au lancement, ajoute à `config.toml` (voir [Configuration](#configuration)) :
+`riotdroid maj` (RiotDroid fermé) cherche et installe à tout moment, y compris une version refusée. Sans réseau, RiotDroid démarre normalement. Pour ne plus chercher à l'ouverture, ajoute à `config.toml` (voir [Configuration](#configuration)) :
 
 ```toml
 maj = false
 ```
 
-**Les comptes ne risquent rien :** une mise à jour ne remplace que `riotdroid.exe`, jamais Android ni les données des comptes. `comptes.toml` et `config.toml` sont d'abord copiés dans `%APPDATA%\RiotDroid\sauvegardes\<ancienne version>`. La nouvelle version doit démarrer et lire la même liste de comptes, sinon elle est jetée et l'ancienne continue.
+**Les comptes ne risquent rien :** une mise à jour ne remplace que les deux programmes, `riotdroid.exe` et `riotdroidw.exe`, jamais Android ni les données des comptes. `comptes.toml` et `config.toml` sont d'abord copiés dans `%APPDATA%\RiotDroid\sauvegardes\<ancienne version>`. La nouvelle version doit démarrer et lire la même liste de comptes, sinon elle est jetée et l'ancienne continue.
 
 **Coupure de courant pendant une mise à jour :** si RiotDroid ne s'ouvre plus, relance `RiotDroid-Installateur.exe` (la dernière version). Tes comptes sont gardés.
 
 ## Utilisation
 
-Ouvre le raccourci « RiotDroid » du bureau, ou lance `riotdroid` dans un terminal (équivalent à `riotdroid run`). RiotDroid te demande d'abord quel compte ouvrir (voir [Comptes Riot](#comptes-riot)), puis démarre l'émulateur sans fenêtre, attend la fin du démarrage d'Android (jusqu'à 180 s), ouvre Riot Mobile et affiche l'écran. L'émulateur démarre toujours à froid (sans instantané), avec ou sans caméra : le démarrage est plus long, mais un ancien instantané ne peut pas effacer les comptes et connexions créés depuis.
+Ouvre le raccourci « RiotDroid » du bureau : la fenêtre des comptes, « RiotDroid — Comptes », s'affiche sans terminal. Elle liste tes comptes sous « Tes comptes » et reste ouverte à côté de Riot Mobile.
 
-Au double-clic (ou par un raccourci du bureau), la console reste ouverte en cas d'erreur (« Appuie sur Entrée pour fermer. ») pour que tu puisses lire le message.
+Seule la préparation d'Android ouvre une fenêtre noire où tu as quelque chose à faire. L'installation de la caméra peut aussi en montrer une, le temps de la copie, après la demande de droits de Windows ; en cas d'échec, elle reste ouverte pour que tu lises l'erreur.
 
 ### Premier lancement
 
-1. À la fin de la préparation d'Android, choisis le fichier Riot Mobile (ou plus tard : voir [Installer Riot Mobile](#installer-riot-mobile-sans-google)).
-2. Lance `riotdroid` : sans compte, il demande le nom du premier compte, le crée, puis ouvre Riot Mobile. Connecte-toi à ton compte Riot dans la fenêtre.
+1. Si la fenêtre propose « Préparer Android », clique dessus et suis la fenêtre noire. À la fin, choisis le fichier Riot Mobile (ou plus tard : voir [Installer Riot Mobile](#installer-riot-mobile-sans-google)).
+2. Sans compte, la fenêtre affiche « Aucun compte pour l'instant. » et le champ « Nom du compte » est déjà ouvert : tape un nom, puis « Créer et ouvrir ».
+3. Connecte-toi à ton compte Riot dans la fenêtre de Riot Mobile.
 
-Si Riot Mobile n'est pas installé, RiotDroid s'arrête avec : « Riot Mobile n'est pas installé dans l'émulateur. Télécharge-le (.apk, .xapk ou .apkm) puis lance `riotdroid install <fichier>`. »
+### Ouvrir et changer de compte
+
+Clique sur « Ouvrir » (ou double-clique sur la ligne du compte). La ligne passe par « Démarrage… » puis « Ouverture… », et enfin « Ouvert ». Le démarrage d'Android peut prendre jusqu'à 180 s.
+
+Pour changer de compte, clique sur « Ouvrir » à côté d'un autre : la fenêtre de Riot Mobile bascule dessus. Sur le compte ouvert, le bouton devient « Afficher » et ramène Riot Mobile au premier plan.
+
+### Ajouter un compte
+
+« + Ajouter un compte », tape son nom, puis « Créer et ouvrir » (ou Entrée). « Annuler » (ou Échap) referme le champ.
+
+### Supprimer un compte
+
+Ferme d'abord Riot Mobile. Clique sur « … » à droite du compte, puis « Supprimer », retape son nom exact (majuscules comprises) et confirme avec « Supprimer ». **Irréversible** : toutes les données de ce compte dans l'émulateur sont effacées. La suppression prend une à deux minutes.
+
+### Installer Riot Mobile depuis la fenêtre
+
+Riot Mobile fermé, clique sur « Installer Riot Mobile… » en bas de la fenêtre et choisis le fichier que tu as téléchargé. Si l'ouverture d'un compte échoue parce que Riot Mobile manque, la fenêtre affiche « Riot Mobile n'est pas encore installé. » avec le même bouton.
+
+### Mettre à jour
+
+Voir [Mises à jour](#mises-à-jour) : « Mettre à jour » dans le bandeau, ou la ligne « 1.0.0 → 1.1.0 » en bas.
+
+### Fermer la fenêtre des comptes
+
+Fermer la fenêtre des comptes **ne ferme pas Riot Mobile**. Une suppression, une installation ou une mise à jour en cours se termine aussi.
+
+### Contrôles dans la fenêtre de Riot Mobile
+
+- Clic gauche : toucher.
+- Clic maintenu et déplacement : glisser.
+- Molette : défilement.
+- Clavier : saisie de texte.
+- Ctrl+V (ou Maj+Inser) : coller du texte copié dans Windows, par exemple un mot de passe. Le texte est tapé dans le champ sélectionné, sans passer par le presse-papiers d'Android. Seuls les lettres sans accent, chiffres et symboles courants sont acceptés (2000 caractères au plus) : sinon rien n'est collé et le titre de la fenêtre dit pourquoi.
+- Échap : retour Android.
+
+### Fermer Riot Mobile
+
+Fermer la fenêtre de Riot Mobile éteint l'émulateur, mais seulement si RiotDroid l'a démarré lui-même. Un émulateur `riotdroid` déjà lancé (par `riotdroid start`) est réutilisé et laissé en marche.
+
+## Dans un terminal
+
+La commande `riotdroid` (équivalente à `riotdroid run`) fait la même chose sans la fenêtre des comptes. RiotDroid te demande d'abord quel compte ouvrir, puis démarre l'émulateur sans fenêtre, attend la fin du démarrage d'Android (jusqu'à 180 s), ouvre Riot Mobile et affiche l'écran. L'émulateur démarre toujours à froid (sans instantané), avec ou sans caméra : le démarrage est plus long, mais un ancien instantané ne peut pas effacer les comptes et connexions créés depuis.
+
+Au double-clic sur `riotdroid.exe`, la console reste ouverte en cas d'erreur (« Appuie sur Entrée pour fermer. ») pour que tu puisses lire le message.
+
+Sans compte, `riotdroid` demande le nom du premier, le crée, puis ouvre Riot Mobile. Si Riot Mobile n'est pas installé, RiotDroid s'arrête avec : « Riot Mobile n'est pas installé dans l'émulateur. Télécharge-le (.apk, .xapk ou .apkm) puis lance `riotdroid install <fichier>`. »
 
 ### Commandes
 
@@ -101,23 +152,26 @@ Si Riot Mobile n'est pas installé, RiotDroid s'arrête avec : « Riot Mobile n'
 | `riotdroid setup` | Prépare Java, l'hyperviseur, Android et l'appareil virtuel |
 | `riotdroid camera installer` | Installe ou met à jour la webcam « RiotDroid Camera » (droits administrateur) |
 | `riotdroid camera desinstaller` | Retire la webcam (droits administrateur) |
-| `riotdroid shortcut` | Crée le raccourci RiotDroid (menu) sur le bureau |
+| `riotdroid shortcut` | Crée le raccourci RiotDroid (fenêtre des comptes) sur le bureau |
 | `riotdroid shortcut --compte <nom>` | Crée le raccourci d'un compte sur le bureau |
 | `riotdroid start` | Démarre seulement l'émulateur |
 | `riotdroid stop` | Arrête l'émulateur |
 
-### Contrôles dans la fenêtre
+### Les comptes
 
-- Clic gauche : toucher.
-- Clic maintenu et déplacement : glisser.
-- Molette : défilement.
-- Clavier : saisie de texte.
-- Ctrl+V (ou Maj+Inser) : coller du texte copié dans Windows, par exemple un mot de passe. Le texte est tapé dans le champ sélectionné, sans passer par le presse-papiers d'Android. Seuls les lettres sans accent, chiffres et symboles courants sont acceptés (2000 caractères au plus) : sinon rien n'est collé et le titre de la fenêtre dit pourquoi.
-- Échap : retour Android.
+- **Menu** : `riotdroid` affiche les comptes numérotés ; tape un numéro pour l'ouvrir, ou `a` pour en ajouter un.
+- **Directement** : `riotdroid --compte "Mon Smurf"` ouvre ce compte sans menu (majuscules et minuscules indifférentes). Un nom inconnu donne la liste des comptes.
+- **Liste** : `riotdroid comptes`.
+- **Ajout** : `riotdroid compte ajouter "Mon Smurf"`, ou `a` dans le menu.
+- **Suppression** : `riotdroid compte supprimer "Mon Smurf"`. Pour confirmer, tape le nom exact du compte. **Irréversible**.
 
-### Fermeture
+### Installer Riot Mobile en ligne de commande
 
-Fermer la fenêtre éteint l'émulateur, mais seulement si RiotDroid l'a démarré lui-même. Un émulateur `riotdroid` déjà lancé (par `riotdroid start`) est réutilisé et laissé en marche.
+```
+riotdroid install "C:\Users\moi\Downloads\Riot Mobile.xapk"
+```
+
+### Arrêter l'émulateur
 
 Ctrl+C dans la console arrête aussi l'appareil virtuel `riotdroid` (et lui seul, jamais l'émulateur d'un autre programme), même s'il avait été démarré avant RiotDroid.
 
@@ -125,14 +179,10 @@ Si tu fermes la console avec la croix, Windows peut couper RiotDroid avant la fi
 
 ## Installer Riot Mobile (sans Google)
 
-RiotDroid ne télécharge jamais Riot Mobile lui-même. Télécharge son fichier où tu veux (.apk, .xapk ou .apkm), puis :
-
-```
-riotdroid install "C:\Users\moi\Downloads\Riot Mobile.xapk"
-```
+RiotDroid ne télécharge jamais Riot Mobile lui-même. Télécharge son fichier où tu veux (.apk, .xapk ou .apkm), puis clique sur « Installer Riot Mobile… » dans la fenêtre des comptes, ou utilise [la commande](#installer-riot-mobile-en-ligne-de-commande).
 
 - Un .apk simple est installé tel quel ; d'un .xapk ou d'un .apkm, RiotDroid installe tous les .apk qu'il contient (les autres fichiers, comme les .obb, sont ignorés avec un avertissement).
-- Riot Mobile est installé une seule fois, pour **tous les comptes**. Pour une nouvelle version, relance `riotdroid install` avec le nouveau fichier : elle remplace l'ancienne pour tous les comptes, sans toucher à leurs données.
+- Riot Mobile est installé une seule fois, pour **tous les comptes**. Pour une nouvelle version, refais la même opération avec le nouveau fichier : elle remplace l'ancienne pour tous les comptes, sans toucher à leurs données.
 - Les .apkm chiffrés ne sont pas lisibles : prends alors un .apk ou un .xapk.
 - Si le fichier installé n'est pas Riot Mobile, RiotDroid le dit.
 - L'émulateur est démarré sans fenêtre si besoin, puis arrêté s'il ne tournait pas avant.
@@ -141,46 +191,42 @@ riotdroid install "C:\Users\moi\Downloads\Riot Mobile.xapk"
 
 Chaque compte Riot a ses propres données (données de l'appli, connexion, clés) : RiotDroid le range dans son propre utilisateur Android. Android et Riot Mobile sont communs à tous les comptes.
 
-- **Menu** : `riotdroid` affiche les comptes numérotés ; tape un numéro pour l'ouvrir, ou `a` pour en ajouter un. Sans compte, il demande le nom du premier.
-- **Directement** : `riotdroid --compte "Mon Smurf"` ouvre ce compte sans menu (majuscules et minuscules indifférentes). Un nom inconnu donne la liste des comptes.
-- **Liste** : `riotdroid comptes`.
-- **Ajout** : `riotdroid compte ajouter "Mon Smurf"`, ou `a` dans le menu.
-- **Suppression** : `riotdroid compte supprimer "Mon Smurf"`. Pour confirmer, tape le nom exact du compte. **Irréversible** : toutes les données de ce compte dans l'émulateur sont effacées.
+Les comptes se gèrent dans la [fenêtre des comptes](#utilisation) ou [dans un terminal](#les-comptes).
 
 Nom d'un compte : 1 à 32 caractères, lettres (accents compris), chiffres, espace, `-` et `_`, sans espace au début ni à la fin. Deux comptes ne peuvent pas avoir le même nom, même avec des majuscules différentes.
 
 La liste des comptes est dans `%APPDATA%\RiotDroid\comptes.toml`. Si ce fichier est abîmé, RiotDroid le nomme et s'arrête sans jamais l'écraser : corrige-le ou supprime-le.
 
-Le titre de la fenêtre donne le compte ouvert : « RiotDroid — Mon Smurf ».
+Le titre de la fenêtre de Riot Mobile donne le compte ouvert : « RiotDroid — Mon Smurf ».
 
 ## Raccourcis du bureau
+
+Le raccourci « RiotDroid » (avec son icône) ouvre la fenêtre des comptes. L'installateur et la préparation d'Android le créent ; pour le recréer :
 
 ```
 riotdroid shortcut
 ```
 
-Crée le raccourci « RiotDroid » (avec son icône) sur ton bureau : il ouvre le menu des comptes. L'installateur et `riotdroid setup` le créent aussi.
-
-Chaque compte a aussi son raccourci, « RiotDroid - <nom> », qui ouvre ce compte directement (`riotdroid --compte "<nom>"`). Il est créé à l'ajout du compte et supprimé à sa suppression. Pour le recréer :
+Chaque compte a aussi son raccourci, « RiotDroid - <nom> », qui ouvre la fenêtre des comptes et ce compte, sans terminal (`riotdroidw --compte "<nom>"`). Il est créé à l'ajout du compte et supprimé à sa suppression. Pour le recréer :
 
 ```
 riotdroid shortcut --compte "Mon Smurf"
 ```
 
-Avec une copie compilée toi-même, si tu déplaces `riotdroid.exe`, relance `riotdroid shortcut` (et `riotdroid shortcut --compte <nom>` pour chaque compte).
+Avec une copie compilée toi-même, si tu déplaces `riotdroid.exe` et `riotdroidw.exe` (garde-les côte à côte), relance `riotdroid shortcut` (et `riotdroid shortcut --compte <nom>` pour chaque compte).
 
 ## Depuis une ancienne version (image avec Play Store)
 
-Les premières versions de RiotDroid utilisaient l'image Android avec Play Store, qui demande un compte Google. Au lancement (ou avec `riotdroid setup`), RiotDroid le détecte et demande :
+Les premières versions de RiotDroid utilisaient l'image Android avec Play Store, qui demande un compte Google. La fenêtre des comptes propose alors « Préparer Android » ; dans la fenêtre noire (comme avec `riotdroid` ou `riotdroid setup` dans un terminal), RiotDroid demande :
 
 > L'appareil virtuel utilise l'image avec Play Store, qui demande un compte Google. Il va être recréé sans Play Store : les données de l'émulateur seront effacées et l'ancienne image (~1,5 Go) supprimée. Continuer ? (o/N)
 
-- `o` : l'émulateur est arrêté, l'image sans Play Store installée, l'appareil virtuel recréé et l'ancienne image supprimée. Installe ensuite Riot Mobile avec `riotdroid install <fichier>`, puis ajoute tes comptes.
-- Toute autre réponse : rien n'est touché, et RiotDroid s'arrête. Relance `riotdroid setup` quand tu veux faire le remplacement.
+- `o` : l'émulateur est arrêté, l'image sans Play Store installée, l'appareil virtuel recréé et l'ancienne image supprimée. Installe ensuite Riot Mobile (« Installer Riot Mobile… » ou `riotdroid install <fichier>`), puis ajoute tes comptes.
+- Toute autre réponse : rien n'est touché, et la préparation s'arrête. Recommence quand tu veux faire le remplacement.
 
 ## Limites des comptes
 
-- **Un seul compte affiché à la fois** : il n'y a qu'un Android, et ouvrir un compte arrête les autres. Si RiotDroid est déjà ouvert, lancer un compte (son raccourci, ou `riotdroid` puis ton choix au menu) fait passer la fenêtre existante sur ce compte, sans redémarrer l'émulateur ni la caméra. Le nouveau terminal affiche « RiotDroid est déjà ouvert » ; il ne se ferme tout seul que s'il a été ouvert par un raccourci ou un double-clic. Pendant le changement, clics, clavier et collage sont ignorés ; s'il échoue, le titre dit pourquoi et relancer le compte réessaie.
+- **Un seul compte affiché à la fois** : il n'y a qu'un Android, et ouvrir un compte arrête les autres. Si RiotDroid est déjà ouvert, lancer un compte (« Ouvrir », son raccourci, ou `riotdroid` puis ton choix au menu) fait passer la fenêtre de Riot Mobile sur ce compte, sans redémarrer l'émulateur ni la caméra. Avec `riotdroid`, le nouveau terminal affiche « RiotDroid est déjà ouvert » ; il ne se ferme tout seul que s'il a été ouvert par un raccourci ou un double-clic. Pendant le changement, clics, clavier et collage sont ignorés ; s'il échoue, le titre dit pourquoi et relancer le compte réessaie.
 - **63 comptes** au plus.
 - Les données d'un compte supprimé sont **perdues** : il faudra se reconnecter à Riot Mobile si tu recrées le compte.
 - Un compte supprimé dans l'émulateur par un autre moyen que RiotDroid ne s'ouvre plus : RiotDroid explique comment le retirer (`riotdroid compte supprimer`) puis le recréer.
@@ -191,13 +237,13 @@ Pour scanner un QR code (connexion au client Riot sur PC, par exemple), Riot Mob
 
 ### Installation
 
-Une seule fois, RiotDroid fermé :
+Une seule fois, Riot Mobile fermé. La fenêtre des comptes affiche « La caméra (scan du QR code) n'est pas installée. » : clique sur « Installer ». Ou, dans un terminal :
 
 ```
 riotdroid camera installer
 ```
 
-Windows demande les droits administrateur : la webcam est copiée dans `%ProgramFiles%\RiotDroid`. Quand `riotdroid setup` s'exécute, il la propose aussi à la fin (`o/N`). Tant que la caméra est activée (`camera`, voir [Réglages](#réglages)), `riotdroid doctor` dit si elle est installée et à jour. Si la webcam a changé avec une mise à jour, RiotDroid propose au lancement de la mettre à jour (droits administrateur).
+Windows demande les droits administrateur : la webcam est copiée dans `%ProgramFiles%\RiotDroid`. Quand `riotdroid setup` s'exécute, il la propose aussi à la fin (`o/N`). Tant que la caméra est activée (`camera`, voir [Réglages](#réglages)), `riotdroid doctor` dit si elle est installée et à jour. Si la webcam a changé avec une mise à jour, la fenêtre des comptes affiche « La caméra a changé. » avec « Mettre à jour », et la commande `riotdroid` le propose au lancement (droits administrateur).
 
 ### Utilisation
 
@@ -238,7 +284,7 @@ camera = false
 L'installation, le cadre et la connexion au client Riot par QR code fonctionnent sur un vrai Windows 11. Reste à essayer :
 
 - la position du cadre avec plusieurs écrans ou une mise à l'échelle (125 %, 150 %) ;
-- la disparition du cadre et de la webcam à la fermeture (fenêtre, Ctrl+C, console) ;
+- la disparition du cadre et de la webcam à la fermeture (fenêtre de Riot Mobile, Ctrl+C, console) ;
 - une autre webcam virtuelle active ;
 - le refus de la demande de droits et le retrait de la webcam ;
 - le changement de compte dans la fenêtre déjà ouverte.
@@ -263,13 +309,13 @@ gpu = "swiftshader_indirect"
 
 ## Désinstallation
 
-Dans Windows : **Paramètres**, **Applications**, **Applications installées**, **RiotDroid**, **Désinstaller**. Ferme RiotDroid avant.
+Dans Windows : **Paramètres**, **Applications**, **Applications installées**, **RiotDroid**, **Désinstaller**. Ferme RiotDroid avant, fenêtre des comptes comprise.
 
 Le programme, les raccourcis, la commande `riotdroid` et la webcam sont retirés (Windows demande les droits administrateur pour la webcam). Une question séparée propose d'effacer aussi Android et **tous les comptes** ; la réponse par défaut est **Non**, et dans ce cas une réinstallation retrouve tout.
 
 Si tu avais choisi un autre dossier Android (`sdk_dir` dans `config.toml`), il n'est jamais effacé : supprime-le toi-même.
 
-Avec une copie compilée toi-même : `riotdroid stop`, puis `riotdroid camera desinstaller` **avant** de supprimer `riotdroid.exe`, puis supprime les raccourcis et, si tu veux tout effacer, `%LOCALAPPDATA%\RiotDroid` et `%APPDATA%\RiotDroid`.
+Avec une copie compilée toi-même : `riotdroid stop`, puis `riotdroid camera desinstaller` **avant** de supprimer `riotdroid.exe` et `riotdroidw.exe`, puis supprime les raccourcis et, si tu veux tout effacer, `%LOCALAPPDATA%\RiotDroid` et `%APPDATA%\RiotDroid`.
 
 ## Licence
 
@@ -279,13 +325,13 @@ Riot Mobile, Android et Java gardent leurs propres licences et ne sont pas fourn
 
 ## Compiler soi-même
 
-Avec Rust 1.88 ou plus récent :
+Avec Rust 1.95 ou plus récent :
 
 ```
 cargo build --release
 ```
 
-L'exécutable est `target\release\riotdroid.exe`. Il ne se met pas à jour tout seul.
+Les exécutables sont `target\release\riotdroid.exe` et `target\release\riotdroidw.exe` (la fenêtre des comptes) : garde-les dans le même dossier. Ils ne se mettent pas à jour tout seuls.
 
 ## Publier une version
 
@@ -298,7 +344,7 @@ git tag v1.1.0
 git push origin v1.1.0
 ```
 
-`.github/workflows/publier.yml` compile, construit l'installateur, l'essaie sur un vrai Windows, puis publie la version avec `RiotDroid-Installateur.exe`, `riotdroid.exe`, `version.toml` et `LICENCES-TIERCES.txt`. La version n'est visible qu'une fois complète, et les copies installées la proposent aussitôt. Le dépôt doit être public. Une version déjà publiée n'est jamais remplacée : pour corriger, publie un numéro plus haut.
+`.github/workflows/publier.yml` compile, construit l'installateur, l'essaie sur un vrai Windows, puis publie la version avec `RiotDroid-Installateur.exe`, `riotdroid.exe`, `riotdroidw.exe`, `version.toml` et `LICENCES-TIERCES.txt`. La version n'est visible qu'une fois complète, et les copies installées la proposent aussitôt. Le dépôt doit être public. Une version déjà publiée n'est jamais remplacée : pour corriger, publie un numéro plus haut.
 
 Facultatif, mais conseillé : protège les étiquettes `v*` par une règle GitHub (**Settings**, **Rules**, **Rulesets**, **New tag ruleset**, motif `v*`, restreindre la création, la modification et la suppression), pour que toi seul puisses déclencher une publication. Dans la règle, ajoute **Repository admin** à la **Bypass list** (sinon tu ne peux plus pousser tes étiquettes) et mets **Enforcement status** sur **Active** (sinon la règle ne s'applique pas).
 
