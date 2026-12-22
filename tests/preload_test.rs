@@ -1,8 +1,9 @@
 use riotdroid::accounts::Account;
-use riotdroid::instance::{hand_over, Handover, Instance};
+use riotdroid::instance::{hand_over, lock, Handover, Instance};
 use riotdroid::menu::Selection;
-use riotdroid::preload::{failure, wait_choice, watch};
+use riotdroid::preload::{failure, gone, wait_choice, watch};
 use riotdroid::state::{Phase, State};
+use std::cell::RefCell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -88,6 +89,50 @@ fn closed_window_stops_an_unused_android() {
     assert_eq!(wait_choice(&instance.inbox, &|| true), None);
     assert!(begin.elapsed() < Duration::from_secs(1));
     assert!(refuses(&path, instance));
+}
+
+#[test]
+fn closed_window_waits_for_the_job_to_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("travail.lock");
+    let held = RefCell::new(None);
+    let job = lock(&work).unwrap().unwrap();
+    assert!(!gone(true, true, &work, &held), "travail en cours");
+    assert!(held.borrow().is_none());
+    drop(job);
+    assert!(gone(true, true, &work, &held), "travail fini");
+}
+
+#[test]
+fn no_job_starts_once_android_is_to_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("travail.lock");
+    let held = RefCell::new(None);
+    assert!(gone(true, true, &work, &held));
+    assert!(lock(&work).unwrap().is_none(), "verrou gardé");
+    // Le verrou gardé ici n'est pas celui d'un travail.
+    assert!(gone(true, true, &work, &held));
+    held.take();
+    assert!(lock(&work).unwrap().is_some());
+}
+
+#[test]
+fn stopped_android_ends_the_wait_even_during_a_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("travail.lock");
+    let _job = lock(&work).unwrap().unwrap();
+    for window_closed in [false, true] {
+        assert!(gone(window_closed, false, &work, &RefCell::new(None)));
+    }
+}
+
+#[test]
+fn open_window_keeps_android_and_leaves_the_lock_to_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("travail.lock");
+    let held = RefCell::new(None);
+    assert!(!gone(false, true, &work, &held));
+    assert!(held.borrow().is_none());
 }
 
 #[test]
@@ -322,6 +367,29 @@ mod program {
         assert_eq!(home.calls().matches("emu kill").count(), 1);
         assert_eq!(home.state(), None);
         assert!(!home.file("instance.toml").exists());
+    }
+
+    /// Fermer la fenêtre pendant un travail : Android ne s'arrête qu'après lui.
+    #[test]
+    #[ignore = "demande un écran : xvfb-run cargo test --test preload_test -- --ignored"]
+    fn closing_the_pipe_during_a_job_waits_for_it() {
+        let home = Home::new();
+        home.install_android();
+        let mut child = home.preload().spawn().unwrap();
+        wait(&mut child, "pret", |_| {
+            home.state()
+                .is_some_and(|text| text.contains("phase = \"pret\""))
+        });
+        let job = lock(&home.file("travail.lock")).unwrap().unwrap();
+        drop(child.stdin.take());
+        thread::sleep(Duration::from_secs(2));
+        assert!(!home.calls().contains("emu kill"), "travail en cours");
+        assert!(child.try_wait().unwrap().is_none());
+        drop(job);
+        wait(&mut child, "fin", |c| c.try_wait().unwrap().is_some());
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+        assert_eq!(home.calls().matches("emu kill").count(), 1);
+        assert_eq!(home.state(), None);
     }
 
     /// Un compte demandé pendant le démarrage s'ouvre sans second clic, et la

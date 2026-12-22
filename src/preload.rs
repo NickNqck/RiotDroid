@@ -1,10 +1,13 @@
 //! `riotdroid prechauffe` : Android démarré à l'avance attend qu'un compte soit
 //! demandé, tant que la fenêtre des comptes tient son entrée ouverte.
 
-use crate::instance::Inbox;
+use crate::instance::{lock, Inbox};
 use crate::menu::Selection;
 use crate::state::{Phase, State};
+use std::cell::RefCell;
+use std::fs::File;
 use std::io::{ErrorKind, Read};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -27,6 +30,36 @@ pub fn watch(mut input: impl Read + Send + 'static) -> Arc<AtomicBool> {
         end.store(true, Ordering::SeqCst);
     });
     ended
+}
+
+/// Vrai quand Android n'a plus à attendre : il ne tourne plus, ou la fenêtre est
+/// fermée et aucun travail ne tient `work` (`travail.lock`). Dans ce second cas,
+/// le verrou est gardé dans `held` : aucun travail ne peut commencer sur un
+/// Android qui va s'arrêter.
+pub fn gone(
+    window_closed: bool,
+    android_running: bool,
+    work: &Path,
+    held: &RefCell<Option<File>>,
+) -> bool {
+    if !android_running {
+        return true;
+    }
+    if !window_closed {
+        return false;
+    }
+    if held.borrow().is_some() {
+        return true;
+    }
+    match lock(work) {
+        Ok(None) => false,
+        Ok(free) => {
+            held.replace(free);
+            true
+        }
+        // Sans verrou possible (dossier protégé), aucun travail ne le tient.
+        Err(_) => true,
+    }
 }
 
 /// Attend le compte à ouvrir ; `None` quand `gone` est vrai (plus de fenêtre ou

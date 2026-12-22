@@ -29,6 +29,7 @@ use riotdroid::state::{self, published, state_path, Phase, Publisher, State};
 use riotdroid::switch::open_account;
 use riotdroid::update::{self, Outcome};
 use riotdroid::window::{with_window, OpenAccount, WindowScreen};
+use std::cell::RefCell;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -705,8 +706,8 @@ fn session(
 
 /// Démarre Android à l'avance, puis attend le compte que la fenêtre des comptes
 /// demandera. Elle tient l'entrée de ce programme : une fois fermée sans compte
-/// demandé, Android s'éteint. Ne fait rien si Android n'est pas installé ou si
-/// un RiotDroid est déjà ouvert.
+/// demandé, Android s'éteint, après le travail en cours s'il y en a un. Ne
+/// fait rien si Android n'est pas installé ou si un RiotDroid est déjà ouvert.
 fn preload_command() -> i32 {
     let window_closed = preload::watch(std::io::stdin());
     exit_code((|| {
@@ -723,7 +724,7 @@ fn preload_command() -> i32 {
             Err(e) => return Err(e),
         };
         let inbox = instance.inbox.clone();
-        let gone = || window_closed.load(Ordering::SeqCst) || !emulator::running(&cfg);
+        let work = instance_file.with_file_name("travail.lock");
         session(
             &cfg,
             reg_path,
@@ -736,7 +737,21 @@ fn preload_command() -> i32 {
                         app::remember(&cfg, installed);
                     }
                     (stage.publish)(Phase::Ready, None);
-                    let sel = preload::wait_choice(&inbox, &gone)?;
+                    // `travail.lock`, gardé jusqu'à ce que l'état publié refuse les
+                    // travaux.
+                    let held = RefCell::new(None);
+                    let gone = || {
+                        preload::gone(
+                            window_closed.load(Ordering::SeqCst),
+                            emulator::running(&cfg),
+                            &work,
+                            &held,
+                        )
+                    };
+                    let Some(sel) = preload::wait_choice(&inbox, &gone) else {
+                        (stage.publish)(Phase::Closing, None);
+                        return None;
+                    };
                     (stage.publish)(Phase::Opening, Some(sel.name()));
                     stage.screen.show(Step::Account(sel.name().to_string()));
                     Some(sel)
