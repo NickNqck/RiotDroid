@@ -1377,3 +1377,88 @@ fn broken_device_without_data_is_recreated_silently() {
     .unwrap();
     assert!(avd_complete(&cfg));
 }
+
+#[test]
+fn unreadable_device_folder_counts_as_user_data() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = cfg_in(tmp.path());
+    std::fs::create_dir_all(avd_home(&cfg)).unwrap();
+    // Un fichier à la place du dossier : la lecture échoue autrement que « absent ».
+    std::fs::write(avd_dir(&cfg), "").unwrap();
+    assert!(has_user_data(&cfg));
+}
+
+#[test]
+fn data_appearing_during_setup_is_not_erased() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = cfg_in(tmp.path());
+    let r = FakeRunner::new();
+    program_full_install(&r);
+    // Au premier contrôle il n'y a rien ; l'appareil incomplet et ses données
+    // apparaissent pendant le téléchargement.
+    let fetch = |c: &Config| {
+        install_fake_tools(c);
+        make_broken_avd(c, Some("userdata-qemu.img"));
+        Ok(())
+    };
+    let never = |q: &str| -> bool { panic!("aucune question attendue : {q}") };
+    let err = run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &fetch,
+        None,
+        &ok_shortcut,
+        &never,
+        None,
+        &no_camera,
+    )
+    .unwrap_err();
+    assert!(
+        format!("{err:#}").starts_with("Appareil Android gardé tel quel"),
+        "{err:#}"
+    );
+    assert!(!r
+        .calls()
+        .iter()
+        .any(|(p, _)| p.to_string_lossy().contains("avdmanager")));
+    assert!(avd_dir(&cfg).join("userdata-qemu.img").is_file());
+}
+
+#[test]
+fn accepted_recreation_stops_the_emulator_first() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = cfg_in(tmp.path());
+    install_fake_tools(&cfg);
+    make_broken_avd(&cfg, Some("userdata-qemu.img"));
+    let adb = SdkPaths::new(&cfg.sdk_dir).adb;
+    std::fs::create_dir_all(adb.parent().unwrap()).unwrap();
+    std::fs::write(&adb, "").unwrap();
+    let r = Recorder::new(&cfg, true);
+    r.inner.expect(
+        "adb.exe",
+        &["devices"],
+        out(0, "List of devices attached\n", ""),
+    );
+    program_full_install(&r.inner);
+    run_setup_with(
+        &r,
+        &cfg,
+        &healthy,
+        &no_fetch,
+        None,
+        &ok_shortcut,
+        &yes,
+        None,
+        &no_camera,
+    )
+    .unwrap();
+    let calls: Vec<Vec<String>> = r.inner.calls().iter().map(|(_, a)| strs(a)).collect();
+    let pos = |arg: &str| {
+        calls
+            .iter()
+            .position(|a| a.iter().any(|x| x == arg))
+            .unwrap_or_else(|| panic!("appel absent ({arg}) : {calls:?}"))
+    };
+    assert!(pos("devices") < pos("create"), "{calls:?}");
+}

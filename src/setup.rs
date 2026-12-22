@@ -190,8 +190,13 @@ pub fn run_setup_with(
     }
     // Appareil incomplet avec des données : recréé seulement avec l'accord de
     // l'utilisateur. La question de migration annonce déjà leur effacement.
-    if !migrate && !avd_complete(cfg) && has_user_data(cfg) && !confirm(RECREATE) {
-        bail!("{}", kept(&avd_home(cfg)));
+    let mut may_erase = migrate;
+    if !migrate && !avd_complete(cfg) && has_user_data(cfg) {
+        if !confirm(RECREATE) {
+            bail!("{}", kept(&avd_home(cfg)));
+        }
+        may_erase = true;
+        stop_if_installed(r, cfg)?;
     }
 
     let failures: Vec<String> = doctor()
@@ -273,6 +278,11 @@ pub fn run_setup_with(
     let dir = avd_dir(cfg);
     // Appareil absent, incomplet (création interrompue) ou à migrer : recréé par-dessus.
     if migrate || !avd_complete(cfg) {
+        // Contrôlé de nouveau : l'état a pu changer pendant les licences et le
+        // téléchargement, et `--force` efface tout.
+        if !may_erase && has_user_data(cfg) {
+            bail!("{}", kept(&avd_home(cfg)));
+        }
         println!("Création de l'appareil virtuel « {} »…", cfg.avd_name);
         std::fs::create_dir_all(avd_home(cfg))
             .with_context(|| format!("Impossible de créer {}", avd_home(cfg).display()))?;
