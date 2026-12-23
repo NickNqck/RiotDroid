@@ -95,6 +95,15 @@ fn disabled(h: &Harness<'_, App>, label: &str) -> bool {
     h.get_by_label(label).accesskit_node().is_disabled()
 }
 
+/// Ouvre « Réglages » sans compter ce clic parmi les événements.
+fn open_settings(h: &mut Harness<'_, App>) {
+    click(h, SETTINGS);
+    h.state_mut().events.clear();
+}
+
+/// Assez haute pour que tout « Réglages » soit visible, sans défiler.
+const TALL: [f32; 2] = [420.0, 1500.0];
+
 fn type_in_field(h: &mut Harness<'_, App>, text: &str) {
     h.get_by_role(Role::TextInput).type_text(text);
     h.run();
@@ -657,7 +666,7 @@ fn settings_show_both_boxes_in_their_state() {
             click(&mut h, SETTINGS);
             assert_eq!(checked(&h, ANIMATIONS), animations);
             assert_eq!(checked(&h, PRELOAD), preload);
-            for label in [ANIMATIONS, PRELOAD] {
+            for label in [ANIMATIONS, PRELOAD, "Retour"] {
                 assert!(inside(&h, label, size), "{size:?} {label}");
             }
         }
@@ -667,7 +676,7 @@ fn settings_show_both_boxes_in_their_state() {
 #[test]
 fn settings_stay_open_while_boxes_are_clicked() {
     let mut h = harness(model());
-    click(&mut h, SETTINGS);
+    open_settings(&mut h);
     click(&mut h, ANIMATIONS);
     assert!(!checked(&h, ANIMATIONS));
     click(&mut h, PRELOAD);
@@ -678,8 +687,9 @@ fn settings_stay_open_while_boxes_are_clicked() {
     );
     h.key_press(Key::Escape);
     h.run();
+    // Échap quitte « Réglages » : c'est un retour, pas une case.
+    assert_eq!(h.state().events.last(), Some(&Event::Cancel));
     assert!(!shows(&h, ANIMATIONS));
-    assert_eq!(h.state().events.len(), 2);
 }
 
 #[test]
@@ -696,6 +706,7 @@ fn settings_stay_active_during_work_and_with_an_open_account() {
 }
 
 const UNINSTALL: &str = "Désinstaller RiotDroid…";
+const UPDATES: &str = "Chercher une mise à jour";
 
 fn installed(facts: Facts) -> Model {
     let mut model = Model::new(facts);
@@ -704,25 +715,22 @@ fn installed(facts: Facts) -> Model {
 }
 
 #[test]
-fn uninstall_is_offered_only_to_an_installed_copy() {
+fn updates_and_uninstall_need_an_installed_copy() {
     for size in SIZES {
         let mut h = sized(size, model());
         click(&mut h, SETTINGS);
-        assert!(shows(&h, PRELOAD) && !shows(&h, UNINSTALL));
+        assert!(shows(&h, PRELOAD) && !shows(&h, UNINSTALL) && !shows(&h, UPDATES));
 
         let mut h = sized(size, installed(facts(&["Test"])));
-        assert!(!shows(&h, UNINSTALL));
         click(&mut h, SETTINGS);
-        for label in [ANIMATIONS, PRELOAD, UNINSTALL] {
-            assert!(inside(&h, label, size), "{size:?} {label}");
-        }
+        assert!(shows(&h, UNINSTALL) && shows(&h, UPDATES));
     }
 }
 
 #[test]
 fn uninstall_click_asks_the_window() {
-    let mut h = harness(installed(facts(&["Test"])));
-    click(&mut h, SETTINGS);
+    let mut h = sized(TALL, installed(facts(&["Test"])));
+    open_settings(&mut h);
     click(&mut h, UNINSTALL);
     assert_eq!(h.state().events, [Event::Uninstall]);
 }
@@ -751,6 +759,99 @@ fn uninstall_stays_reachable_without_android_or_accounts() {
         click(&mut h, SETTINGS);
         assert!(!disabled(&h, UNINSTALL));
     }
+}
+
+#[test]
+fn each_control_sends_its_event() {
+    let mut h = sized(TALL, model());
+    open_settings(&mut h);
+    let camera = Config::default().camera;
+    click(&mut h, "Utiliser la caméra");
+    click(&mut h, "Remettre l'image à l'endroit");
+    click(&mut h, "Vérifier l'ordinateur");
+    click(&mut h, "Éteindre Android");
+    assert_eq!(
+        h.state().events,
+        [
+            Event::Change(riotdroid::config_edit::Change::Camera(!camera)),
+            Event::Change(riotdroid::config_edit::Change::FlipFrames(
+                !Config::default().flip_frames
+            )),
+            Event::Doctor,
+            Event::Stop,
+        ]
+    );
+}
+
+#[test]
+fn custom_gpu_is_kept_in_the_list() {
+    let cfg = Config {
+        gpu: "angle".into(),
+        ..Config::default()
+    };
+    let facts = Facts {
+        config: Ok(cfg),
+        ..facts(&["Test"])
+    };
+    let mut h = harness(Model::new(facts));
+    click(&mut h, SETTINGS);
+    assert!(shows(&h, "Valeur du fichier : angle"));
+}
+
+#[test]
+fn advanced_error_is_under_its_field_and_blocks_saving() {
+    let mut model = model();
+    model.advanced = riotdroid::config_edit::Advanced::from_config(&Config::default());
+    model.advanced.console_port = "5555".into();
+    let mut h = sized(TALL, model);
+    click(&mut h, SETTINGS);
+    click(&mut h, "Avancé");
+    assert!(shows(&h, "Un nombre pair de 5554 à 5682."));
+    assert!(disabled(&h, "Enregistrer"));
+}
+
+#[test]
+fn account_menu_offers_rename_and_shortcut() {
+    let mut h = harness(model());
+    click(&mut h, "Menu de Test");
+    for label in ["Renommer", "Créer un raccourci", "Supprimer"] {
+        assert!(shows(&h, label), "{label}");
+    }
+    click(&mut h, "Renommer");
+    assert_eq!(h.state().events, [Event::StartRenaming("Test".into())]);
+}
+
+#[test]
+fn rename_refuses_a_name_already_taken() {
+    let mut model = model();
+    model.handle(Event::StartRenaming("Test".into()));
+    let mut h = harness(model);
+    type_in_field(&mut h, "2");
+    assert!(shows(&h, "Le compte « Test2 » existe déjà."));
+    assert!(disabled(&h, "Renommer"));
+}
+
+#[test]
+fn broken_config_shows_the_repair_button() {
+    let facts = Facts {
+        config: Err("config.toml illisible".into()),
+        ..facts(&["Test"])
+    };
+    let mut h = harness(Model::new(facts));
+    click(&mut h, SETTINGS);
+    assert!(shows(&h, "Remettre les réglages d'origine"));
+    assert!(!shows(&h, "Utiliser la caméra"));
+}
+
+#[test]
+fn report_scrolls_and_returns() {
+    let mut model = model();
+    model.started(Request::Doctor);
+    model.finished(&Request::Doctor, 0, "Java : OK\nAndroid : OK");
+    let mut h = harness(model);
+    assert!(shows(&h, "Retour") && !shows(&h, "Éteindre Android"));
+    click(&mut h, "Retour");
+    assert!(shows(&h, "Éteindre Android"));
 }
 
 #[test]

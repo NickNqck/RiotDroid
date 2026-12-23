@@ -178,6 +178,8 @@ pub enum Event {
     SaveAdvanced,
     PickFolder,
     StartReset,
+    /// Renoncer à la remise à zéro, sans quitter « Réglages ».
+    CancelReset,
     ConfirmReset,
     Shortcut(Option<String>),
     CameraRemove,
@@ -536,6 +538,10 @@ impl Model {
                 if self.advanced_blocked().is_none() {
                     self.resetting = true;
                 }
+                None
+            }
+            Event::CancelReset => {
+                self.resetting = false;
                 None
             }
             Event::ConfirmReset => {

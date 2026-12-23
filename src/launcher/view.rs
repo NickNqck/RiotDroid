@@ -3,23 +3,24 @@
 
 use egui::{
     Align, Button, CentralPanel, Color32, Context, CornerRadius, Event as Input, FontDefinitions,
-    FontFamily, Frame, Id, Key, Label, Layout, Margin, Panel, Popup, PopupCloseBehavior, Response,
-    RichText, Role, ScrollArea, Sense, Stroke, TextEdit, Theme, Ui, UiBuilder, Visuals, WidgetInfo,
+    FontFamily, Frame, Id, Key, Label, Layout, Margin, Panel, Popup, Response, RichText, Role,
+    ScrollArea, Sense, Stroke, TextEdit, Theme, Ui, UiBuilder, Visuals, WidgetInfo,
 };
 
 use crate::camera_install::InstallState;
 use crate::launcher::model::{Event, Model, Request, RowStatus, Screen};
+use crate::launcher::settings_view;
 
 pub const TITLE: &str = "RiotDroid — Comptes";
 pub const SIZE: [f32; 2] = [420.0, 560.0];
 pub const MIN_SIZE: [f32; 2] = [360.0, 420.0];
 
-const BACKGROUND: Color32 = Color32::from_rgb(0x15, 0x18, 0x1C);
+pub(super) const BACKGROUND: Color32 = Color32::from_rgb(0x15, 0x18, 0x1C);
 const CARD: Color32 = Color32::from_rgb(0x1E, 0x23, 0x28);
 const TEXT: Color32 = Color32::from_rgb(0xE8, 0xEA, 0xED);
-const SECONDARY: Color32 = Color32::from_rgb(0x9A, 0xA3, 0xAD);
-const GREEN: Color32 = Color32::from_rgb(0x00, 0xC8, 0x53);
-const RED: Color32 = Color32::from_rgb(0xE5, 0x48, 0x4D);
+pub(super) const SECONDARY: Color32 = Color32::from_rgb(0x9A, 0xA3, 0xAD);
+pub(super) const GREEN: Color32 = Color32::from_rgb(0x00, 0xC8, 0x53);
+pub(super) const RED: Color32 = Color32::from_rgb(0xE5, 0x48, 0x4D);
 
 const INSTALL: &str = "Installer Riot Mobile…";
 const WHERE: &str = "Où le trouver ?";
@@ -113,18 +114,22 @@ pub fn show(ui: &mut Ui, model: &Model) -> Vec<Event> {
         });
     CentralPanel::default()
         .frame(panel_frame())
-        .show(ui, |ui| match &model.facts.accounts {
-            _ if model.screen == Screen::Help => help(ui, model, &mut events),
-            Err(error) => {
-                ScrollArea::vertical().show(ui, |ui| {
-                    error_frame().show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.colored_label(RED, error);
+        .show(ui, |ui| match &model.screen {
+            Screen::Settings => settings_view::settings(ui, model, &mut events),
+            Screen::Report(text) => settings_view::report(ui, text, &mut events),
+            _ => match &model.facts.accounts {
+                _ if model.screen == Screen::Help => help(ui, model, &mut events),
+                Err(error) => {
+                    ScrollArea::vertical().show(ui, |ui| {
+                        error_frame().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.colored_label(RED, error);
+                        });
                     });
-                });
-            }
-            Ok(_) if model.facts.needs_setup => setup(ui, model, &mut events),
-            Ok(_) => accounts(ui, model, &mut events),
+                }
+                Ok(_) if model.facts.needs_setup => setup(ui, model, &mut events),
+                Ok(_) => accounts(ui, model, &mut events),
+            },
         });
     events
 }
@@ -148,29 +153,29 @@ fn panel_frame() -> Frame {
         .inner_margin(Margin::symmetric(12, 6))
 }
 
-fn card() -> Frame {
+pub(super) fn card() -> Frame {
     Frame::new()
         .fill(CARD)
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(10))
 }
 
-fn error_frame() -> Frame {
+pub(super) fn error_frame() -> Frame {
     card().stroke(Stroke::new(1.0, RED))
 }
 
-fn primary(text: &str) -> Button<'_> {
+pub(super) fn primary(text: &str) -> Button<'_> {
     Button::new(RichText::new(text).color(BACKGROUND)).fill(GREEN)
 }
 
 /// Un bouton de texte seul, pour le bas de la fenêtre.
-fn quiet_button(text: &str) -> Button<'_> {
+pub(super) fn quiet_button(text: &str) -> Button<'_> {
     Button::new(RichText::new(text).color(SECONDARY)).frame(false)
 }
 
 /// Un bouton actif seulement si le modèle permet la demande ; sinon
 /// l'infobulle dit pourquoi.
-fn gated(ui: &mut Ui, model: &Model, request: &Request, button: Button<'_>) -> Response {
+pub(super) fn gated(ui: &mut Ui, model: &Model, request: &Request, button: Button<'_>) -> Response {
     let reason = model.blocked(request);
     let response = ui.add_enabled(reason.is_none(), button);
     match reason {
@@ -180,7 +185,7 @@ fn gated(ui: &mut Ui, model: &Model, request: &Request, button: Button<'_>) -> R
 }
 
 /// Le bouton qui confirme la saisie de l'écran ouvert.
-fn confirm(ui: &mut Ui, model: &Model, request: &Request, button: Button<'_>) -> bool {
+pub(super) fn confirm(ui: &mut Ui, model: &Model, request: &Request, button: Button<'_>) -> bool {
     let reason = model.blocked(request);
     let response = ui.add_enabled(reason.is_none() && model.can_confirm(), button);
     match reason {
@@ -191,7 +196,7 @@ fn confirm(ui: &mut Ui, model: &Model, request: &Request, button: Button<'_>) ->
 }
 
 /// Le nom qu'un lecteur d'écran (et les tests) donne à un bouton.
-fn name_button(response: &Response, name: String) {
+pub(super) fn name_button(response: &Response, name: String) {
     let enabled = response.enabled();
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, &name));
 }
@@ -201,7 +206,7 @@ fn focus_id() -> Id {
 }
 
 /// Vrai la première fois qu'un écran est dessiné : son champ prend le focus.
-fn just_opened(ui: &Ui, screen: String) -> bool {
+pub(super) fn just_opened(ui: &Ui, screen: String) -> bool {
     let opened = ui.data(|data| data.get_temp::<String>(focus_id())) != Some(screen.clone());
     if opened {
         ui.data_mut(|data| data.insert_temp(focus_id(), screen));
@@ -210,7 +215,7 @@ fn just_opened(ui: &Ui, screen: String) -> bool {
 }
 
 /// Le champ d'un écran : rend sa réponse et vrai si Entrée vient d'y être tapée.
-fn field(ui: &mut Ui, model: &Model, text: &mut String, label: Id) -> (Response, bool) {
+pub(super) fn field(ui: &mut Ui, model: &Model, text: &mut String, label: Id) -> (Response, bool) {
     let response = ui
         .add(
             TextEdit::singleline(text)
@@ -348,38 +353,12 @@ fn footer(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
                         events.push(Event::ShowHelp);
                     }
                 }
-                settings_menu(ui, model, events);
+                if ui.add(quiet_button("Réglages")).clicked() {
+                    events.push(Event::ShowSettings);
+                }
             });
         });
     });
-}
-
-/// « Réglages » : deux cases, dans un menu qui reste ouvert quand on les coche,
-/// et la désinstallation d'une copie installée.
-fn settings_menu(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
-    let button = ui.add(quiet_button("Réglages"));
-    Popup::menu(&button)
-        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            let mut animations = model.settings.animations;
-            if ui.checkbox(&mut animations, "Animations").changed() {
-                events.push(Event::Animations(animations));
-            }
-            let mut preload = model.settings.preload;
-            if ui
-                .checkbox(&mut preload, "Préparer Android à l'avance")
-                .changed()
-            {
-                events.push(Event::Preload(preload));
-            }
-            if model.installed {
-                ui.separator();
-                let uninstall = Button::new("Désinstaller RiotDroid…");
-                if gated(ui, model, &Request::Uninstall, uninstall).clicked() {
-                    events.push(Event::Uninstall);
-                }
-            }
-        });
 }
 
 fn missing_app(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
@@ -480,6 +459,12 @@ fn list_and_below(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
                         typed,
                     } if *removed == account.name => {
                         removal(ui, model, &account.name, typed, events)
+                    }
+                    Screen::Renaming {
+                        account: renamed,
+                        new,
+                    } if *renamed == account.name => {
+                        renaming(ui, model, &account.name, new, events)
                     }
                     _ => row(ui, model, &account.name, events),
                 }
@@ -589,6 +574,18 @@ fn menu(ui: &mut Ui, model: &Model, name: &str, events: &mut Vec<Event>) {
     let button = ui.button("…");
     name_button(&button, format!("Menu de {name}"));
     Popup::menu(&button).show(|ui| {
+        let rename = Request::Rename {
+            account: name.to_string(),
+            new: name.to_string(),
+        };
+        if gated(ui, model, &rename, Button::new("Renommer")).clicked() {
+            events.push(Event::StartRenaming(name.to_string()));
+        }
+        let shortcut = Request::Shortcut(Some(name.to_string()));
+        if gated(ui, model, &shortcut, Button::new("Créer un raccourci")).clicked() {
+            events.push(Event::Shortcut(Some(name.to_string())));
+        }
+        ui.separator();
         let request = Request::Remove(name.to_string());
         let remove = Button::new(RichText::new("Supprimer").color(RED));
         if gated(ui, model, &request, remove).clicked() {
@@ -629,6 +626,42 @@ fn removal(ui: &mut Ui, model: &Model, name: &str, typed: &str, events: &mut Vec
     ui.data_mut(|data| data.insert_temp(card_id(), height));
     // La liste se règle sur la confirmation, puis se place dessus.
     if changed(ui, "liste", (height, ui.clip_rect().height())) || opened {
+        shown.response.scroll_to_me(None);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Le formulaire de renommage, à la place de la ligne du compte.
+fn renaming(ui: &mut Ui, model: &Model, account: &str, new: &str, events: &mut Vec<Event>) {
+    let opened = just_opened(ui, format!("renommage {account}"));
+    let shown = card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let label = ui.label(format!("Renommer « {account} »"));
+        let mut text = new.to_string();
+        let (input, enter) = field(ui, model, &mut text, label.id);
+        if opened {
+            input.request_focus();
+        }
+        if text != new {
+            events.push(Event::RenameEdited(text));
+        }
+        if let Some(error) = model.name_error() {
+            ui.colored_label(RED, error);
+        }
+        ui.horizontal(|ui| {
+            let request = Request::Rename {
+                account: account.to_string(),
+                new: new.to_string(),
+            };
+            if confirm(ui, model, &request, primary("Renommer")) || enter {
+                events.push(Event::ConfirmRename);
+            }
+            if ui.button("Annuler").clicked() {
+                events.push(Event::Cancel);
+            }
+        });
+    });
+    if opened {
         shown.response.scroll_to_me(None);
         ui.ctx().request_repaint();
     }
