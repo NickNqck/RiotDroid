@@ -1,4 +1,4 @@
-//! Lancer `riotdroid.exe` sans console et suivre sa fin.
+//! Lancer `riotdroid.exe` (ou le désinstalleur) sans console et suivre sa fin.
 
 use crate::instance::lock;
 use crate::launcher::model::{Request, BUSY, CLOSE_FIRST};
@@ -100,6 +100,8 @@ pub fn launch(request: &Request, file: Option<&Path>) -> Launch {
             console = true;
             vec!["setup".into(), "--attendre".into()]
         }
+        // Le programme est alors `Desinstaller.exe`.
+        Request::Uninstall => Vec::new(),
     };
     Launch {
         args,

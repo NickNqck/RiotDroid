@@ -124,7 +124,7 @@ mod app {
     use riotdroid::camera_install::InstallState;
     use riotdroid::config::{default_config_path, Config};
     use riotdroid::desktop::{allow_foreground, open_url};
-    use riotdroid::installation::installed_dir;
+    use riotdroid::installation::{installed_dir, UNINSTALLER};
     use riotdroid::instance::{instance_path, is_open, lock};
     use riotdroid::launcher::facts::{camera_state, read_facts, Sources};
     use riotdroid::launcher::jobs::{lock_within, Job, Warm};
@@ -200,6 +200,10 @@ mod app {
         /// Tenu par `riotdroid.exe` pendant un travail qui interdit tout le reste.
         pub fn work_file(&self) -> PathBuf {
             self.config_dir.join("travail.lock")
+        }
+
+        pub fn uninstaller(&self) -> PathBuf {
+            self.window.with_file_name(UNINSTALLER)
         }
 
         fn facts(&self, camera: Option<InstallState>) -> Facts {
@@ -351,6 +355,8 @@ mod app {
         /// La réponse attendue de la recherche de mise à jour.
         searching: Option<Receiver<Available>>,
         read_at: Instant,
+        /// Le désinstalleur est lancé : la fenêtre se ferme pour lui.
+        closing: bool,
         /// `fenetre.lock` : une seule fenêtre des comptes.
         lock: Option<File>,
     }
@@ -367,6 +373,7 @@ mod app {
             let mut model = Model::new(paths.facts(camera));
             model.outside_work = outside_work;
             model.settings = Settings::load(&paths.settings);
+            model.installed = installed_dir(&paths.window).is_some();
             App {
                 preload: model.settings.preload,
                 model,
@@ -381,6 +388,7 @@ mod app {
                 picking: None,
                 searching: None,
                 read_at: Instant::now(),
+                closing: false,
                 lock,
             }
         }
@@ -415,8 +423,12 @@ mod app {
         }
 
         /// Suit les fils, les programmes lancés et les fichiers. Vrai si la fenêtre
-        /// mise à jour vient d'être lancée : celle-ci doit se fermer.
+        /// mise à jour ou le désinstalleur vient d'être lancé : celle-ci doit se
+        /// fermer.
         pub fn tick(&mut self, ctx: &Context) -> bool {
+            if self.closing {
+                return true;
+            }
             ctx.request_repaint_after(REFRESH);
             if let Some(update) = self.searching.as_ref().and_then(|r| r.try_recv().ok()) {
                 self.model.update = Some(update);
@@ -435,6 +447,9 @@ mod app {
                 return true;
             }
             self.follow_queue();
+            if self.closing {
+                return true;
+            }
             self.follow_preload();
             false
         }
@@ -648,6 +663,9 @@ mod app {
                 return self.notify(reason.to_string());
             }
             allow_foreground();
+            if request == Request::Uninstall {
+                return self.uninstall(request);
+            }
             let mut job = Job::start(&self.paths.console, request.clone(), file, Some(&path));
             let lockable = held.is_some();
             drop(held);
@@ -656,6 +674,15 @@ mod app {
                 wait_for(job, || is_open(&path));
             }
             self.follow(request, job);
+        }
+
+        /// Lance le désinstalleur, qui refuse de travailler tant que cette fenêtre
+        /// est ouverte.
+        fn uninstall(&mut self, request: Request) {
+            match Job::start(&self.paths.uninstaller(), request.clone(), None, None) {
+                Ok(_) => self.closing = true,
+                Err(e) => self.failed(&request, &e),
+            }
         }
 
         fn follow(&mut self, request: Request, job: anyhow::Result<Job>) {
@@ -1439,6 +1466,71 @@ mod app {
             // Ratée : Android est de nouveau préparé.
             run_until(&mut app, |_| calls(&dir).len() == 4);
             assert_eq!(calls(&dir)[3], "prechauffe");
+        }
+
+        /// Pose un faux désinstalleur, qui note son lancement et ses arguments.
+        fn uninstaller(paths: &Paths) {
+            script(
+                &paths.uninstaller(),
+                "echo \"desinstalle $#\" >> \"$(dirname \"$0\")/appels\"",
+            );
+        }
+
+        fn wait_for_call(dir: &TempDir, call: &str) {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !calls(dir).iter().any(|c| c == call) {
+                assert!(Instant::now() < deadline, "{call} : jamais lancé");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        #[test]
+        fn uninstall_launches_the_uninstaller_and_closes() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (dir, paths) = folder(true, "");
+            assert!(
+                !App::new(paths_of(dir.path()), None, no_pick())
+                    .model
+                    .installed
+            );
+            uninstaller(&paths);
+            let mut app = App::new(paths, None, no_pick());
+            assert!(app.model.installed);
+            send(&mut app, Event::Uninstall);
+            assert!(run_until(&mut app, |_| false));
+            wait_for_call(&dir, "desinstalle 0");
+            assert_eq!(calls(&dir), ["desinstalle 0"]);
+        }
+
+        #[test]
+        fn uninstall_stops_android_first_then_closes() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (dir, paths) = warm_folder("");
+            uninstaller(&paths);
+            let mut app = App::new(paths, None, no_pick());
+            run_until(&mut app, |app| in_phase(app, Phase::Warming));
+            send(&mut app, Event::Uninstall);
+            assert!(app.model.busy_text().is_some());
+            settle(&mut app);
+            assert_eq!(calls(&dir), ["prechauffe"]);
+            android_is_ready(&dir);
+            assert!(run_until(&mut app, |_| false));
+            wait_for_call(&dir, "desinstalle 0");
+            assert_eq!(calls(&dir), ["prechauffe", "fin", "desinstalle 0"]);
+        }
+
+        #[test]
+        fn uninstaller_that_does_not_start_keeps_the_window() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (_dir, paths) = folder(true, "");
+            uninstaller(&paths);
+            let file = paths.uninstaller();
+            let mut app = App::new(paths, None, no_pick());
+            std::fs::remove_file(file).unwrap();
+            send(&mut app, Event::Uninstall);
+            assert!(notice(&app).unwrap().contains("Impossible de lancer"));
+            let end = Instant::now() + 3 * REFRESH;
+            assert!(!run_until(&mut app, |_| Instant::now() >= end));
         }
 
         #[test]

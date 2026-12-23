@@ -31,7 +31,7 @@ pub struct Facts {
     pub app: Option<bool>,
 }
 
-/// Ce que la fenêtre demande à `riotdroid.exe`.
+/// Ce que la fenêtre demande à `riotdroid.exe`, ou au désinstalleur.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
     Open(String),
@@ -41,6 +41,8 @@ pub enum Request {
     Camera,
     Update,
     Setup,
+    /// Lancer `Desinstaller.exe`, qui pose lui-même ses questions.
+    Uninstall,
 }
 
 impl Request {
@@ -116,6 +118,7 @@ pub enum Event {
     Update,
     Later,
     Setup,
+    Uninstall,
     DismissNotice,
     /// La case « Animations ».
     Animations(bool),
@@ -183,6 +186,8 @@ pub struct Model {
     pub update: Option<Available>,
     /// Les cases de « Réglages » ; la fenêtre les lit à son ouverture.
     pub settings: Settings,
+    /// Copie posée par l'installateur : elle peut se désinstaller.
+    pub installed: bool,
     /// Un travail lancé par une autre fenêtre, fermée depuis, dure encore.
     pub outside_work: bool,
     /// Programmes lancés et pas encore terminés.
@@ -221,6 +226,7 @@ impl Model {
             notice: None,
             update: None,
             settings: Settings::default(),
+            installed: false,
             outside_work: false,
             running: Vec::new(),
             clicked: None,
@@ -377,6 +383,7 @@ impl Model {
             Event::Camera => self.run(Request::Camera),
             Event::Update => self.run(Request::Update),
             Event::Setup => self.run(Request::Setup),
+            Event::Uninstall => self.run(Request::Uninstall),
             Event::Later => {
                 let update = self.update.as_mut().filter(|u| !u.quiet)?;
                 update.quiet = true;
@@ -525,13 +532,15 @@ impl Model {
 
     /// Pourquoi cette demande n'est pas permise maintenant.
     pub fn blocked(&self, request: &Request) -> Option<&'static str> {
-        if self.facts.accounts.is_err() {
+        // Désinstaller répare aussi une copie abîmée ou jamais préparée.
+        let uninstall = *request == Request::Uninstall;
+        if self.facts.accounts.is_err() && !uninstall {
             return Some(UNREADABLE);
         }
         if self.outside_work || self.exclusive_job().is_some() {
             return Some(BUSY);
         }
-        if self.facts.needs_setup && *request != Request::Setup {
+        if self.facts.needs_setup && *request != Request::Setup && !uninstall {
             return Some(NO_ANDROID);
         }
         let riot_open = self
@@ -586,6 +595,7 @@ impl Model {
             Request::Camera => "Réponds à la demande de Windows pour la caméra.".to_string(),
             Request::Update => "Mise à jour de RiotDroid…".to_string(),
             Request::Setup => "Préparation d'Android dans la fenêtre noire…".to_string(),
+            Request::Uninstall => "Fermeture d'Android avant la désinstallation…".to_string(),
             Request::Open(_) | Request::Create(_) => return None,
         })
     }

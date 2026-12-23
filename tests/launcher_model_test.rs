@@ -67,6 +67,7 @@ fn exclusive() -> Vec<Request> {
         Request::Camera,
         Request::Update,
         Request::Setup,
+        Request::Uninstall,
     ]
 }
 
@@ -125,13 +126,14 @@ fn exclusive_job_blocks_everything() {
 }
 
 #[test]
-fn missing_android_allows_only_setup() {
+fn missing_android_allows_only_setup_and_uninstall() {
     let mut model = Model::new(Facts {
         needs_setup: true,
         ..facts(&["Test"])
     });
     for request in all() {
-        let expected = (request != Request::Setup).then_some(NO_ANDROID);
+        let allowed = matches!(request, Request::Setup | Request::Uninstall);
+        let expected = (!allowed).then_some(NO_ANDROID);
         assert_eq!(model.blocked(&request), expected, "{request:?}");
     }
     assert_eq!(
@@ -141,18 +143,37 @@ fn missing_android_allows_only_setup() {
 }
 
 #[test]
-fn unreadable_accounts_block_everything() {
+fn unreadable_accounts_allow_only_uninstall() {
     let mut model = Model::new(Facts {
         accounts: Err("comptes.toml illisible".into()),
         ..facts(&[])
     });
     assert_eq!(model.screen, Screen::List);
     for request in all() {
-        assert_eq!(model.blocked(&request), Some(UNREADABLE), "{request:?}");
+        let expected = (request != Request::Uninstall).then_some(UNREADABLE);
+        assert_eq!(model.blocked(&request), expected, "{request:?}");
     }
     assert_eq!(model.handle(Event::Setup), None);
     assert_eq!(model.handle(Event::StartAdding), None);
     assert_eq!(model.screen, Screen::List);
+}
+
+#[test]
+fn uninstall_needs_neither_android_nor_accounts() {
+    let without_android = Facts {
+        needs_setup: true,
+        ..facts(&["Test"])
+    };
+    let unreadable = Facts {
+        accounts: Err("comptes.toml illisible".into()),
+        ..facts(&[])
+    };
+    for facts in [without_android, unreadable] {
+        assert_eq!(
+            Model::new(facts).handle(Event::Uninstall),
+            Some(Effect::Run(Request::Uninstall))
+        );
+    }
 }
 
 #[test]
@@ -491,6 +512,10 @@ fn busy_text() {
         (
             Request::Setup,
             "Préparation d'Android dans la fenêtre noire…",
+        ),
+        (
+            Request::Uninstall,
+            "Fermeture d'Android avant la désinstallation…",
         ),
     ];
     for (request, text) in cases {

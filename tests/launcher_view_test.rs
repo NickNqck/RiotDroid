@@ -691,6 +691,62 @@ fn settings_stay_active_during_work_and_with_an_open_account() {
     }
 }
 
+const UNINSTALL: &str = "Désinstaller RiotDroid…";
+
+fn installed(facts: Facts) -> Model {
+    let mut model = Model::new(facts);
+    model.installed = true;
+    model
+}
+
+#[test]
+fn uninstall_is_offered_only_to_an_installed_copy() {
+    for size in SIZES {
+        let mut h = sized(size, model());
+        click(&mut h, SETTINGS);
+        assert!(shows(&h, PRELOAD) && !shows(&h, UNINSTALL));
+
+        let mut h = sized(size, installed(facts(&["Test"])));
+        assert!(!shows(&h, UNINSTALL));
+        click(&mut h, SETTINGS);
+        for label in [ANIMATIONS, PRELOAD, UNINSTALL] {
+            assert!(inside(&h, label, size), "{size:?} {label}");
+        }
+    }
+}
+
+#[test]
+fn uninstall_click_asks_the_window() {
+    let mut h = harness(installed(facts(&["Test"])));
+    click(&mut h, SETTINGS);
+    click(&mut h, UNINSTALL);
+    assert_eq!(h.state().events, [Event::Uninstall]);
+}
+
+#[test]
+fn uninstall_is_greyed_while_an_account_is_open() {
+    let mut h = harness(installed(open_on(&["Test"], "Test")));
+    click(&mut h, SETTINGS);
+    assert!(disabled(&h, UNINSTALL));
+}
+
+#[test]
+fn uninstall_stays_reachable_without_android_or_accounts() {
+    let without_android = Facts {
+        needs_setup: true,
+        ..facts(&["Test"])
+    };
+    let unreadable = Facts {
+        accounts: Err("illisible".into()),
+        ..facts(&[])
+    };
+    for facts in [without_android, unreadable] {
+        let mut h = harness(installed(facts));
+        click(&mut h, SETTINGS);
+        assert!(!disabled(&h, UNINSTALL));
+    }
+}
+
 #[test]
 fn android_text_fits_above_the_bottom_buttons() {
     for (phase, text) in [

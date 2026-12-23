@@ -67,6 +67,14 @@ fn camera_and_update_need_no_console() {
 }
 
 #[test]
+fn uninstaller_gets_no_argument() {
+    assert_eq!(
+        parts(launch(&Request::Uninstall, None)),
+        expected(&[], None, false)
+    );
+}
+
+#[test]
 fn setup_alone_opens_a_console() {
     assert_eq!(
         parts(launch(&Request::Setup, None)),

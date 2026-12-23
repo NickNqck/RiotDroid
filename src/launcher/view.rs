@@ -354,7 +354,8 @@ fn footer(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
     });
 }
 
-/// « Réglages » : deux cases, dans un menu qui reste ouvert quand on les coche.
+/// « Réglages » : deux cases, dans un menu qui reste ouvert quand on les coche,
+/// et la désinstallation d'une copie installée.
 fn settings_menu(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
     let button = ui.add(quiet_button("Réglages"));
     Popup::menu(&button)
@@ -370,6 +371,13 @@ fn settings_menu(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
                 .changed()
             {
                 events.push(Event::Preload(preload));
+            }
+            if model.installed {
+                ui.separator();
+                let uninstall = Button::new("Désinstaller RiotDroid…");
+                if gated(ui, model, &Request::Uninstall, uninstall).clicked() {
+                    events.push(Event::Uninstall);
+                }
             }
         });
 }

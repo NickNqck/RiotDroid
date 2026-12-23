@@ -127,7 +127,7 @@ Si l'ouverture d'un compte échoue parce que Riot Mobile manque, la fenêtre aff
 
 ### Réglages
 
-« Réglages », en bas de la fenêtre des comptes, contient deux cases, cochées par défaut. Elles agissent tout de suite, y compris pendant un chargement.
+« Réglages », en bas de la fenêtre des comptes, contient deux cases, cochées par défaut, et, pour une copie posée par l'installateur, « Désinstaller RiotDroid… » (voir [Désinstallation](#désinstallation)). Les cases agissent tout de suite, y compris pendant un chargement.
 
 | Case | Décochée |
 | --- | --- |
@@ -357,12 +357,13 @@ gpu = "swiftshader_indirect"
 
 Au choix :
 
+- dans la fenêtre des comptes : **Réglages**, **Désinstaller RiotDroid…** (Riot Mobile fermé) ;
 - dans le menu Démarrer : **Désinstaller RiotDroid** ;
 - dans Windows : **Paramètres**, **Applications**, **Applications installées**, **RiotDroid**, **Désinstaller**.
 
-Ferme RiotDroid avant, fenêtre des comptes comprise.
+Par la fenêtre des comptes, RiotDroid éteint Android et se ferme tout seul. Sinon, ferme RiotDroid avant, fenêtre des comptes comprise.
 
-Le programme, les raccourcis, la commande `riotdroid` et la webcam sont retirés (Windows demande les droits administrateur pour la webcam). Une question séparée propose d'effacer aussi Android et **tous les comptes** ; la réponse par défaut est **Non**, et dans ce cas une réinstallation retrouve tout.
+Rien n'est retiré avant ta confirmation. Le programme, les raccourcis, la commande `riotdroid` et la webcam sont retirés (Windows demande les droits administrateur pour la webcam). Une question séparée propose d'effacer aussi Android et **tous les comptes** ; la réponse par défaut est **Non**, et dans ce cas une réinstallation retrouve tout.
 
 Si tu avais choisi un autre dossier Android (`sdk_dir` dans `config.toml`), il n'est jamais effacé : supprime-le toi-même.
 
