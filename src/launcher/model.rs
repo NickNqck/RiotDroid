@@ -8,6 +8,7 @@ use crate::app::NOT_INSTALLED;
 use crate::camera_install::InstallState;
 use crate::config::Config;
 use crate::config_edit::{Advanced, Change};
+use crate::launcher::wording;
 use crate::menu::{select_new, CLOSE_PROMPT};
 use crate::settings::Settings;
 use crate::state::{Phase, State};
@@ -127,7 +128,7 @@ impl Notice {
             }
         } else {
             Notice {
-                text: message.to_string(),
+                text: wording::for_window(message),
                 action: None,
             }
         }
@@ -692,10 +693,10 @@ impl Model {
     /// une saisie occupe l'écran.
     fn report(&mut self, output: &str) {
         if matches!(self.screen, Screen::List | Screen::Settings) {
-            self.screen = Screen::Report(output.to_string());
+            self.screen = Screen::Report(wording::for_window(output));
         } else {
             self.notice = Some(Notice {
-                text: output.to_string(),
+                text: wording::for_window(output),
                 action: None,
             });
         }
