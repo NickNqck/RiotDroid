@@ -2,7 +2,7 @@
 
 use riotdroid::avd::avd_dir;
 use riotdroid::config::Config;
-use riotdroid::emulator::{emulator_args, start_with, Boot};
+use riotdroid::emulator::{boot_wait, emulator_args, start_with, Boot};
 use riotdroid::hibernate::{self, SAVE_WITHIN};
 use riotdroid::runner::{FakeRunner, Output};
 use std::path::Path;
@@ -20,6 +20,7 @@ fn out(status: i32, stdout: &str) -> Output {
 fn setup(dir: &Path) -> Config {
     let cfg = Config {
         sdk_dir: dir.join("sdk"),
+        veille: true,
         ..Config::default()
     };
     std::fs::create_dir_all(cfg.sdk_dir.join("emulator")).unwrap();
@@ -278,4 +279,30 @@ fn forgetting_asks_the_emulator_to_delete_the_snapshot() {
     );
     hibernate::forget(&r, &cfg);
     assert_eq!(r.calls().len(), 1);
+}
+
+/// Essayée sur un vrai PC le 23/12/2026 : Android se fige après une reprise.
+#[test]
+fn hibernation_is_off_by_default() {
+    assert!(!Config::default().veille);
+}
+
+/// Une reprise bloquée ne fait pas attendre tout le délai d'un démarrage à froid.
+#[test]
+fn a_stuck_resume_gives_up_quickly() {
+    let cfg = Config::default();
+    assert_eq!(boot_wait(&cfg, Boot::Cold), Duration::from_secs(180));
+    assert_eq!(boot_wait(&cfg, Boot::Resume), Duration::from_secs(40));
+    let short = Config {
+        boot_timeout_secs: 20,
+        ..cfg
+    };
+    assert_eq!(boot_wait(&short, Boot::Resume), Duration::from_secs(20));
+}
+
+/// L'heure d'Android doit avancer comme celle du PC, sinon il est figé.
+#[test]
+fn a_frozen_android_is_seen() {
+    assert!(hibernate::keeps_time(100, 140, 1000, 1041));
+    assert!(!hibernate::keeps_time(100, 105, 1000, 1041));
 }

@@ -165,7 +165,7 @@ fn android(ui: &mut Ui, model: &Model, cfg: &crate::config::Config, events: &mut
     }
     let mut veille = cfg.veille;
     if ui
-        .checkbox(&mut veille, "Mise en veille d'Android")
+        .checkbox(&mut veille, "Mise en veille d'Android (expérimental)")
         .changed()
     {
         events.push(Event::Change(Change::Hibernate(veille)));

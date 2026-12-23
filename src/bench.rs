@@ -16,6 +16,7 @@ use crate::runner::{CommandRunner, Output};
 use crate::users;
 use anyhow::{bail, Context};
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -341,6 +342,8 @@ fn copy_dir(src: &Path, dst: &Path) -> anyhow::Result<()> {
 pub const READY_WITHIN: Duration = Duration::from_secs(15);
 /// Android écrit la liste des applis désactivées jusqu'à 10 s après la commande.
 const SETTLE: Duration = Duration::from_secs(12);
+/// Android figé après une reprise ne se voit qu'au bout d'une vingtaine de secondes.
+const ALIVE_AFTER: Duration = Duration::from_secs(60);
 const READY_POLL: Duration = Duration::from_millis(250);
 
 /// Une ouverture réussie sur la copie.
@@ -624,6 +627,25 @@ impl Bench<'_> {
         })
     }
 
+    /// L'heure d'Android et celle du PC, en secondes. Un Android figé ne répond pas :
+    /// la lecture est bornée.
+    fn clocks(&self, cfg: &Config) -> anyhow::Result<(i64, i64)> {
+        let serial = serial(cfg);
+        let args = ["-s", &serial, "shell", "date +%s"].map(OsStr::new);
+        let path = crate::sdk::SdkPaths::new(&cfg.sdk_dir).adb;
+        let o = self
+            .r
+            .run_within(&path, &args, &[], Duration::from_secs(10))?
+            .context("ÉCHEC : Android ne répond plus après la reprise.")?;
+        let android = o
+            .stdout
+            .trim()
+            .parse()
+            .context("Heure d'Android illisible")?;
+        let pc = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+        Ok((android, pc))
+    }
+
     /// Essais de sûreté de la veille : ce qui est fait dans une session survit à
     /// une fermeture normale, puis à un arrêt brutal après une reprise.
     pub fn safety(
@@ -683,15 +705,21 @@ impl Bench<'_> {
             if !has("banc-1")? {
                 bail!("ÉCHEC : le fichier d'avant la veille a disparu.");
             }
-            let o = self.shell(cfg, "date +%s")?;
-            let android: i64 = o
-                .stdout
-                .trim()
-                .parse()
-                .context("Heure d'Android illisible")?;
-            let pc = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+            // Figé, Android répond encore quelques secondes : il faut attendre.
+            let (android, pc) = self.clocks(cfg)?;
+            (self.sleep)(ALIVE_AFTER);
+            let (android_after, pc_after) = self.clocks(cfg)?;
+            if !hibernate::keeps_time(android, android_after, pc, pc_after) {
+                bail!(
+                    "ÉCHEC : Android se fige après la reprise ({} s passées sur le PC, {} s \
+                     dans Android).",
+                    pc_after - pc,
+                    android_after - android
+                );
+            }
             say(&format!(
-                "2. Reprise : fichier gardé ; heure d'Android décalée de {} s (0 à 5 attendu).",
+                "2. Reprise : fichier gardé, Android avance normalement ; son heure est \
+                 décalée de {} s.",
                 (pc - android).abs()
             ));
             write("banc-2")

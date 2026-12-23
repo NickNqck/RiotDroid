@@ -242,7 +242,11 @@ fn launch_once(
     let env_owned = sdk_env(cfg);
     let env = env_refs(&env_owned);
     let mut child = r.spawn(&paths.emulator, &arg_refs, &env, Some(&log_path(cfg)))?;
-    if let Err(e) = wait_boot(r, cfg, Some(&mut child), sleep, now) {
+    let wait_cfg = Config {
+        boot_timeout_secs: boot_wait(cfg, boot).as_secs(),
+        ..cfg.clone()
+    };
+    if let Err(e) = wait_boot(r, &wait_cfg, Some(&mut child), sleep, now) {
         // Pas d'émulateur orphelin : on l'arrête avant de rendre l'erreur.
         if let Err(stop_err) = stop(r, cfg) {
             eprintln!("✘ Arrêt de l'émulateur impossible : {stop_err:#}");
@@ -283,6 +287,19 @@ fn dead_emulator_error(cfg: &Config, code: Option<i32>) -> anyhow::Error {
         code.map_or_else(|| "inconnu".to_string(), |c| c.to_string()),
         log_tail(&log, LOG_TAIL_LINES)
     )
+}
+
+/// Attente maximale d'une reprise de veille : elle prend une dizaine de secondes, et
+/// une reprise bloquée doit vite laisser place à un démarrage à froid.
+const RESUME_WAIT: Duration = Duration::from_secs(40);
+
+/// Attente maximale d'Android selon le démarrage.
+pub fn boot_wait(cfg: &Config, boot: Boot) -> Duration {
+    let cold = Duration::from_secs(cfg.boot_timeout_secs);
+    match boot {
+        Boot::Cold => cold,
+        Boot::Resume => cold.min(RESUME_WAIT),
+    }
 }
 
 /// Attend la fin du démarrage d'Android (`sys.boot_completed` == `1`).

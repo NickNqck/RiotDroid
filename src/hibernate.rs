@@ -168,3 +168,9 @@ pub fn save(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
         ),
     }
 }
+
+/// Vrai si l'heure d'Android a avancé comme celle du PC entre deux lectures (en
+/// secondes) : figé après une reprise, il répond encore mais n'avance plus.
+pub fn keeps_time(android: i64, android_after: i64, pc: i64, pc_after: i64) -> bool {
+    ((pc_after - pc) - (android_after - android)).abs() <= 3
+}

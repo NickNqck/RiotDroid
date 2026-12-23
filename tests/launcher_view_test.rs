@@ -958,5 +958,5 @@ fn settings_show_the_hibernation_box() {
     let mut model = Model::new(open_on(&["Test"], "Test"));
     model.handle(Event::ShowSettings);
     let h = sized(TALL, model);
-    assert!(shows(&h, "Mise en veille d'Android"));
+    assert!(shows(&h, "Mise en veille d'Android (expérimental)"));
 }
