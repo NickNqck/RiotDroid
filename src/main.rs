@@ -100,6 +100,12 @@ enum Command {
     Fermer,
     /// Démarre et affiche Riot Mobile (commande par défaut)
     Run,
+    /// Banc d'essai : mesurer, alléger, nettoyer (sur une copie de l'appareil)
+    #[command(hide = true)]
+    Banc {
+        #[command(subcommand)]
+        action: BancAction,
+    },
     /// Démarre Android à l'avance (c'est ce qu'utilise la fenêtre des comptes)
     #[command(hide = true)]
     Prechauffe,
@@ -114,6 +120,27 @@ enum Command {
         #[command(subcommand)]
         action: InstallationAction,
     },
+}
+
+/// Banc d'essai (commande cachée) : travaille toujours sur une copie de l'appareil.
+#[derive(Subcommand)]
+enum BancAction {
+    /// Mesure l'ouverture du compte (médiane de N ouvertures)
+    Mesurer {
+        /// Compte à ouvrir pour la mesure
+        #[arg(long)]
+        compte: String,
+        /// Nombre d'ouvertures
+        #[arg(long, default_value_t = 5)]
+        fois: u32,
+        /// Démarrage à froid à chaque ouverture (sans reprise)
+        #[arg(long)]
+        froid: bool,
+    },
+    /// Cherche les applis inutiles pour Riot Mobile (résultats dans banc.csv)
+    Alleger,
+    /// Supprime la copie du banc
+    Nettoyer,
 }
 
 #[derive(Subcommand)]
@@ -1004,6 +1031,7 @@ fn main() {
         Command::Compte {
             action: CompteAction::Renommer { ancien, nouveau },
         } => rename_account(&ancien, &nouveau),
+        Command::Banc { action } => banc(action),
         Command::Start => start(),
         Command::Stop => stop(),
         Command::Fermer => fermer(),
@@ -1029,6 +1057,131 @@ fn main() {
         wait_for_enter();
     }
     std::process::exit(code);
+}
+
+/// Lance le banc d'essai : chaque action a son résumé dans la console.
+fn banc(action: BancAction) -> i32 {
+    let result = Config::load_or_default(&default_config_path()).and_then(|cfg| match action {
+        BancAction::Nettoyer => {
+            riotdroid::bench::remove_copy(&cfg).map(|()| println!("Copie du banc supprimée."))
+        }
+        BancAction::Alleger => {
+            riotdroid::bench::ensure_closed(instance_path().is_some_and(|p| is_open(&p)))?;
+            banc_alleger(&cfg)
+        }
+        BancAction::Mesurer {
+            compte,
+            fois,
+            froid,
+        } => {
+            riotdroid::bench::ensure_closed(instance_path().is_some_and(|p| is_open(&p)))?;
+            banc_mesurer(&cfg, &compte, fois, froid)
+        }
+    });
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("✘ {e:#}");
+            1
+        }
+    }
+}
+
+/// Démarre la copie, cherche les applis inutiles, puis l'arrête.
+fn banc_alleger(cfg: &Config) -> anyhow::Result<()> {
+    use riotdroid::bench::{copy_device, enabled_packages, needed, trial, Journal};
+    let copy = copy_device(cfg)?;
+    let child = emulator::start(&SystemRunner, &copy)?;
+    let result = (|| {
+        let all = enabled_packages(&SystemRunner, &copy)?;
+        let mut journal = Journal::open(&cfg.sdk_dir.join("banc.csv"))?;
+        let package = copy.package.clone();
+        let within = std::time::Duration::from_secs(120);
+        let kept = needed(&all, &mut |list| {
+            journal.check(list, &mut |l| {
+                trial(&SystemRunner, &copy, l, &package, within)
+            })
+        })?;
+        let removable: Vec<&String> = all.iter().filter(|p| !kept.contains(p)).collect();
+        println!("Applis nécessaires ({}) : {}", kept.len(), kept.join(", "));
+        println!(
+            "Désactivables ({}) : {}",
+            removable.len(),
+            removable
+                .iter()
+                .map(|p| p.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        Ok(())
+    })();
+    stop_copy(child, &copy);
+    result
+}
+
+/// Ouvre le compte sur la copie plusieurs fois, en mesurant chaque ouverture.
+fn banc_mesurer(cfg: &Config, compte: &str, fois: u32, froid: bool) -> anyhow::Result<()> {
+    use riotdroid::bench::{app_ready, copy_device, median};
+    let account =
+        Registry::load(&accounts_path().context("Dossier de configuration introuvable")?)?
+            .find(compte)
+            .cloned()
+            .with_context(|| format!("Compte « {compte} » introuvable"))?;
+    let copy = copy_device(cfg)?;
+    if froid {
+        riotdroid::hibernate::forget(&copy);
+    }
+    let mut times = Vec::new();
+    for essai in 1..=fois {
+        let t0 = std::time::Instant::now();
+        let child = emulator::start(&SystemRunner, &copy)?;
+        let measured = (|| {
+            riotdroid::users::switch_to(
+                &SystemRunner,
+                &copy,
+                account.user,
+                std::time::Duration::from_secs(60),
+            )?;
+            app::launch_as(&SystemRunner, &copy, account.user, &|| false)?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+            loop {
+                let log = riotdroid::bench::logcat(&SystemRunner, &copy)?;
+                match app_ready(&log) {
+                    Some(true) => break,
+                    Some(false) => bail!("Riot Mobile a planté pendant la mesure."),
+                    None if std::time::Instant::now() >= deadline => {
+                        bail!("Riot Mobile ne s'ouvre pas en 180 s.")
+                    }
+                    None => std::thread::sleep(std::time::Duration::from_secs(1)),
+                }
+            }
+            Ok(t0.elapsed().as_millis() as u64)
+        })();
+        // Comme à la fermeture normale : l'état est enregistré pour la prochaine ouverture.
+        let saved = measured.is_ok() && riotdroid::hibernate::save(&SystemRunner, &copy).is_ok();
+        let ended = stop_copy(child, &copy);
+        if saved && ended {
+            riotdroid::hibernate::seal(&copy)?;
+        }
+        let ms = measured?;
+        println!("Essai {essai} : {ms} ms");
+        times.push(ms);
+    }
+    if let Some(m) = median(times) {
+        println!("Médiane de {fois} ouvertures : {m} ms");
+    }
+    Ok(())
+}
+
+/// Arrête l'émulateur de la copie ; rend `true` s'il s'est arrêté seul.
+fn stop_copy(child: Option<std::process::Child>, copy: &Config) -> bool {
+    if let Err(e) = emulator::stop(&SystemRunner, copy) {
+        eprintln!("✘ Arrêt de l'émulateur impossible : {e:#}");
+    }
+    match child {
+        Some(mut child) => emulator::wait_or_kill(&mut child),
+        None => true,
+    }
 }
 
 #[cfg(test)]
