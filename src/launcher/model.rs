@@ -6,10 +6,13 @@ use crate::account_ops::typed_confirms;
 use crate::accounts::{validate_name, Registry};
 use crate::app::NOT_INSTALLED;
 use crate::camera_install::InstallState;
+use crate::config::Config;
+use crate::config_edit::{Advanced, Change};
 use crate::menu::{select_new, CLOSE_PROMPT};
 use crate::settings::Settings;
 use crate::state::{Phase, State};
 use crate::update::Version;
+use std::path::Path;
 
 const UNREADABLE: &str = "La liste des comptes est illisible.";
 pub const BUSY: &str = "Attends la fin de l'opération en cours.";
@@ -29,6 +32,8 @@ pub struct Facts {
     pub camera: Option<InstallState>,
     /// Riot Mobile installé, d'après ce qui a été retenu ; `None` : inconnu.
     pub app: Option<bool>,
+    /// `config.toml`, ou pourquoi il est illisible.
+    pub config: Result<Config, String>,
 }
 
 /// Ce que la fenêtre demande à `riotdroid.exe`, ou au désinstalleur.
@@ -86,6 +91,24 @@ pub enum Screen {
     },
     /// L'aide pour trouver le fichier de Riot Mobile, à la place de la liste.
     Help,
+    /// Le nouveau nom saisi pour un compte.
+    Renaming {
+        account: String,
+        new: String,
+    },
+    /// Les réglages, à la place de la liste.
+    Settings,
+    /// Le rapport de « Vérifier l'ordinateur ».
+    Report(String),
+}
+
+/// La recherche de mise à jour demandée depuis « Réglages ».
+#[derive(Clone, Debug, PartialEq)]
+pub enum Search {
+    Idle,
+    Running,
+    UpToDate,
+    Failed(String),
 }
 
 /// L'encadré d'erreur, avec le bouton qui la répare s'il y en a un.
@@ -143,6 +166,23 @@ pub enum Event {
     Animations(bool),
     /// La case « Préparer Android à l'avance ».
     Preload(bool),
+    StartRenaming(String),
+    RenameEdited(String),
+    ConfirmRename,
+    ShowSettings,
+    /// Un réglage simple, enregistré aussitôt.
+    Change(Change),
+    /// Une saisie dans « Avancé » (pas encore enregistrée).
+    AdvancedEdited(Advanced),
+    SaveAdvanced,
+    PickFolder,
+    StartReset,
+    ConfirmReset,
+    Shortcut(Option<String>),
+    CameraRemove,
+    Stop,
+    Doctor,
+    SearchUpdate,
 }
 
 /// Ce que la fenêtre doit faire après un événement.
@@ -156,6 +196,16 @@ pub enum Effect {
     OpenSite,
     /// Enregistrer `reglages.toml`.
     SaveSettings(Settings),
+    /// Écrire ces réglages dans `config.toml`.
+    SaveConfig(Vec<Change>),
+    /// Remettre `config.toml` à zéro.
+    ResetConfig,
+    /// Appliquer les réglages qui valent au prochain démarrage d'Android.
+    ApplyConfig,
+    /// Choisir un dossier pour Android.
+    PickFolder,
+    /// Chercher une mise à jour à la demande.
+    SearchUpdate,
 }
 
 /// Ce qu'une ligne de compte affiche.
@@ -222,11 +272,24 @@ pub struct Model {
     seen: Option<String>,
     /// Message d'ouverture déjà montré dans l'encadré.
     reported: Option<String>,
+    /// « Avancé » : la saisie, pas encore enregistrée.
+    pub advanced: Advanced,
+    /// Remise à zéro demandée, en attente de confirmation.
+    pub resetting: bool,
+    /// La recherche de mise à jour demandée depuis « Réglages ».
+    pub search: Search,
+    /// Un réglage qui ne vaut qu'au prochain démarrage d'Android a changé.
+    config_changed: bool,
 }
 
 impl Model {
     pub fn new(facts: Facts) -> Model {
         // Un échec d'avant l'ouverture de la fenêtre n'est pas signalé.
+        let advanced = facts
+            .config
+            .as_ref()
+            .map(Advanced::from_config)
+            .unwrap_or_default();
         let old_failure = facts
             .state
             .as_ref()
@@ -253,6 +316,10 @@ impl Model {
             last_open: None,
             seen: old_failure,
             reported: None,
+            advanced,
+            resetting: false,
+            search: Search::Idle,
+            config_changed: false,
         };
         model.set_facts(facts);
         model
@@ -303,7 +370,9 @@ impl Model {
             self.pending = None;
         }
 
-        if let (Screen::Removing { account, .. }, Ok(reg)) = (&self.screen, &facts.accounts) {
+        if let (Screen::Removing { account, .. } | Screen::Renaming { account, .. }, Ok(reg)) =
+            (&self.screen, &facts.accounts)
+        {
             if reg.find(account).is_none() {
                 self.screen = Screen::List;
             }
@@ -384,8 +453,107 @@ impl Model {
                 Some(effect)
             }
             Event::Cancel => {
-                self.screen = Screen::List;
+                self.resetting = false;
+                match std::mem::replace(&mut self.screen, Screen::List) {
+                    Screen::Report(_) => {
+                        self.screen = Screen::Settings;
+                        None
+                    }
+                    Screen::Settings => self.leave_settings(),
+                    _ => None,
+                }
+            }
+            Event::StartRenaming(account) => {
+                let request = Request::Rename {
+                    account: account.clone(),
+                    new: account.clone(),
+                };
+                if self.blocked(&request).is_none() {
+                    self.screen = Screen::Renaming {
+                        new: account.clone(),
+                        account,
+                    };
+                }
                 None
+            }
+            Event::RenameEdited(text) => {
+                if let Screen::Renaming { new, .. } = &mut self.screen {
+                    *new = text;
+                }
+                None
+            }
+            Event::ConfirmRename => {
+                let Screen::Renaming { account, new } = &self.screen else {
+                    return None;
+                };
+                let request = Request::Rename {
+                    account: account.clone(),
+                    new: new.clone(),
+                };
+                if !self.can_confirm() {
+                    return None;
+                }
+                let effect = self.run(request)?;
+                self.screen = Screen::List;
+                Some(effect)
+            }
+            Event::ShowSettings => {
+                self.screen = Screen::Settings;
+                None
+            }
+            Event::Change(change) => {
+                if self.facts.config.is_err() {
+                    return None;
+                }
+                self.config_changed |= restarts_android(&change);
+                Some(Effect::SaveConfig(vec![change]))
+            }
+            Event::AdvancedEdited(advanced) => {
+                self.advanced = advanced;
+                None
+            }
+            Event::SaveAdvanced => {
+                if let Some(reason) = self.advanced_blocked() {
+                    self.notice = Some(Notice {
+                        text: reason.to_string(),
+                        action: None,
+                    });
+                    return None;
+                }
+                let changes = self.advanced.changes(self.facts.config.as_ref().ok()?)?;
+                if changes.is_empty() {
+                    return None;
+                }
+                self.config_changed |= changes.iter().any(restarts_android);
+                Some(Effect::SaveConfig(changes))
+            }
+            Event::PickFolder => self
+                .advanced_blocked()
+                .is_none()
+                .then_some(Effect::PickFolder),
+            Event::StartReset => {
+                if self.advanced_blocked().is_none() {
+                    self.resetting = true;
+                }
+                None
+            }
+            Event::ConfirmReset => {
+                if self.advanced_blocked().is_some() || !self.resetting {
+                    return None;
+                }
+                self.resetting = false;
+                Some(Effect::ResetConfig)
+            }
+            Event::Shortcut(name) => self.run(Request::Shortcut(name)),
+            Event::CameraRemove => self.run(Request::CameraRemove),
+            Event::Stop => self.run(Request::Stop),
+            Event::Doctor => self.run(Request::Doctor),
+            Event::SearchUpdate => {
+                if self.search == Search::Running {
+                    return None;
+                }
+                self.search = Search::Running;
+                Some(Effect::SearchUpdate)
             }
             Event::InstallApp => {
                 let effect = self.run(Request::InstallApp);
@@ -460,6 +628,18 @@ impl Model {
     /// Le programme de cette demande est terminé, avec ce code et cette sortie.
     pub fn finished(&mut self, request: &Request, code: i32, output: &str) {
         self.withdrawn(request);
+        if *request == Request::Doctor {
+            self.report(output);
+            return;
+        }
+        if matches!(request, Request::Shortcut(_)) && code == 0 {
+            self.notice = Some(Notice {
+                text: "Le raccourci est sur le bureau.".to_string(),
+                action: None,
+            });
+            self.warnings(output);
+            return;
+        }
         if let Some(name) = request.opens() {
             let is =
                 |waiting: &Option<String>| waiting.as_deref().is_some_and(|w| same_name(w, name));
@@ -506,6 +686,74 @@ impl Model {
         if !warnings.is_empty() {
             self.notice = Some(Notice::from_message(&warnings.join("\n")));
         }
+    }
+
+    /// Le rapport de « Vérifier l'ordinateur » : à l'écran, ou dans l'encadré si
+    /// une saisie occupe l'écran.
+    fn report(&mut self, output: &str) {
+        if matches!(self.screen, Screen::List | Screen::Settings) {
+            self.screen = Screen::Report(output.to_string());
+        } else {
+            self.notice = Some(Notice {
+                text: output.to_string(),
+                action: None,
+            });
+        }
+    }
+
+    /// En quittant « Réglages » : Android doit repartir si un réglage l'exige.
+    fn leave_settings(&mut self) -> Option<Effect> {
+        std::mem::take(&mut self.config_changed).then_some(Effect::ApplyConfig)
+    }
+
+    /// Vrai si Riot Mobile est ouvert, s'ouvre ou va s'ouvrir.
+    fn riot_open(&self) -> bool {
+        self.facts
+            .state
+            .as_ref()
+            .is_some_and(|s| s.phase.is_session())
+            || self.pending.is_some()
+            || self.running.iter().any(|r| r.opens().is_some())
+    }
+
+    /// Pourquoi « Avancé » ne peut pas être enregistré ou remis à zéro maintenant.
+    pub fn advanced_blocked(&self) -> Option<&'static str> {
+        self.riot_open().then_some(CLOSE_FIRST)
+    }
+
+    /// La phrase sous « Avancé » : les changements attendent le prochain démarrage.
+    pub fn change_note(&self) -> Option<&'static str> {
+        self.riot_open()
+            .then_some("Ces changements s'appliqueront au prochain démarrage de Riot Mobile.")
+    }
+
+    /// La ligne caméra du bas de la fenêtre, si la caméra est active.
+    pub fn camera_offer(&self) -> Option<InstallState> {
+        match &self.facts.config {
+            Ok(cfg) if !cfg.camera => None,
+            _ => self.facts.camera,
+        }
+    }
+
+    /// `config.toml` a été écrit : les faits suivent, « Avancé » garde sa saisie.
+    pub fn config_saved(&mut self, cfg: Config) {
+        self.facts.config = Ok(cfg);
+    }
+
+    /// `config.toml` a été remis à zéro : « Avancé » repart des valeurs d'origine.
+    pub fn config_reset(&mut self, cfg: Config) {
+        self.advanced = Advanced::from_config(&cfg);
+        self.facts.config = Ok(cfg);
+    }
+
+    /// Le résultat de la recherche de mise à jour.
+    pub fn search_ended(&mut self, search: Search) {
+        self.search = search;
+    }
+
+    /// Le dossier choisi pour Android : il remplit le champ, sans rien enregistrer.
+    pub fn folder_picked(&mut self, folder: &Path) {
+        self.advanced.sdk_dir = folder.display().to_string();
     }
 
     /// L'échec d'un compte est aussi publié dans `etat.toml` : un seul avis.
@@ -565,14 +813,7 @@ impl Model {
         if self.facts.needs_setup && *request != Request::Setup && !uninstall {
             return Some(NO_ANDROID);
         }
-        let riot_open = self
-            .facts
-            .state
-            .as_ref()
-            .is_some_and(|s| s.phase.is_session())
-            || self.pending.is_some()
-            || self.running.iter().any(|r| r.opens().is_some());
-        (riot_open && request.opens().is_none()).then_some(CLOSE_FIRST)
+        (self.riot_open() && request.opens().is_none()).then_some(CLOSE_FIRST)
     }
 
     /// Une demande « à côté » n'attend que sa propre fin.
@@ -642,25 +883,49 @@ impl Model {
 
     /// L'erreur du nom saisi (écran `Adding`) ; `None` s'il est vide.
     pub fn name_error(&self) -> Option<String> {
-        let Screen::Adding(name) = &self.screen else {
-            return None;
-        };
-        if name.is_empty() {
-            return None;
+        match &self.screen {
+            Screen::Adding(name) => {
+                if name.is_empty() {
+                    return None;
+                }
+                let checked = match &self.facts.accounts {
+                    Ok(reg) => select_new(reg, name).map(|_| ()),
+                    Err(_) => validate_name(name),
+                };
+                checked.err().map(|e| e.to_string())
+            }
+            Screen::Renaming { account, new } => {
+                if new.is_empty() || new == account {
+                    return None;
+                }
+                if let Err(e) = validate_name(new) {
+                    return Some(e.to_string());
+                }
+                match &self.facts.accounts {
+                    Ok(reg) if reg.find(new).is_some_and(|a| a.name != *account) => {
+                        Some(format!("Le compte « {new} » existe déjà."))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
         }
-        let checked = match &self.facts.accounts {
-            Ok(reg) => select_new(reg, name).map(|_| ()),
-            Err(_) => validate_name(name),
-        };
-        checked.err().map(|e| e.to_string())
     }
 
     /// Vrai si la saisie permet de confirmer (écran `Adding` ou `Removing`).
     pub fn can_confirm(&self) -> bool {
         match &self.screen {
-            Screen::List | Screen::Help => false,
+            Screen::List | Screen::Help | Screen::Settings | Screen::Report(_) => false,
             Screen::Adding(name) => !name.is_empty() && self.name_error().is_none(),
             Screen::Removing { account, typed } => typed_confirms(typed, account),
+            Screen::Renaming { account, new } => {
+                new != account && !new.is_empty() && self.name_error().is_none()
+            }
         }
     }
+}
+
+/// Vrai si ce réglage ne vaut qu'au prochain démarrage d'Android.
+fn restarts_android(change: &Change) -> bool {
+    !matches!(change, Change::Updates(_))
 }

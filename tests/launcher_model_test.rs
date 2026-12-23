@@ -2,8 +2,11 @@
 
 use riotdroid::accounts::{validate_name, Account, Registry};
 use riotdroid::app::NOT_INSTALLED;
+use riotdroid::camera_install::InstallState;
+use riotdroid::config::Config;
+use riotdroid::config_edit::{Change, Field};
 use riotdroid::launcher::model::{
-    Available, Effect, Event, Facts, Model, Request, RowStatus, Screen, SITE,
+    Available, Effect, Event, Facts, Model, Request, RowStatus, Screen, Search, SITE,
 };
 use riotdroid::settings::Settings;
 use riotdroid::state::{Phase, State};
@@ -26,6 +29,7 @@ fn registry(names: &[&str]) -> Registry {
 
 fn facts(names: &[&str]) -> Facts {
     Facts {
+        config: Ok(Config::default()),
         accounts: Ok(registry(names)),
         needs_setup: false,
         state: None,
@@ -44,6 +48,7 @@ fn state(phase: Phase, account: Option<&str>, message: Option<&str>) -> State {
 
 fn with_state(phase: Phase, account: Option<&str>, message: Option<&str>) -> Facts {
     Facts {
+        config: Ok(Config::default()),
         state: Some(state(phase, account, message)),
         ..facts(&["Test", "Test2"])
     }
@@ -135,6 +140,7 @@ fn exclusive_job_blocks_everything() {
 #[test]
 fn missing_android_allows_only_setup_and_uninstall() {
     let mut model = Model::new(Facts {
+        config: Ok(Config::default()),
         needs_setup: true,
         ..facts(&["Test"])
     });
@@ -152,6 +158,7 @@ fn missing_android_allows_only_setup_and_uninstall() {
 #[test]
 fn unreadable_accounts_allow_only_uninstall() {
     let mut model = Model::new(Facts {
+        config: Ok(Config::default()),
         accounts: Err("comptes.toml illisible".into()),
         ..facts(&[])
     });
@@ -168,10 +175,12 @@ fn unreadable_accounts_allow_only_uninstall() {
 #[test]
 fn uninstall_needs_neither_android_nor_accounts() {
     let without_android = Facts {
+        config: Ok(Config::default()),
         needs_setup: true,
         ..facts(&["Test"])
     };
     let unreadable = Facts {
+        config: Ok(Config::default()),
         accounts: Err("comptes.toml illisible".into()),
         ..facts(&[])
     };
@@ -316,6 +325,7 @@ fn confirm_add_creates_and_returns_to_list() {
 fn empty_registry_starts_on_adding() {
     assert_eq!(Model::new(facts(&[])).screen, Screen::Adding(String::new()));
     let mut model = Model::new(Facts {
+        config: Ok(Config::default()),
         needs_setup: true,
         ..facts(&[])
     });
@@ -586,6 +596,7 @@ fn the_wait_line_is_not_part_of_the_error() {
 
 fn with_app(names: &[&str], app: Option<bool>) -> Model {
     Model::new(Facts {
+        config: Ok(Config::default()),
         app,
         ..facts(names)
     })
@@ -599,6 +610,7 @@ fn app_is_missing_when_known_absent_or_never_used() {
     assert!(!with_app(&[], Some(true)).app_missing());
     assert!(!with_app(&["Test"], Some(true)).app_missing());
     let setup = Model::new(Facts {
+        config: Ok(Config::default()),
         needs_setup: true,
         app: Some(false),
         ..facts(&[])
@@ -677,6 +689,7 @@ fn settings_are_changed_and_saved() {
     model.started(Request::InstallApp);
     assert!(model.handle(Event::Animations(true)).is_some());
     let mut model = Model::new(Facts {
+        config: Ok(Config::default()),
         accounts: Err("illisible".into()),
         ..facts(&[])
     });
@@ -721,10 +734,12 @@ fn preload_needs_everything_at_rest() {
 
     let refused = [
         Facts {
+            config: Ok(Config::default()),
             accounts: Err("illisible".into()),
             ..facts(&[])
         },
         Facts {
+            config: Ok(Config::default()),
             needs_setup: true,
             ..facts(&["Test"])
         },
@@ -834,6 +849,7 @@ fn alongside_work_blocks_only_its_own_repeat() {
 #[test]
 fn doctor_works_without_android_or_accounts() {
     let model = Model::new(Facts {
+        config: Ok(Config::default()),
         needs_setup: true,
         accounts: Err("illisible".to_string()),
         ..facts(&[])
@@ -849,6 +865,7 @@ fn doctor_works_without_android_or_accounts() {
 #[test]
 fn stop_and_camera_removal_need_an_installed_android() {
     let model = Model::new(Facts {
+        config: Ok(Config::default()),
         needs_setup: true,
         ..facts(&["Test"])
     });
@@ -865,4 +882,216 @@ fn new_work_is_announced() {
     model.finished(&renaming, 0, "");
     model.started(Request::Stop);
     assert_eq!(model.busy_text().as_deref(), Some("Arrêt d'Android…"));
+}
+
+fn broken() -> Model {
+    Model::new(Facts {
+        accounts: Err("illisible".to_string()),
+        config: Err("config.toml illisible".to_string()),
+        ..facts(&[])
+    })
+}
+
+#[test]
+fn rename_starts_with_the_current_name() {
+    let mut model = model();
+    assert_eq!(model.handle(Event::StartRenaming("Test".into())), None);
+    assert_eq!(
+        model.screen,
+        Screen::Renaming {
+            account: "Test".into(),
+            new: "Test".into()
+        }
+    );
+}
+
+#[test]
+fn rename_confirms_only_a_valid_different_name() {
+    let mut model = model();
+    model.handle(Event::StartRenaming("Test".into()));
+    assert!(!model.can_confirm(), "même nom");
+    model.handle(Event::RenameEdited("TEST".into()));
+    assert!(model.can_confirm(), "casse seule");
+    model.handle(Event::RenameEdited("Test2".into()));
+    assert!(!model.can_confirm());
+    assert_eq!(
+        model.name_error().as_deref(),
+        Some("Le compte « Test2 » existe déjà.")
+    );
+    model.handle(Event::RenameEdited(" x".into()));
+    assert!(!model.can_confirm());
+    assert!(model.name_error().is_some());
+}
+
+#[test]
+fn rename_runs_and_returns_to_the_list() {
+    let mut model = model();
+    model.handle(Event::StartRenaming("Test".into()));
+    model.handle(Event::RenameEdited("Principal".into()));
+    assert_eq!(
+        model.handle(Event::ConfirmRename),
+        Some(Effect::Run(Request::Rename {
+            account: "Test".into(),
+            new: "Principal".into()
+        }))
+    );
+    assert_eq!(model.screen, Screen::List);
+}
+
+#[test]
+fn rename_is_refused_while_riot_is_open() {
+    let mut model = Model::new(with_state(Phase::Open, Some("Test"), None));
+    assert_eq!(model.handle(Event::StartRenaming("Test".into())), None);
+    assert_eq!(model.screen, Screen::List);
+}
+
+#[test]
+fn renamed_account_leaves_the_form() {
+    let mut model = model();
+    model.handle(Event::StartRenaming("Test".into()));
+    model.handle(Event::RenameEdited("Principal".into()));
+    model.set_facts(facts(&["Principal", "Test2"]));
+    assert_eq!(model.screen, Screen::List);
+}
+
+#[test]
+fn simple_change_is_saved_at_once() {
+    let mut model = model();
+    model.handle(Event::ShowSettings);
+    assert_eq!(
+        model.handle(Event::Change(Change::Camera(false))),
+        Some(Effect::SaveConfig(vec![Change::Camera(false)]))
+    );
+}
+
+#[test]
+fn leaving_settings_applies_once() {
+    let mut model = model();
+    model.handle(Event::ShowSettings);
+    model.handle(Event::Change(Change::Camera(false)));
+    model.handle(Event::Change(Change::CameraZone(600)));
+    assert_eq!(model.handle(Event::Cancel), Some(Effect::ApplyConfig));
+    assert_eq!(model.screen, Screen::List);
+
+    model.handle(Event::ShowSettings);
+    model.handle(Event::Change(Change::Updates(false)));
+    assert_eq!(
+        model.handle(Event::Cancel),
+        None,
+        "maj ne demande aucun redémarrage"
+    );
+    model.handle(Event::ShowSettings);
+    assert_eq!(model.handle(Event::Cancel), None, "rien changé");
+}
+
+#[test]
+fn advanced_is_blocked_while_open() {
+    let mut model = Model::new(with_state(Phase::Open, Some("Test"), None));
+    model.handle(Event::ShowSettings);
+    let mut a = model.advanced.clone();
+    a.boot_timeout = "60".into();
+    model.handle(Event::AdvancedEdited(a));
+    assert_eq!(model.handle(Event::SaveAdvanced), None);
+    assert_eq!(notice(&model), Some(CLOSE_FIRST));
+    assert_eq!(model.advanced_blocked(), Some(CLOSE_FIRST));
+}
+
+#[test]
+fn advanced_with_an_error_is_not_saved() {
+    let mut model = model();
+    model.handle(Event::ShowSettings);
+    let mut bad = model.advanced.clone();
+    bad.boot_timeout = "5".into();
+    model.handle(Event::AdvancedEdited(bad));
+    assert_eq!(model.handle(Event::SaveAdvanced), None);
+    assert!(model.advanced.error(Field::BootTimeout).is_some());
+
+    let mut good = model.advanced.clone();
+    good.boot_timeout = "60".into();
+    model.handle(Event::AdvancedEdited(good));
+    assert_eq!(
+        model.handle(Event::SaveAdvanced),
+        Some(Effect::SaveConfig(vec![Change::BootTimeout(60)]))
+    );
+    assert_eq!(model.handle(Event::Cancel), Some(Effect::ApplyConfig));
+}
+
+#[test]
+fn reset_needs_a_second_click() {
+    let mut model = broken();
+    assert_eq!(model.handle(Event::ConfirmReset), None);
+    model.handle(Event::StartReset);
+    assert_eq!(model.handle(Event::ConfirmReset), Some(Effect::ResetConfig));
+}
+
+#[test]
+fn broken_config_still_offers_the_repair() {
+    let mut model = broken();
+    model.handle(Event::ShowSettings);
+    model.handle(Event::StartReset);
+    assert_eq!(model.handle(Event::ConfirmReset), Some(Effect::ResetConfig));
+}
+
+#[test]
+fn report_shows_every_check() {
+    let mut model = model();
+    model.handle(Event::ShowSettings);
+    let report = "✔ Java 21 détecté.\n✘ Virtualisation désactivée.\n    → Active-la dans le BIOS.";
+    model.finished(&Request::Doctor, 2, report);
+    assert_eq!(model.screen, Screen::Report(report.to_string()));
+    assert_eq!(notice(&model), None);
+
+    model.handle(Event::StartRenaming("Test".into()));
+    model.finished(&Request::Doctor, 0, "✔ ok");
+    assert!(matches!(model.screen, Screen::Renaming { .. }));
+    assert_eq!(notice(&model), Some("✔ ok"));
+}
+
+#[test]
+fn shortcut_success_is_told() {
+    let mut model = model();
+    model.finished(&Request::Shortcut(None), 0, "Raccourci créé : C:\\x.lnk\n");
+    assert_eq!(notice(&model), Some("Le raccourci est sur le bureau."));
+}
+
+#[test]
+fn search_answers_once() {
+    let mut model = model();
+    assert_eq!(
+        model.handle(Event::SearchUpdate),
+        Some(Effect::SearchUpdate)
+    );
+    assert_eq!(model.search, Search::Running);
+    assert_eq!(model.handle(Event::SearchUpdate), None);
+    model.search_ended(Search::UpToDate);
+    assert_eq!(model.search, Search::UpToDate);
+    model.search_ended(Search::Failed("Pas de réseau.".into()));
+    assert_eq!(model.search, Search::Failed("Pas de réseau.".into()));
+}
+
+#[test]
+fn camera_line_hides_when_the_camera_is_off() {
+    let mut off = facts(&["Test"]);
+    off.config = Ok(riotdroid::config::Config {
+        camera: false,
+        ..riotdroid::config::Config::default()
+    });
+    off.camera = Some(InstallState::Missing);
+    assert_eq!(Model::new(off.clone()).camera_offer(), None);
+    off.config = Ok(riotdroid::config::Config::default());
+    assert_eq!(Model::new(off).camera_offer(), Some(InstallState::Missing));
+}
+
+#[test]
+fn folder_choice_fills_the_field_without_saving() {
+    let mut model = model();
+    model.handle(Event::ShowSettings);
+    model.folder_picked(std::path::Path::new("D:\\Android"));
+    assert_eq!(model.advanced.sdk_dir, "D:\\Android");
+    assert_eq!(
+        model.handle(Event::Cancel),
+        None,
+        "quitter sans « Enregistrer » ne sauve rien"
+    );
+    assert!(model.facts.config.is_ok());
 }

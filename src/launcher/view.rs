@@ -505,9 +505,9 @@ fn list_and_below(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
     // On ne replace la page que si sa mise en place change : ensuite elle reste
     // là où l'utilisateur l'a mise.
     let target = match model.screen {
-        Screen::List | Screen::Help => None,
+        Screen::List | Screen::Help | Screen::Settings | Screen::Report(_) => None,
         Screen::Adding(_) => Some(drawn),
-        Screen::Removing { .. } => Some(list.inner_rect),
+        Screen::Removing { .. } | Screen::Renaming { .. } => Some(list.inner_rect),
     };
     if let Some(target) = target {
         if changed(ui, "page", (target.height(), page)) {

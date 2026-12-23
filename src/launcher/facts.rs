@@ -28,6 +28,7 @@ pub fn read_facts(sources: &Sources, cfg: &Config, camera: Option<InstallState>)
         state: state::read(&sources.state, &sources.instance),
         camera,
         app: app::remembered(cfg),
+        config: Ok(cfg.clone()),
     }
 }
 

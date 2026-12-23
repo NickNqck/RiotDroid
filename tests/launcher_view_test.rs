@@ -7,6 +7,7 @@ use egui_kittest::{Harness, HarnessBuilder};
 use riotdroid::accounts::{validate_name, Account, Registry};
 use riotdroid::app::NOT_INSTALLED;
 use riotdroid::camera_install::InstallState;
+use riotdroid::config::Config;
 use riotdroid::launcher::model::{Available, Event, Facts, Model, Request, Screen};
 use riotdroid::launcher::view;
 use riotdroid::settings::Settings;
@@ -23,6 +24,7 @@ struct App {
 
 fn facts(names: &[&str]) -> Facts {
     Facts {
+        config: Ok(Config::default()),
         accounts: Ok(Registry {
             accounts: names
                 .iter()
@@ -39,6 +41,7 @@ fn facts(names: &[&str]) -> Facts {
 
 fn open_on(names: &[&str], account: &str) -> Facts {
     Facts {
+        config: Ok(Config::default()),
         state: Some(State {
             phase: Phase::Open,
             account: Some(account.to_string()),
@@ -218,6 +221,7 @@ fn removal_states_what_is_lost() {
 #[test]
 fn setup_screen_replaces_the_list() {
     let mut h = harness(Model::new(Facts {
+        config: Ok(Config::default()),
         needs_setup: true,
         ..facts(&["Test"])
     }));
@@ -231,6 +235,7 @@ fn setup_screen_replaces_the_list() {
 fn unreadable_accounts_are_an_error() {
     let error = "comptes.toml illisible (C:\\x) : erreur. Corrige ou supprime ce fichier.";
     let h = harness(Model::new(Facts {
+        config: Ok(Config::default()),
         accounts: Err(error.to_string()),
         ..facts(&[])
     }));
@@ -306,6 +311,7 @@ fn camera_line_and_error_box() {
         ),
     ] {
         let mut h = harness(Model::new(Facts {
+            config: Ok(Config::default()),
             camera: Some(camera),
             ..facts(&["Test"])
         }));
@@ -477,6 +483,7 @@ const SIZES: [[f32; 2]; 2] = [view::SIZE, view::MIN_SIZE];
 
 fn app_model(names: &[&str], app: Option<bool>) -> Model {
     Model::new(Facts {
+        config: Ok(Config::default()),
         app,
         ..facts(names)
     })
@@ -730,10 +737,12 @@ fn uninstall_is_greyed_while_an_account_is_open() {
 #[test]
 fn uninstall_stays_reachable_without_android_or_accounts() {
     let without_android = Facts {
+        config: Ok(Config::default()),
         needs_setup: true,
         ..facts(&["Test"])
     };
     let unreadable = Facts {
+        config: Ok(Config::default()),
         accounts: Err("illisible".into()),
         ..facts(&[])
     };
@@ -751,6 +760,7 @@ fn android_text_fits_above_the_bottom_buttons() {
         (Phase::Ready, "Android est prêt."),
     ] {
         let mut h = harness(Model::new(Facts {
+            config: Ok(Config::default()),
             state: Some(State {
                 phase,
                 account: None,

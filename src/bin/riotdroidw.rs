@@ -217,6 +217,7 @@ mod app {
                     state: state::read(&self.sources.state, &self.sources.instance),
                     camera: None,
                     app: None,
+                    config: Err(format!("{e:#}")),
                 },
             }
         }
@@ -500,6 +501,12 @@ mod app {
                         ));
                     }
                 }
+                // Branchés à la tâche 7 du plan (réglages, dossier, recherche).
+                Effect::SaveConfig(_)
+                | Effect::ResetConfig
+                | Effect::ApplyConfig
+                | Effect::PickFolder
+                | Effect::SearchUpdate => {}
             }
         }
 
