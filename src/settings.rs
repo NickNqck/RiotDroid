@@ -1,5 +1,5 @@
 //! `reglages.toml` : les cases de « Réglages ». Séparé de `config.toml`, que
-//! l'utilisateur écrit à la main et que RiotDroid ne modifie jamais.
+//! l'utilisateur écrit à la main ; la fenêtre n'y change que les clés réglées.
 
 use std::path::{Path, PathBuf};
 
