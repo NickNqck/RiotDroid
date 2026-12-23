@@ -322,6 +322,7 @@ camera = false
 ### À savoir
 
 - Si un émulateur `riotdroid` tournait déjà (lancé par `riotdroid start`, par exemple), il est réutilisé **sans la caméra** : elle sera active au prochain démarrage (`riotdroid stop` puis relance).
+- Si Riot Mobile ne détecte pas un QR code affiché dans le navigateur (activation de la double authentification, par exemple), mets le navigateur en plein écran (F11), puis repose la souris sur le QR code.
 - Si Riot Mobile annonce une position inconnue et refuse la connexion, ferme complètement le client Riot et RiotDroid, rouvre-les et scanne un nouveau QR code. Cette position vient des serveurs de Riot, pas du GPS de l'émulateur.
 - Si la webcam n'est pas installée ou ne démarre pas, RiotDroid s'ouvre quand même, sans caméra, avec un message `⚠` qui dit ce qui ne va pas.
 
