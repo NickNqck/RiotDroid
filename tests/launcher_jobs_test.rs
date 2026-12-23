@@ -350,3 +350,39 @@ mod job {
         assert!(Warm::start(&dir.path().join("absent")).is_err());
     }
 }
+
+#[test]
+fn new_requests_have_their_command() {
+    let rename = Request::Rename {
+        account: "Test".to_string(),
+        new: "Principal".to_string(),
+    };
+    assert_eq!(
+        parts(launch(&rename, None)),
+        expected(
+            &["compte", "renommer", "--", "Test", "Principal"],
+            None,
+            false
+        )
+    );
+    assert_eq!(
+        parts(launch(&Request::Shortcut(None), None)),
+        expected(&["shortcut"], None, false)
+    );
+    assert_eq!(
+        parts(launch(&Request::Shortcut(Some("Test".to_string())), None)),
+        expected(&["shortcut", "--compte=Test"], None, false)
+    );
+    assert_eq!(
+        parts(launch(&Request::CameraRemove, None)),
+        expected(&["camera", "desinstaller"], None, false)
+    );
+    assert_eq!(
+        parts(launch(&Request::Stop, None)),
+        expected(&["stop"], None, false)
+    );
+    assert_eq!(
+        parts(launch(&Request::Doctor, None)),
+        expected(&["doctor"], None, false)
+    );
+}

@@ -43,9 +43,28 @@ pub enum Request {
     Setup,
     /// Lancer `Desinstaller.exe`, qui pose lui-même ses questions.
     Uninstall,
+    /// Renommer un compte (le registre seulement, Android n'est pas touché).
+    Rename {
+        account: String,
+        new: String,
+    },
+    /// Créer le raccourci du menu (`None`) ou celui d'un compte.
+    Shortcut(Option<String>),
+    /// Retirer la webcam.
+    CameraRemove,
+    /// Éteindre l'émulateur.
+    Stop,
+    /// Vérifier la machine.
+    Doctor,
 }
 
 impl Request {
+    /// Vrai si cette demande peut tourner pendant un autre travail ou un compte
+    /// ouvert : elle ne touche ni à Android ni au registre.
+    pub fn alongside(&self) -> bool {
+        matches!(self, Request::Shortcut(_) | Request::Doctor)
+    }
+
     /// Le compte que cette demande ouvre.
     fn opens(&self) -> Option<&str> {
         match self {
@@ -532,6 +551,9 @@ impl Model {
 
     /// Pourquoi cette demande n'est pas permise maintenant.
     pub fn blocked(&self, request: &Request) -> Option<&'static str> {
+        if request.alongside() {
+            return self.blocked_alongside(request);
+        }
         // Désinstaller répare aussi une copie abîmée ou jamais préparée.
         let uninstall = *request == Request::Uninstall;
         if self.facts.accounts.is_err() && !uninstall {
@@ -553,9 +575,22 @@ impl Model {
         (riot_open && request.opens().is_none()).then_some(CLOSE_FIRST)
     }
 
+    /// Une demande « à côté » n'attend que sa propre fin.
+    fn blocked_alongside(&self, request: &Request) -> Option<&'static str> {
+        if self.running.contains(request) {
+            return Some(BUSY);
+        }
+        match request {
+            Request::Shortcut(Some(_)) if self.facts.accounts.is_err() => Some(UNREADABLE),
+            _ => None,
+        }
+    }
+
     /// Le travail en cours qui interdit tout le reste.
     fn exclusive_job(&self) -> Option<&Request> {
-        self.running.iter().find(|r| r.opens().is_none())
+        self.running
+            .iter()
+            .find(|r| r.opens().is_none() && !r.alongside())
     }
 
     pub fn row(&self, account: &str) -> RowStatus {
@@ -596,7 +631,12 @@ impl Model {
             Request::Update => "Mise à jour de RiotDroid…".to_string(),
             Request::Setup => "Préparation d'Android dans la fenêtre noire…".to_string(),
             Request::Uninstall => "Fermeture d'Android avant la désinstallation…".to_string(),
-            Request::Open(_) | Request::Create(_) => return None,
+            Request::Rename { account, .. } => format!("Renommage de « {account} »…"),
+            Request::CameraRemove => "Réponds à la demande de Windows pour la caméra.".to_string(),
+            Request::Stop => "Arrêt d'Android…".to_string(),
+            Request::Open(_) | Request::Create(_) | Request::Shortcut(_) | Request::Doctor => {
+                return None
+            }
         })
     }
 

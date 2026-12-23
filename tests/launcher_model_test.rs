@@ -57,6 +57,13 @@ fn open(name: &str) -> Request {
     Request::Open(name.to_string())
 }
 
+fn rename(account: &str, new: &str) -> Request {
+    Request::Rename {
+        account: account.to_string(),
+        new: new.to_string(),
+    }
+}
+
 fn exclusive() -> Vec<Request> {
     vec![
         Request::Remove("Test".into()),
@@ -65,6 +72,9 @@ fn exclusive() -> Vec<Request> {
         Request::Update,
         Request::Setup,
         Request::Uninstall,
+        Request::CameraRemove,
+        Request::Stop,
+        rename("Test", "Principal"),
     ]
 }
 
@@ -793,4 +803,66 @@ fn withdrawn_request_no_longer_blocks() {
     model.withdrawn(&Request::Update);
     assert_eq!(model.busy_text(), None);
     assert_eq!(model.blocked(&Request::Update), None);
+}
+
+#[test]
+fn alongside_requests_run_with_an_open_account() {
+    let model = Model::new(with_state(Phase::Open, Some("Test"), None));
+    assert_eq!(model.blocked(&Request::Doctor), None);
+    assert_eq!(model.blocked(&Request::Shortcut(None)), None);
+    assert_eq!(model.blocked(&Request::Shortcut(Some("Test".into()))), None);
+    assert_eq!(
+        model.blocked(&rename("Test", "Principal")),
+        Some(CLOSE_FIRST)
+    );
+    assert_eq!(model.blocked(&Request::CameraRemove), Some(CLOSE_FIRST));
+    assert_eq!(model.blocked(&Request::Stop), Some(CLOSE_FIRST));
+}
+
+#[test]
+fn alongside_work_blocks_only_its_own_repeat() {
+    let mut model = model();
+    let doctor = Request::Doctor;
+    model.started(doctor.clone());
+    assert_eq!(model.blocked(&doctor), Some(BUSY));
+    assert_eq!(model.blocked(&open("Test")), None);
+    assert_eq!(model.blocked(&Request::Shortcut(None)), None);
+    model.finished(&doctor, 0, "");
+    assert_eq!(model.blocked(&doctor), None);
+}
+
+#[test]
+fn doctor_works_without_android_or_accounts() {
+    let model = Model::new(Facts {
+        needs_setup: true,
+        accounts: Err("illisible".to_string()),
+        ..facts(&[])
+    });
+    assert_eq!(model.blocked(&Request::Doctor), None);
+    assert_eq!(model.blocked(&Request::Shortcut(None)), None);
+    assert_eq!(
+        model.blocked(&Request::Shortcut(Some("Test".into()))),
+        Some(UNREADABLE)
+    );
+}
+
+#[test]
+fn stop_and_camera_removal_need_an_installed_android() {
+    let model = Model::new(Facts {
+        needs_setup: true,
+        ..facts(&["Test"])
+    });
+    assert_eq!(model.blocked(&Request::Stop), Some(NO_ANDROID));
+    assert_eq!(model.blocked(&Request::CameraRemove), Some(NO_ANDROID));
+}
+
+#[test]
+fn new_work_is_announced() {
+    let mut model = model();
+    let renaming = rename("Test", "Principal");
+    model.started(renaming.clone());
+    assert_eq!(model.busy_text().as_deref(), Some("Renommage de « Test »…"));
+    model.finished(&renaming, 0, "");
+    model.started(Request::Stop);
+    assert_eq!(model.busy_text().as_deref(), Some("Arrêt d'Android…"));
 }

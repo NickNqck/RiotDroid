@@ -769,7 +769,10 @@ mod app {
     /// Vrai si ce travail se sert d'un Android déjà prêt. Les autres demandent
     /// qu'il soit éteint.
     fn uses_android(request: &Request) -> bool {
-        matches!(request, Request::Remove(_) | Request::InstallApp)
+        matches!(
+            request,
+            Request::Remove(_) | Request::InstallApp | Request::Rename { .. }
+        )
     }
 
     /// Fait `work` dans un fil à part, puis réveille la fenêtre. Sans résultat, la

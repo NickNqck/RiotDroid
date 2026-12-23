@@ -102,6 +102,18 @@ pub fn launch(request: &Request, file: Option<&Path>) -> Launch {
         }
         // Le programme est alors `Desinstaller.exe`.
         Request::Uninstall => Vec::new(),
+        Request::Rename { account, new } => vec![
+            "compte".into(),
+            "renommer".into(),
+            "--".into(),
+            account.into(),
+            new.into(),
+        ],
+        Request::Shortcut(None) => vec!["shortcut".into()],
+        Request::Shortcut(Some(name)) => vec!["shortcut".into(), format!("--compte={name}").into()],
+        Request::CameraRemove => vec!["camera".into(), "desinstaller".into()],
+        Request::Stop => vec!["stop".into()],
+        Request::Doctor => vec!["doctor".into()],
     };
     Launch {
         args,
