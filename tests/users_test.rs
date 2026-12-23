@@ -458,3 +458,82 @@ fn failed_stop_does_not_block_switch() {
     let stops: Vec<&String> = lines.iter().filter(|l| l.contains("stop-user")).collect();
     assert_eq!(stops, ["am stop-user 11", "am stop-user 12"]);
 }
+
+/// Applis actives d'un utilisateur : deux inutiles, et le reste à garder.
+const ENABLED: &str = "package:com.google.android.youtube\r\n\
+package:com.android.chrome\r\n\
+package:com.google.android.gms\r\n\
+package:com.google.android.youtube.autre\r\n\
+package:com.google.android.tts\r\n";
+
+#[test]
+fn lighten_disables_only_the_unneeded_apps_still_enabled() {
+    let r = FakeRunner::new();
+    r.expect(
+        "adb.exe",
+        &["pm", "list", "packages", "-e"],
+        out(0, ENABLED),
+    );
+    r.expect(
+        "adb.exe",
+        &["pm disable-user --user 10 com.google.android.youtube; pm disable-user --user 10 com.google.android.tts"],
+        out(
+            0,
+            "Package com.google.android.youtube new state: disabled-user\n\
+             Package com.google.android.tts new state: disabled-user\n",
+        ),
+    );
+    lighten(&r, &cfg(), 10).unwrap();
+    assert_eq!(r.calls().len(), 2);
+    assert_eq!(shell_lines(&r)[0], "pm list packages -e --user 10");
+}
+
+#[test]
+fn already_light_android_costs_one_command() {
+    let r = FakeRunner::new();
+    r.expect(
+        "adb.exe",
+        &["pm", "list", "packages", "-e"],
+        out(0, "package:com.android.chrome\n"),
+    );
+    lighten(&r, &cfg(), 0).unwrap();
+    assert_eq!(r.calls().len(), 1);
+}
+
+#[test]
+fn lighten_reports_what_android_refused() {
+    let r = FakeRunner::new();
+    r.expect(
+        "adb.exe",
+        &["pm", "list", "packages", "-e"],
+        out(0, ENABLED),
+    );
+    r.expect(
+        "adb.exe",
+        &[],
+        out(
+            0,
+            "Package com.google.android.youtube new state: disabled-user\nException occurred\n",
+        ),
+    );
+    let e = lighten(&r, &cfg(), 10).unwrap_err().to_string();
+    assert!(e.contains("Exception occurred"), "{e}");
+}
+
+/// Riot Mobile, sa connexion (navigateur, services Google) et Android en dépendent.
+#[test]
+fn needed_apps_are_never_disabled() {
+    for needed in [
+        "com.riotgames.mobile.leagueconnect",
+        "com.android.chrome",
+        "com.google.android.webview",
+        "com.google.android.gms",
+        "com.google.android.gsf",
+        "com.google.android.inputmethod.latin",
+        "com.google.android.apps.nexuslauncher",
+        "com.android.camera2",
+        "com.android.systemui",
+    ] {
+        assert!(!UNNEEDED_APPS.contains(&needed), "{needed}");
+    }
+}

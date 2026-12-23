@@ -19,6 +19,29 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const ROOT_TIMEOUT: Duration = Duration::from_secs(20);
 const ROOT_REFUSED: &str = "Cette image ne permet pas adb root : relance `riotdroid setup`.";
 
+/// Applis Google de l'image Android, inutiles à Riot Mobile. Toutes démarrent
+/// avec Android, pour le propriétaire puis pour le compte : Riot Mobile mettait
+/// alors plus de 15 s à se lancer et annonçait « Connexion hors ligne ». Ni le
+/// navigateur ni les services Google, dont sa connexion a besoin.
+pub const UNNEEDED_APPS: [&str; 16] = [
+    "com.android.printspooler",
+    "com.google.android.apps.docs",
+    "com.google.android.apps.maps",
+    "com.google.android.apps.messaging",
+    "com.google.android.apps.photos",
+    "com.google.android.apps.wellbeing",
+    "com.google.android.apps.youtube.music",
+    "com.google.android.as",
+    "com.google.android.as.oss",
+    "com.google.android.calendar",
+    "com.google.android.deskclock",
+    "com.google.android.gm",
+    "com.google.android.googlequicksearchbox",
+    "com.google.android.projection.gearhead",
+    "com.google.android.tts",
+    "com.google.android.youtube",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AndroidUser {
     pub id: u32,
@@ -143,6 +166,37 @@ pub fn prepare(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<u32> {
         bail!("Android limite les comptes à {n} : impossible d'en ajouter.");
     }
     Ok(n)
+}
+
+/// Désactive pour l'utilisateur `id` celles de `UNNEEDED_APPS` encore actives.
+/// Android le retient : ensuite, seule la liste est relue.
+pub fn lighten(r: &dyn CommandRunner, cfg: &Config, id: u32) -> anyhow::Result<()> {
+    let user = id.to_string();
+    let o = shell_ok(r, cfg, &["pm", "list", "packages", "-e", "--user", &user])?;
+    let enabled: Vec<&str> = o
+        .stdout
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("package:"))
+        .filter(|p| UNNEEDED_APPS.contains(p))
+        .collect();
+    if enabled.is_empty() {
+        return Ok(());
+    }
+    // Une seule commande adb pour toutes.
+    let script: Vec<String> = enabled
+        .iter()
+        .map(|p| format!("pm disable-user --user {user} {p}"))
+        .collect();
+    let o = shell(r, cfg, &[&script.join("; ")])?;
+    let done = o.stdout.matches("new state: disabled-user").count();
+    if done < enabled.len() {
+        bail!(
+            "{done} applis désactivées sur {} : {}",
+            enabled.len(),
+            both(&o)
+        );
+    }
+    Ok(())
 }
 
 /// Refuse une création quand les utilisateurs Android (propriétaire compris)

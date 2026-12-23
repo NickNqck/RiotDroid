@@ -652,3 +652,43 @@ fn full_user_limit_is_clear_before_create() {
     assert!(!lines(&r).iter().any(|l| l.contains("create-user")));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
+
+#[test]
+fn enter_lightens_android_before_switching() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = registry_with(dir.path(), &[("Main", 10)]);
+    let r = FakeRunner::new();
+    expect_prepare_ok(&r);
+    expect_users(&r, &[(10, "Main")]);
+    r.expect(
+        "adb.exe",
+        &["pm", "list", "packages", "-e"],
+        out(0, "package:com.google.android.youtube\n"),
+    );
+    for user in [0, 10] {
+        r.expect(
+            "adb.exe",
+            &[&format!(
+                "pm disable-user --user {user} com.google.android.youtube"
+            )],
+            // Un refus d'Android n'empêche pas d'ouvrir le compte.
+            out(1, ""),
+        );
+    }
+    expect_switch_ok(&r, 10);
+    r.expect(
+        "adb.exe",
+        &["pm", "list", "packages"],
+        out(0, &format!("package:{PKG}\n")),
+    );
+    let sel = Selection::Existing(Account {
+        name: "Main".to_string(),
+        user: 10,
+    });
+    enter(&r, &cfg(), &path, &sel, &no_shortcut).unwrap();
+    let lines = lines(&r);
+    let at = |text: &str| lines.iter().position(|l| l == text).expect(text);
+    let switch = at("am switch-user 10");
+    assert!(at("pm disable-user --user 0 com.google.android.youtube") < switch);
+    assert!(at("pm disable-user --user 10 com.google.android.youtube") < switch);
+}

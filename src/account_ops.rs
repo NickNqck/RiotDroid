@@ -210,6 +210,12 @@ pub fn enter(
             account.clone()
         }
     };
+    // Avant la bascule, qui démarre les applis du compte.
+    for id in [0, account.user] {
+        if let Err(e) = users::lighten(r, cfg, id) {
+            eprintln!("⚠ Android n'a pas pu être allégé (utilisateur {id}) : {e:#}");
+        }
+    }
     users::switch_to(r, cfg, account.user, SWITCH_TIMEOUT)?;
     if !users::ensure_app(r, cfg, account.user)? {
         bail!("{NOT_INSTALLED}");
