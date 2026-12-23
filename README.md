@@ -100,6 +100,10 @@ Pour changer de compte, clique sur « Ouvrir » à côté d'un autre : la fenêt
 
 « + Ajouter un compte », tape son nom, puis « Créer et ouvrir » (ou Entrée). « Annuler » (ou Échap) referme le champ.
 
+### Renommer un compte
+
+Clique sur « … » à droite du compte, puis « Renommer ». Le nouveau nom suit les mêmes règles qu'un nouveau compte ; changer seulement les majuscules est permis. Les données et la connexion à Riot sont gardées, et Android n'a pas besoin de démarrer. Le raccourci du bureau est renommé s'il existait. Ferme d'abord Riot Mobile.
+
 ### Supprimer un compte
 
 Ferme d'abord Riot Mobile. Clique sur « … » à droite du compte, puis « Supprimer », retape son nom exact (majuscules comprises) et confirme avec « Supprimer ». **Irréversible** : toutes les données de ce compte dans l'émulateur sont effacées. La suppression prend une à deux minutes.
@@ -127,14 +131,15 @@ Si l'ouverture d'un compte échoue parce que Riot Mobile manque, la fenêtre aff
 
 ### Réglages
 
-« Réglages », en bas de la fenêtre des comptes, contient deux cases, cochées par défaut, et, pour une copie posée par l'installateur, « Désinstaller RiotDroid… » (voir [Désinstallation](#désinstallation)). Les cases agissent tout de suite, y compris pendant un chargement.
+Le bouton « Réglages », en bas de la fenêtre des comptes, ouvre un écran pour tout régler sans terminal ni fichier : affichage, caméra, Android, RiotDroid et une partie « Avancé », repliée. Un réglage simple s'enregistre tout de suite ; il vaut au prochain démarrage d'Android. En quittant l'écran, un Android préparé à l'avance redémarre une seule fois pour les prendre en compte. Si un compte est ouvert, les changements s'appliquent au prochain démarrage de Riot Mobile.
 
-| Case | Décochée |
-| --- | --- |
-| « Animations » | L'écran de chargement est immobile et ne change qu'à chaque étape, sans fondu à la fin. |
-| « Préparer Android à l'avance » | Android ne démarre que quand tu ouvres un compte. S'il attendait sans compte, il s'éteint. |
+- **Affichage** : « Animations » (l'écran de chargement est immobile et ne change qu'à chaque étape, sans fondu à la fin) et « Préparer Android à l'avance » (décochée, Android ne démarre que quand tu ouvres un compte ; s'il attendait sans compte, il s'éteint).
+- **Caméra** : « Utiliser la caméra », « Zone filmée » (de 200 à 1000 pixels), et l'installation ou le retrait de la webcam.
+- **Android** : le rendu (carte graphique ou rendu logiciel, plus lent mais plus sûr), « Remettre l'image à l'endroit », « Éteindre Android » et « Réparer Android », qui ouvre la fenêtre noire de l'installation pour relire les licences de Google.
+- **RiotDroid** : « Chercher les mises à jour au démarrage », « Chercher une mise à jour », « Vérifier l'ordinateur », « Recréer le raccourci du bureau » et « Désinstaller RiotDroid… » (pour une copie posée par l'installateur, voir [Désinstallation](#désinstallation)).
+- **Avancé** : le dossier d'Android (« Choisir… » ouvre une fenêtre), l'attente maximale du démarrage, les deux ports, le nom de l'appareil et le nom de l'application. Rien n'est écrit avant « Enregistrer ». Changer le dossier ou l'appareil fait chercher Android de nouveau, donc les comptes, ailleurs. « Remettre les réglages d'origine » demande une confirmation. Ces réglages ne se changent pas tant qu'un compte est ouvert.
 
-Elles sont enregistrées dans `%APPDATA%\RiotDroid\reglages.toml` (`animations` et `prechargement`), à part de `config.toml`, que RiotDroid ne modifie jamais. Si ce fichier est absent ou illisible, tout est coché.
+Les réglages de la fenêtre sont dans `%APPDATA%\RiotDroid\reglages.toml` (animations et préchargement) ; les autres sont dans `config.toml` (voir [Configuration](#configuration)). Si `reglages.toml` est absent ou illisible, tout est coché.
 
 ### Android à l'avance
 
@@ -190,6 +195,7 @@ Sans compte, `riotdroid` demande le nom du premier, le crée, puis ouvre Riot Mo
 | `riotdroid --compte <nom>` | Ouvre directement ce compte, sans menu |
 | `riotdroid comptes` | Liste les comptes |
 | `riotdroid compte ajouter <nom>` | Ajoute un compte (et son raccourci) |
+| `riotdroid compte renommer <ancien> <nouveau>` | Renomme un compte (ses données sont gardées) |
 | `riotdroid compte supprimer <nom>` | Supprime un compte et toutes ses données |
 | `riotdroid install <fichier>` | Installe Riot Mobile depuis un .apk, .xapk ou .apkm |
 | `riotdroid doctor` | Diagnostic de la machine |
@@ -301,7 +307,7 @@ La zone fait 400 × 400 pixels réels. Près d'un bord, elle est décalée pour 
 
 ### Réglages de la caméra
 
-Dans `config.toml` (voir [Configuration](#configuration)), pour changer le côté de la zone (de 200 à 1000 ; une valeur hors limites est ramenée à la plus proche) :
+Dans [Réglages](#réglages), « Zone filmée » (de 200 à 1000 pixels). Dans `config.toml` (voir [Configuration](#configuration)), pour la même chose à la main (une valeur hors limites est ramenée à la plus proche) :
 
 ```toml
 camera_zone = 600
@@ -342,7 +348,7 @@ RiotDroid ne se sert plus d'OBS. Si une ancienne version l'a utilisé, il reste 
 
 ## Configuration
 
-Fichier facultatif : `%APPDATA%\RiotDroid\config.toml`. Toutes les valeurs ont une valeur par défaut. Si l'image de l'écran apparaît à l'envers, ajoute :
+La plupart de ces réglages se font dans [Réglages](#réglages). Le fichier reste disponible pour qui le préfère : `%APPDATA%\RiotDroid\config.toml`, facultatif. Toutes les valeurs ont une valeur par défaut. RiotDroid le réécrit quand tu changes un réglage dans la fenêtre : seules les clés changées sont touchées, et les commentaires sont gardés. Si le fichier devient illisible, la fenêtre le signale et propose de remettre les réglages d'origine (il est gardé à côté, sous un autre nom). Si l'image de l'écran apparaît à l'envers, ajoute :
 
 ```toml
 flip_frames = true

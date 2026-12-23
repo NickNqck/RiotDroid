@@ -2942,7 +2942,7 @@ dependencies = [
 
 [[package]]
 name = "riotdroid"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "ab_glyph",
  "anyhow",

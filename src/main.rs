@@ -1012,3 +1012,54 @@ fn main() {
     }
     std::process::exit(code);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// Chaque commande visible du terminal, avec le bouton qui la remplace dans la
+    /// fenêtre (« la liste » : rien à cliquer, la liste est là).
+    const IN_WINDOW: &[(&str, &str)] = &[
+        ("doctor", "Vérifier l'ordinateur"),
+        ("setup", "Réparer Android"),
+        ("shortcut", "Recréer le raccourci du bureau"),
+        ("camera installer", "Installer la caméra"),
+        ("camera desinstaller", "Retirer la caméra"),
+        ("maj", "Chercher une mise à jour"),
+        ("comptes", "la liste"),
+        ("compte ajouter", "Ajouter un compte"),
+        ("compte renommer", "Renommer"),
+        ("compte supprimer", "Supprimer"),
+        ("start", "Préparer Android à l'avance"),
+        ("stop", "Éteindre Android"),
+        ("run", "Ouvrir"),
+        ("install", "Installer Riot Mobile…"),
+    ];
+
+    /// Les commandes visibles, « camera installer » pour une sous-commande.
+    fn visible(cmd: &clap::Command, prefix: &str, out: &mut Vec<String>) {
+        for sub in cmd.get_subcommands() {
+            let name = sub.get_name();
+            if sub.is_hide_set() || name == "help" {
+                continue;
+            }
+            let full = format!("{prefix}{name}");
+            if sub.has_subcommands() {
+                visible(sub, &format!("{full} "), out);
+            } else {
+                out.push(full);
+            }
+        }
+    }
+
+    #[test]
+    fn every_visible_command_has_its_button() {
+        let mut found = Vec::new();
+        visible(&Cli::command(), "", &mut found);
+        found.sort();
+        let mut known: Vec<String> = IN_WINDOW.iter().map(|(c, _)| c.to_string()).collect();
+        known.sort();
+        assert_eq!(found, known);
+    }
+}
