@@ -277,7 +277,7 @@ fn boot_wait_succeeds() {
         &cfg(),
         None,
         &|d| {
-            assert_eq!(d, Duration::from_secs(2));
+            assert_eq!(d, BOOT_POLL);
             sleeps.set(sleeps.get() + 1);
             clock.set(clock.get() + d);
         },
@@ -876,4 +876,9 @@ fn unwritable_profile_only_warns() {
     let (clock, _) = clock_fns();
     let _ = start_with(&r, &c, false, &no_sleep, &|| clock.get());
     assert!(!r.spawn_infos().is_empty(), "le lancement n'est pas bloqué");
+}
+
+#[test]
+fn boot_is_polled_every_250_ms() {
+    assert_eq!(BOOT_POLL, Duration::from_millis(250));
 }

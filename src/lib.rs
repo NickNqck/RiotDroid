@@ -7,6 +7,7 @@ pub mod app;
 pub mod avd;
 pub mod camera;
 pub mod camera_install;
+pub mod chrono;
 pub mod config;
 pub mod config_edit;
 pub mod desktop;

@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 /// Nombre de lignes du journal de l'émulateur affichées quand il s'arrête.
 const LOG_TAIL_LINES: usize = 20;
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// Attente entre deux lectures de l'état de l'appareil pendant son démarrage.
+pub const BOOT_POLL: Duration = Duration::from_millis(250);
 /// Délai laissé au processus de l'émulateur pour se terminer après `emu kill`.
 pub const EXIT_WAIT: Duration = Duration::from_secs(60);
 /// Délai laissé à `adb shell sync` avant `emu kill`.
@@ -281,7 +282,7 @@ pub fn wait_boot(
                 cfg.boot_timeout_secs
             );
         }
-        sleep(POLL_INTERVAL);
+        sleep(BOOT_POLL);
     }
 }
 

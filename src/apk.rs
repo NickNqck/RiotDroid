@@ -3,7 +3,7 @@
 
 use crate::app;
 use crate::config::Config;
-use crate::emulator::serial;
+use crate::emulator::{adb, serial};
 use crate::flow;
 use crate::runner::CommandRunner;
 use crate::sdk::SdkPaths;
@@ -113,6 +113,31 @@ pub fn install(r: &dyn CommandRunner, cfg: &Config, file: &Path) -> anyhow::Resu
             "Le fichier installé n'est pas Riot Mobile ({} absent).",
             cfg.package
         );
+    }
+    // Compilation de l'appli : elle démarre plus vite. Un échec ne bloque pas l'installation.
+    let serial_id = serial(cfg);
+    match adb(
+        r,
+        cfg,
+        &[
+            "-s",
+            &serial_id,
+            "shell",
+            "cmd",
+            "package",
+            "compile",
+            "-m",
+            "speed",
+            "-f",
+            &cfg.package,
+        ],
+    ) {
+        Ok(o) if o.status == 0 => {}
+        Ok(o) => eprintln!(
+            "⚠ Compilation de Riot Mobile non faite : {}",
+            o.stderr.trim()
+        ),
+        Err(e) => eprintln!("⚠ Compilation de Riot Mobile non faite : {e:#}"),
     }
     Ok(())
 }

@@ -36,7 +36,7 @@ pub fn open_account(
     let account =
         enter(r, cfg, reg_path, &sel, shortcut).inspect_err(|e| app::remember_refusal(cfg, e))?;
     if !closed() {
-        app::launch(r, cfg, closed)?;
+        app::launch_as(r, cfg, account.user, closed)?;
     }
     Ok(account)
 }

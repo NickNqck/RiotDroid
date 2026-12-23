@@ -165,6 +165,7 @@ fn android(dir: &Path, installed: &str) -> (PathBuf, FakeRunner) {
         out("RUNNING_UNLOCKED\n"),
     );
     r.expect("adb.exe", &["pm", "list", "packages"], out(installed));
+    r.expect("adb.exe", &["resolve-activity"], out("No activity found\n"));
     r.expect("adb.exe", &["monkey"], out(""));
     (path, r)
 }
@@ -200,7 +201,7 @@ fn open_account_uses_fresh_registry() {
             .position(|c| c.contains(what))
             .unwrap_or_else(|| panic!("{what} absent : {calls:?}"))
     };
-    assert!(pos("am switch-user 10") < pos("monkey"));
+    assert!(pos("am switch-user 10") < pos("resolve-activity"));
 }
 
 #[test]

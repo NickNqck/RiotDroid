@@ -338,3 +338,39 @@ fn window_closed_while_waiting_for_the_network_launches_nothing() {
     assert!(android.launch(3) < NETWORK_WAIT);
     assert!(!android.launched());
 }
+
+#[test]
+fn app_is_started_directly() {
+    let r = FakeRunner::new();
+    r.expect(
+        "adb.exe",
+        &["resolve-activity"],
+        out(
+            0,
+            "priority=0 preferredOrder=0\nfr.riot/.MainActivity\n",
+            "",
+        ),
+    );
+    r.expect(
+        "adb.exe",
+        &["am", "start"],
+        out(0, "Starting: Intent\n", ""),
+    );
+    start_app(&r, &cfg(), 10).unwrap();
+    let calls = format!("{:?}", r.calls());
+    assert!(calls.contains("fr.riot/.MainActivity"), "{calls}");
+    assert!(!calls.contains("monkey"), "{calls}");
+}
+
+#[test]
+fn unresolved_activity_falls_back_to_monkey() {
+    let r = FakeRunner::new();
+    r.expect(
+        "adb.exe",
+        &["resolve-activity"],
+        out(0, "No activity found\n", ""),
+    );
+    r.expect("adb.exe", &["monkey"], out(0, "Events injected: 1\n", ""));
+    start_app(&r, &cfg(), 10).unwrap();
+    assert!(format!("{:?}", r.calls()).contains("monkey"));
+}

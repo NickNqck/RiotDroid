@@ -164,7 +164,8 @@ pub fn run_all_with(
         account_name: Some(account.name),
         ..cfg.clone()
     };
-    app::launch(r, cfg, hooks.closed).and_then(|()| (hooks.window)(&window_cfg))?;
+    app::launch_as(r, cfg, account.user, hooks.closed)
+        .and_then(|()| (hooks.window)(&window_cfg))?;
     Ok(Ready::Continue)
 }
 

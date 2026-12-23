@@ -71,6 +71,12 @@ fn running_fake(installed: bool) -> FakeRunner {
         ""
     };
     r.expect("adb.exe", &["pm", "list", "packages"], out(0, pkgs));
+    // Activité non résolue : le lancement retombe sur `monkey`.
+    r.expect(
+        "adb.exe",
+        &["resolve-activity"],
+        out(0, "No activity found\n"),
+    );
     r.expect("adb.exe", &["monkey"], out(0, "Events injected: 1\n"));
     r
 }
@@ -295,6 +301,11 @@ fn stop_error_does_not_hide_window_error() {
         "adb.exe",
         &["pm", "list", "packages"],
         out(0, "package:com.riotgames.mobile.leagueconnect\n"),
+    );
+    r.expect(
+        "adb.exe",
+        &["resolve-activity"],
+        out(0, "No activity found\n"),
     );
     r.expect("adb.exe", &["monkey"], out(0, ""));
     // `adb devices` non programmé : stop échoue.

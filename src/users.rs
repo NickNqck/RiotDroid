@@ -5,6 +5,7 @@
 //! toute valeur variable passe donc par `sh_quote`.
 
 use crate::app;
+use crate::avd::avd_dir;
 use crate::config::Config;
 use crate::emulator::{adb, serial};
 use crate::runner::{CommandRunner, Output};
@@ -15,7 +16,8 @@ use std::time::{Duration, Instant};
 pub const MAX_USERS: u32 = 64;
 /// Plus petit id d'un utilisateur secondaire, donc d'un compte.
 pub const FIRST_ACCOUNT_ID: u32 = 10;
-const POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// Attente entre deux lectures des utilisateurs Android.
+pub const ACCOUNT_POLL: Duration = Duration::from_millis(200);
 const ROOT_TIMEOUT: Duration = Duration::from_secs(20);
 const ROOT_REFUSED: &str = "Cette image ne permet pas adb root : relance `riotdroid setup`.";
 
@@ -129,7 +131,7 @@ fn wait_until(timeout: Duration, mut ready: impl FnMut() -> bool) -> bool {
         if now >= deadline {
             return false;
         }
-        std::thread::sleep(POLL_INTERVAL.min(deadline - now));
+        std::thread::sleep(ACCOUNT_POLL.min(deadline - now));
     }
 }
 
@@ -170,7 +172,57 @@ pub fn prepare(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<u32> {
 
 /// Désactive pour l'utilisateur `id` celles de `UNNEEDED_APPS` encore actives.
 /// Android le retient : ensuite, seule la liste est relue.
+/// Version des réglages d'allègement : un compte allégé avec une autre version est relu.
+pub const LIGHT_VERSION: u32 = 2;
+
+/// Mémoire des comptes déjà allégés : une ligne `<id> <version>` par compte.
+fn light_lines(cfg: &Config) -> Vec<String> {
+    std::fs::read_to_string(avd_dir(cfg).join("allege.txt"))
+        .map(|t| t.lines().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+fn write_light(cfg: &Config, lines: &[String]) {
+    // Sans dossier d'appareil, rien à mémoriser.
+    if avd_dir(cfg).is_dir() {
+        let _ = std::fs::write(
+            avd_dir(cfg).join("allege.txt"),
+            lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+        );
+    }
+}
+
+fn already_lightened(cfg: &Config, id: u32) -> bool {
+    let want = format!("{id} {LIGHT_VERSION}");
+    light_lines(cfg).contains(&want)
+}
+
+fn forget_light(cfg: &Config, id: u32) {
+    let lines = light_lines(cfg);
+    let kept: Vec<String> = lines
+        .iter()
+        .filter(|l| l.split_whitespace().next() != Some(id.to_string().as_str()))
+        .cloned()
+        .collect();
+    if kept.len() != lines.len() {
+        write_light(cfg, &kept);
+    }
+}
+
+/// Allège le compte `id`, sauf s'il l'a déjà été avec la version courante.
 pub fn lighten(r: &dyn CommandRunner, cfg: &Config, id: u32) -> anyhow::Result<()> {
+    if already_lightened(cfg, id) {
+        return Ok(());
+    }
+    lighten_now(r, cfg, id)?;
+    forget_light(cfg, id);
+    let mut lines = light_lines(cfg);
+    lines.push(format!("{id} {LIGHT_VERSION}"));
+    write_light(cfg, &lines);
+    Ok(())
+}
+
+fn lighten_now(r: &dyn CommandRunner, cfg: &Config, id: u32) -> anyhow::Result<()> {
     let user = id.to_string();
     let o = shell_ok(r, cfg, &["pm", "list", "packages", "-e", "--user", &user])?;
     let enabled: Vec<&str> = o
@@ -257,6 +309,7 @@ fn install_existing(r: &dyn CommandRunner, cfg: &Config, user: &str) -> anyhow::
 /// Supprime l'utilisateur Android d'un compte (et toutes ses données).
 /// Les utilisateurs d'id < 10 (dont le propriétaire, 0) sont refusés.
 pub fn remove(r: &dyn CommandRunner, cfg: &Config, id: u32) -> anyhow::Result<()> {
+    forget_light(cfg, id);
     if id < FIRST_ACCOUNT_ID {
         bail!("L'utilisateur Android {id} n'est pas un compte : il ne peut pas être supprimé.");
     }

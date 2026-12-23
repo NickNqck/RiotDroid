@@ -537,3 +537,52 @@ fn needed_apps_are_never_disabled() {
         assert!(!UNNEEDED_APPS.contains(&needed), "{needed}");
     }
 }
+
+#[test]
+fn account_is_polled_every_200_ms() {
+    assert_eq!(ACCOUNT_POLL, Duration::from_millis(200));
+}
+
+#[test]
+fn lightened_user_is_not_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Config {
+        sdk_dir: dir.path().join("sdk"),
+        ..Config::default()
+    };
+    // Le dossier de l'appareil existe, sinon la mémoire n'est pas écrite.
+    std::fs::create_dir_all(riotdroid::avd::avd_dir(&c)).unwrap();
+    let r = FakeRunner::new();
+    r.expect(
+        "adb.exe",
+        &["pm", "list", "packages", "-e"],
+        out(0, ENABLED),
+    );
+    r.expect(
+        "adb.exe",
+        &["pm disable-user --user 10 com.google.android.youtube; pm disable-user --user 10 com.google.android.tts"],
+        out(
+            0,
+            "Package com.google.android.youtube new state: disabled-user\n\
+             Package com.google.android.tts new state: disabled-user\n",
+        ),
+    );
+    lighten(&r, &c, 10).unwrap();
+    assert_eq!(r.calls().len(), 2);
+    lighten(&r, &c, 10).unwrap();
+    assert_eq!(r.calls().len(), 2, "déjà allégé : rien à relire");
+    // Un autre utilisateur, lui, est relu.
+    let autre = FakeRunner::new();
+    autre.expect(
+        "adb.exe",
+        &["pm", "list", "packages", "-e"],
+        out(0, ENABLED),
+    );
+    autre.expect(
+        "adb.exe",
+        &["pm disable-user --user 11 com.google.android.youtube; pm disable-user --user 11 com.google.android.tts"],
+        out(0, "new state: disabled-user\nnew state: disabled-user\n"),
+    );
+    lighten(&autre, &c, 11).unwrap();
+    assert_eq!(autre.calls().len(), 2, "un nouveau compte est allégé");
+}

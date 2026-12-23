@@ -266,3 +266,23 @@ fn duplicate_apk_names_are_an_error() {
     );
     assert_eq!(std::fs::read(dest.join("base.apk")).unwrap(), b"un");
 }
+
+#[test]
+fn install_compiles_the_app() {
+    let tmp = tempfile::tempdir().unwrap();
+    let apk = single_apk(tmp.path());
+    let r = FakeRunner::new();
+    r.expect("adb.exe", &["install-multiple"], out(0, "Success\n", ""));
+    r.expect(
+        "adb.exe",
+        &["pm", "list", "packages", PKG],
+        out(0, &format!("package:{PKG}\n"), ""),
+    );
+    r.expect(
+        "adb.exe",
+        &["cmd", "package", "compile"],
+        out(0, "Success\n", ""),
+    );
+    install(&r, &cfg(), &apk).unwrap();
+    assert!(format!("{:?}", r.calls()).contains("compile"));
+}

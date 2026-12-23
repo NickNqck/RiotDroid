@@ -1,6 +1,7 @@
 //! Lancement de Riot Mobile dans l'émulateur.
 
 use crate::avd::avd_dir;
+
 use crate::config::Config;
 use crate::emulator::{adb, serial};
 use crate::runner::{CommandRunner, Output};
@@ -118,6 +119,63 @@ fn wait_online(
 /// Lance Riot Mobile si elle est installée, sinon erreur `NOT_INSTALLED`, dès
 /// qu'Android a Internet. Rien n'est lancé si `closed` (fenêtre fermée) le dit
 /// pendant cette attente.
+/// Ouvre Riot Mobile pour l'utilisateur `user` : son activité est lue et lancée
+/// directement, sinon `monkey` la lance comme avant.
+pub fn start_app(r: &dyn CommandRunner, cfg: &Config, user: u32) -> anyhow::Result<()> {
+    let serial = serial(cfg);
+    let user = user.to_string();
+    let o = adb(
+        r,
+        cfg,
+        &[
+            "-s",
+            &serial,
+            "shell",
+            "cmd",
+            "package",
+            "resolve-activity",
+            "--brief",
+            "--user",
+            &user,
+            "-c",
+            "android.intent.category.LAUNCHER",
+            &cfg.package,
+        ],
+    )?;
+    let component = o
+        .stdout
+        .lines()
+        .map(str::trim)
+        .rfind(|l| l.contains('/') && !l.contains(' '))
+        .map(str::to_string);
+    if let (0, Some(component)) = (o.status, component) {
+        let o = adb(
+            r,
+            cfg,
+            &[
+                "-s", &serial, "shell", "am", "start", "--user", &user, "-n", &component,
+            ],
+        )?;
+        return check("Le lancement de Riot Mobile (am start)", &o);
+    }
+    let o = adb(
+        r,
+        cfg,
+        &[
+            "-s",
+            &serial,
+            "shell",
+            "monkey",
+            "-p",
+            &cfg.package,
+            "-c",
+            "android.intent.category.LAUNCHER",
+            "1",
+        ],
+    )?;
+    check("Le lancement de Riot Mobile (monkey)", &o)
+}
+
 pub fn launch(
     r: &dyn CommandRunner,
     cfg: &Config,
@@ -127,9 +185,37 @@ pub fn launch(
 }
 
 /// Comme `launch`, avec l'horloge fournie.
+/// Ouvre Riot Mobile pour le compte `user` : lancement direct de son activité.
+pub fn launch_as(
+    r: &dyn CommandRunner,
+    cfg: &Config,
+    user: u32,
+    closed: &dyn Fn() -> bool,
+) -> anyhow::Result<()> {
+    launch_inner(
+        r,
+        cfg,
+        Some(user),
+        closed,
+        &std::thread::sleep,
+        &Instant::now,
+    )
+}
+
 pub fn launch_with(
     r: &dyn CommandRunner,
     cfg: &Config,
+    closed: &dyn Fn() -> bool,
+    sleep: &dyn Fn(Duration),
+    now: &dyn Fn() -> Instant,
+) -> anyhow::Result<()> {
+    launch_inner(r, cfg, None, closed, sleep, now)
+}
+
+fn launch_inner(
+    r: &dyn CommandRunner,
+    cfg: &Config,
+    user: Option<u32>,
     closed: &dyn Fn() -> bool,
     sleep: &dyn Fn(Duration),
     now: &dyn Fn() -> Instant,
@@ -142,6 +228,9 @@ pub fn launch_with(
     wait_online(r, cfg, closed, sleep, now);
     if closed() {
         return Ok(());
+    }
+    if let Some(user) = user {
+        return start_app(r, cfg, user);
     }
     let serial = serial(cfg);
     let o = adb(
