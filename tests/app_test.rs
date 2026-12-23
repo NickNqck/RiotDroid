@@ -359,6 +359,8 @@ fn app_is_started_directly() {
     start_app(&r, &cfg(), 10).unwrap();
     let calls = format!("{:?}", r.calls());
     assert!(calls.contains("fr.riot/.MainActivity"), "{calls}");
+    // Comme l'icône de l'écran d'accueil : l'appli déjà ouverte revient, sans doublon.
+    assert!(calls.contains("android.intent.action.MAIN"), "{calls}");
     assert!(!calls.contains("monkey"), "{calls}");
 }
 
@@ -370,6 +372,21 @@ fn unresolved_activity_falls_back_to_monkey() {
         &["resolve-activity"],
         out(0, "No activity found\n", ""),
     );
+    r.expect("adb.exe", &["monkey"], out(0, "Events injected: 1\n", ""));
+    start_app(&r, &cfg(), 10).unwrap();
+    assert!(format!("{:?}", r.calls()).contains("monkey"));
+}
+
+#[test]
+fn refused_direct_start_falls_back_to_monkey() {
+    let r = FakeRunner::new();
+    r.expect(
+        "adb.exe",
+        &["resolve-activity"],
+        out(0, "fr.riot/.MainActivity\n", ""),
+    );
+    // `am start` rend 0 même quand il refuse.
+    r.expect("adb.exe", &["am", "start"], out(0, "", "Error type 3\n"));
     r.expect("adb.exe", &["monkey"], out(0, "Events injected: 1\n", ""));
     start_app(&r, &cfg(), 10).unwrap();
     assert!(format!("{:?}", r.calls()).contains("monkey"));

@@ -131,11 +131,19 @@ Si l'ouverture d'un compte échoue parce que Riot Mobile manque, la fenêtre aff
 
 ### Réglages
 
-Le bouton « Réglages », en bas de la fenêtre des comptes, ouvre un écran pour tout régler sans terminal ni fichier : affichage, caméra, Android, RiotDroid et une partie « Avancé », repliée. Un réglage simple s'enregistre tout de suite ; il vaut au prochain démarrage d'Android. En quittant l'écran, un Android préparé à l'avance redémarre une seule fois pour les prendre en compte. Si un compte est ouvert, les changements s'appliquent au prochain démarrage de Riot Mobile.
+Le bouton « Réglages », en bas de la fenêtre des comptes, ouvre un écran pour tout régler sans terminal ni fichier : affichage, caméra, Android, RiotDroid et une partie « Avancé », repliée. Un réglage simple s'enregistre tout de suite. Quand il s'applique :
+
+| Réglage | Quand |
+| --- | --- |
+| Animations, zone filmée, image à l'endroit, recherche des mises à jour | Aussitôt, même avec un compte ouvert |
+| Caméra, rendu, mise en veille, dossier, ports, nom de l'appareil | Au prochain démarrage d'Android |
+| Attente maximale, nom de l'application | À la prochaine ouverture d'un compte |
+
+En quittant l'écran, un Android préparé à l'avance redémarre une seule fois, s'il le faut. Si un compte est ouvert, « Redémarrer Android maintenant » ferme Riot Mobile et rouvre le même compte ; sans clic, le changement attend sa fermeture. La zone filmée en direct demande d'accepter une fois « Mettre à jour la caméra » (droits administrateur).
 
 - **Affichage** : « Animations » (l'écran de chargement est immobile et ne change qu'à chaque étape, sans fondu à la fin) et « Préparer Android à l'avance » (décochée, Android ne démarre que quand tu ouvres un compte ; s'il attendait sans compte, il s'éteint).
 - **Caméra** : « Utiliser la caméra », « Zone filmée » (de 200 à 1000 pixels), et l'installation ou le retrait de la webcam.
-- **Android** : le rendu (carte graphique ou rendu logiciel, plus lent mais plus sûr), « Remettre l'image à l'endroit », « Éteindre Android » et « Réparer Android », qui ouvre la fenêtre noire de l'installation pour relire les licences de Google.
+- **Android** : le rendu (carte graphique ou rendu logiciel, plus lent mais plus sûr), « Remettre l'image à l'endroit », « Mise en veille d'Android » (voir [Mise en veille](#mise-en-veille-dandroid)), « Éteindre Android » et « Réparer Android », qui ouvre la fenêtre noire de l'installation pour relire les licences de Google.
 - **RiotDroid** : « Chercher les mises à jour au démarrage », « Chercher une mise à jour », « Vérifier l'ordinateur », « Recréer le raccourci du bureau » et « Désinstaller RiotDroid… » (pour une copie posée par l'installateur, voir [Désinstallation](#désinstallation)).
 - **Avancé** : le dossier d'Android (« Choisir… » ouvre une fenêtre), l'attente maximale du démarrage, les deux ports, le nom de l'appareil et le nom de l'application. Rien n'est écrit avant « Enregistrer ». Changer le dossier ou l'appareil fait chercher Android de nouveau, donc les comptes, ailleurs. « Remettre les réglages d'origine » demande une confirmation. Ces réglages ne se changent pas tant qu'un compte est ouvert.
 
@@ -151,6 +159,20 @@ Pour qu'un compte s'ouvre plus vite, la fenêtre des comptes démarre Android en
 - **Quand il s'éteint :** quand tu fermes la fenêtre des comptes sans compte ouvert. S'il est en plein démarrage, RiotDroid attend la fin avant de l'éteindre, et pendant un travail (suppression, installation…), la fin du travail. Un compte ouvert n'est jamais fermé.
 - **Pendant ce temps :** installer Riot Mobile et supprimer un compte attendent qu'Android soit prêt et s'en servent ; la mise à jour et la caméra l'éteignent d'abord. Si tu fermes la fenêtre avant que le travail ait commencé, il est abandonné.
 - **S'il ne démarre pas :** rien n'est affiché. « Ouvrir » réessaie et montre l'erreur.
+
+### Mise en veille d'Android
+
+Quand tu fermes Riot Mobile, RiotDroid enregistre l'état d'Android. À l'ouverture suivante, il le reprend au lieu de tout redémarrer. L'enregistrement se fait fenêtre fermée ; un compte rouvert pendant ce temps attend sa fin.
+
+- **Elle ne sert qu'une fois**, et seulement après une fermeture normale. Après un plantage, une coupure ou Ctrl+C, Android redémarre à froid.
+- **Elle est abandonnée** si l'émulateur, la caméra ou un réglage d'Android a changé, et effacée avec un compte supprimé.
+- **Place sur le disque :** jusqu'à la taille de la mémoire d'Android (4 Go).
+- **Conditions :** rendu par la carte graphique et émulateur 37.3.10 au moins (« Réparer Android » le met à jour).
+- **La couper :** « Réglages », « Android », décoche « Mise en veille d'Android » (`veille = false` dans `config.toml`). La place est rendue à l'ouverture suivante.
+
+### Applis Android désactivées
+
+RiotDroid désactive dans Android des applis de Google inutiles à Riot Mobile (YouTube, Maps, Gmail, Photos, Messages, Agenda, Horloge…), pour qu'il s'ouvre plus vite. La liste exacte est `UNNEEDED_APPS`, dans `src/users.rs`. Le navigateur et les services Google sont gardés.
 
 ### Écran de chargement
 
@@ -181,7 +203,7 @@ Fermer la fenêtre de Riot Mobile éteint l'émulateur si RiotDroid l'a démarr�
 
 ## Dans un terminal
 
-La commande `riotdroid` (équivalente à `riotdroid run`) fait la même chose sans la fenêtre des comptes. RiotDroid te demande d'abord quel compte ouvrir, puis ouvre la fenêtre de Riot Mobile sur l'[écran de chargement](#écran-de-chargement), démarre l'émulateur sans fenêtre, attend la fin du démarrage d'Android (180 s au plus), ouvre Riot Mobile et affiche l'écran. L'émulateur démarre toujours à froid (sans instantané), avec ou sans caméra : le démarrage est plus long, mais un ancien instantané ne peut pas effacer les comptes et connexions créés depuis.
+La commande `riotdroid` (équivalente à `riotdroid run`) fait la même chose sans la fenêtre des comptes. RiotDroid te demande d'abord quel compte ouvrir, puis ouvre la fenêtre de Riot Mobile sur l'[écran de chargement](#écran-de-chargement), démarre l'émulateur sans fenêtre, attend la fin du démarrage d'Android (180 s au plus), ouvre Riot Mobile et affiche l'écran. L'émulateur reprend la [mise en veille](#mise-en-veille-dandroid) de la fermeture précédente, ou démarre à froid.
 
 Au double-clic sur `riotdroid.exe`, la console reste ouverte en cas d'erreur (« Appuie sur Entrée pour fermer. ») pour que tu puisses lire le message.
 

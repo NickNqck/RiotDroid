@@ -6,6 +6,7 @@
 
 use crate::accounts::{validate_name, Account, Registry};
 use crate::app::NOT_INSTALLED;
+use crate::chrono::{self, Step};
 use crate::config::Config;
 use crate::menu::Selection;
 use crate::runner::CommandRunner;
@@ -162,11 +163,13 @@ pub fn remove_confirmed(
     account: &Account,
     unshortcut: &dyn Fn(&str) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    // Les données du compte sortent de l'instantané : la prochaine ouverture démarre à froid.
-    crate::hibernate::forget(cfg);
     let present = owns(&users::list(r, cfg)?, account);
     if present {
+        // Avant même la suppression : une veille avec ce compte ne doit plus servir.
+        crate::hibernate::unseal(cfg);
         users::remove(r, cfg, account.user)?;
+        // L'instantané contient encore les données du compte.
+        crate::hibernate::forget(r, cfg);
     } else {
         eprintln!(
             "⚠ L'utilisateur Android {} du compte « {} » n'existe déjà plus : le compte est retiré du registre.",
@@ -219,6 +222,7 @@ pub fn enter(
         check_new_name(reg_path, name)?;
     }
     let max = users::prepare(r, cfg)?;
+    chrono::mark(Step::Root);
     let account = match sel {
         Selection::New(name) => create_registered(r, cfg, reg_path, name, max, shortcut)?,
         Selection::Existing(account) => {
@@ -238,9 +242,11 @@ pub fn enter(
             eprintln!("⚠ Android n'a pas pu être allégé (utilisateur {id}) : {e:#}");
         }
     }
+    chrono::mark(Step::Lighten);
     users::switch_to(r, cfg, account.user, SWITCH_TIMEOUT)?;
     if !users::ensure_app(r, cfg, account.user)? {
         bail!("{NOT_INSTALLED}");
     }
+    chrono::mark(Step::Switch);
     Ok(account)
 }

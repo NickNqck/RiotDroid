@@ -319,6 +319,7 @@ fn remove_needs_exact_name() {
     );
     remove(&r, &cfg(), &path, "Main", &|_| true, &unshortcut).unwrap();
     assert!(lines(&r).contains(&"pm remove-user 10".to_string()));
+    assert!(lines(&r).contains(&"emu avd snapshot delete riotdroid".to_string()));
     let reg = Registry::load(&path).unwrap();
     assert!(reg.find("Main").is_none());
     assert_eq!(reg.find("Autre").unwrap().user, 11);

@@ -71,3 +71,10 @@ jobs:
           path: installateur/sortie/RiotDroid-Installateur.exe
           retention-days: 14
           if-no-files-found: error
+      - name: Garder le programme seul, pour le banc d'essai sans rien installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: riotdroid-banc
+          path: target/x86_64-pc-windows-gnu/release/riotdroid.exe
+          retention-days: 14
+          if-no-files-found: error

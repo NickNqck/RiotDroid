@@ -119,7 +119,7 @@ fn both(o: &Output) -> String {
         .to_string()
 }
 
-/// Interroge `ready` toutes les secondes jusqu'à `timeout` ; la pause ne dépasse
+/// Interroge `ready` tous les `ACCOUNT_POLL` jusqu'à `timeout` ; la pause ne dépasse
 /// jamais le temps restant, et n'a pas lieu quand il ne reste rien.
 fn wait_until(timeout: Duration, mut ready: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + timeout;
@@ -170,8 +170,6 @@ pub fn prepare(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<u32> {
     Ok(n)
 }
 
-/// Désactive pour l'utilisateur `id` celles de `UNNEEDED_APPS` encore actives.
-/// Android le retient : ensuite, seule la liste est relue.
 /// Version des réglages d'allègement : un compte allégé avec une autre version est relu.
 pub const LIGHT_VERSION: u32 = 2;
 
@@ -222,6 +220,7 @@ pub fn lighten(r: &dyn CommandRunner, cfg: &Config, id: u32) -> anyhow::Result<(
     Ok(())
 }
 
+/// Désactive pour l'utilisateur `id` celles de `UNNEEDED_APPS` encore actives.
 fn lighten_now(r: &dyn CommandRunner, cfg: &Config, id: u32) -> anyhow::Result<()> {
     let user = id.to_string();
     let o = shell_ok(r, cfg, &["pm", "list", "packages", "-e", "--user", &user])?;
@@ -309,7 +308,6 @@ fn install_existing(r: &dyn CommandRunner, cfg: &Config, user: &str) -> anyhow::
 /// Supprime l'utilisateur Android d'un compte (et toutes ses données).
 /// Les utilisateurs d'id < 10 (dont le propriétaire, 0) sont refusés.
 pub fn remove(r: &dyn CommandRunner, cfg: &Config, id: u32) -> anyhow::Result<()> {
-    forget_light(cfg, id);
     if id < FIRST_ACCOUNT_ID {
         bail!("L'utilisateur Android {id} n'est pas un compte : il ne peut pas être supprimé.");
     }
@@ -318,6 +316,8 @@ pub fn remove(r: &dyn CommandRunner, cfg: &Config, id: u32) -> anyhow::Result<()
     if !o.stdout.contains("Success: removed user") {
         bail!("Suppression du compte impossible : {}", both(&o));
     }
+    // Android peut redonner ce numéro à un nouveau compte, à alléger lui aussi.
+    forget_light(cfg, id);
     Ok(())
 }
 

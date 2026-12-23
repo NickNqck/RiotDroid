@@ -38,7 +38,9 @@ const PERSIST_PAUSE: Duration = Duration::from_millis(10);
 const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 const CLOSED_CHECK: Duration = Duration::from_millis(200);
 const RETRY_PAUSE: Duration = Duration::from_millis(500);
-const CLOSING_WAIT: Duration = Duration::from_secs(90);
+/// Attente d'un RiotDroid qui se ferme : enregistrement de la veille (60 s au plus),
+/// puis arrêt de l'émulateur (60 s au plus).
+const CLOSING_WAIT: Duration = Duration::from_secs(150);
 
 /// Contenu de `instance.toml` : où joindre le RiotDroid ouvert.
 #[derive(Serialize, Deserialize)]
@@ -440,7 +442,7 @@ pub enum Handover {
 }
 
 /// Envoie le choix au RiotDroid désigné par `path`. S'il est en train de se
-/// fermer, prévient par `say` et attend sa fin (90 s au plus).
+/// fermer, prévient par `say` et attend sa fin (`CLOSING_WAIT` au plus).
 pub fn hand_over(path: &Path, sel: &Selection, say: &dyn Fn(&str)) -> anyhow::Result<Handover> {
     let mut closing_since: Option<Instant> = None;
     loop {
@@ -479,7 +481,7 @@ pub enum Role {
 
 /// Transmet le choix au RiotDroid ouvert, ou prend sa place s'il n'y en a pas.
 /// Tant qu'un autre tient le verrou sans répondre (il démarre ou finit), on
-/// réessaie, 90 s au plus.
+/// réessaie, `CLOSING_WAIT` au plus.
 pub fn join(path: &Path, sel: &Selection, say: &dyn Fn(&str)) -> anyhow::Result<Role> {
     let begin = Instant::now();
     let mut said = false;

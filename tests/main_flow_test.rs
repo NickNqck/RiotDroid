@@ -975,3 +975,44 @@ fn reboot_shows_nothing() {
     .unwrap();
     assert_eq!(ready, Ready::Reboot);
 }
+
+/// Avec la caméra, l'émulateur démarre avec une webcam : la veille doit être marquée
+/// pour cette même webcam, sinon elle ne sert jamais.
+#[cfg(unix)]
+#[test]
+fn hibernation_is_kept_with_the_camera() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = installed_cfg(dir.path());
+    std::fs::write(
+        cfg.sdk_dir.join("emulator").join("source.properties"),
+        "Pkg.Revision=37.3.10\n",
+    )
+    .unwrap();
+    let avd = riotdroid::avd::avd_dir(&cfg);
+    std::fs::create_dir_all(avd.join("snapshots").join("riotdroid")).unwrap();
+    let r = Rc::new(running_fake(true));
+    r.expect("adb.exe", &["snapshot", "save"], out(0, "OK\n"));
+    run_all_with(
+        &*r,
+        &cfg,
+        &hooks(&|_| Ok(()), &|| {}),
+        &no_setup,
+        &started,
+        &|_, _| Some(fake_camera(&r).0),
+        &fake_enter,
+    )
+    .unwrap();
+    let with_webcam = Config {
+        camera_webcam: Some("webcam1".into()),
+        ..cfg.clone()
+    };
+    assert_eq!(
+        riotdroid::hibernate::take(&with_webcam),
+        riotdroid::emulator::Boot::Resume
+    );
+    // Les durées de l'ouverture sont notées.
+    let log = std::fs::read_to_string(cfg.sdk_dir.join("demarrage.csv")).unwrap();
+    for step in ["camera=", "emulator=", "launch="] {
+        assert!(log.contains(step), "{step} absent de {log}");
+    }
+}

@@ -2,18 +2,30 @@
 //! les applis Android inutiles pour Riot Mobile, et mesure les ouvertures.
 //! Il ne touche jamais à l'appareil d'origine : tout se fait sur la copie.
 
+use crate::account_ops;
+use crate::accounts::Account;
+use crate::app;
 use crate::avd::{avd_dir, avd_home};
+use crate::chrono::{self, Step};
 use crate::config::Config;
 use crate::emulator::{adb, serial};
-use crate::runner::CommandRunner;
+use crate::flow::StartFn;
+use crate::hibernate;
+use crate::menu::Selection;
+use crate::runner::{CommandRunner, Output};
+use crate::users;
 use anyhow::{bail, Context};
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::Child;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Préfixe des applis de Riot : jamais candidates.
 const RIOT_PREFIX: &str = "com.riotgames";
+
+/// Services Google : protégés, essayés à part.
+const GOOGLE: [&str; 2] = ["com.google.android.gms", "com.google.android.gsf"];
 
 /// Applis protégées (la spec) : on ne les désactive jamais. Une entrée protège
 /// aussi ses sous-paquets (`com.android.chrome` protège `com.android.chrome.x`).
@@ -137,15 +149,18 @@ impl Journal {
     }
 }
 
-/// Dit si Riot Mobile s'est ouvert d'après le logcat : `None` si on ne sait pas encore.
+/// Dit si Riot Mobile s'est ouvert d'après le logcat : `None` si on ne sait pas
+/// encore. Seul un plantage de Riot Mobile lui-même compte : d'autres applis
+/// plantent aussi quand on en désactive.
 pub fn app_ready(logcat: &str) -> Option<bool> {
-    if logcat.contains("Foundation is now running") {
-        return Some(true);
-    }
-    if logcat.contains("FATAL EXCEPTION") && logcat.contains(RIOT_PREFIX) {
+    let crashed = logcat.lines().any(|l| {
+        (l.contains("Process: ") || l.contains("ANR in ") || l.contains(">>> "))
+            && l.contains(RIOT_PREFIX)
+    });
+    if crashed {
         return Some(false);
     }
-    None
+    logcat.contains("Foundation is now running").then_some(true)
 }
 
 /// Médiane d'une liste de durées (en millisecondes).
@@ -157,10 +172,11 @@ pub fn median(mut values: Vec<u64>) -> Option<u64> {
     Some(values[values.len() / 2])
 }
 
-/// Refuse le banc tant qu'un RiotDroid est ouvert.
-pub fn ensure_closed(open: bool) -> anyhow::Result<()> {
-    if open {
-        bail!("Ferme RiotDroid avant le banc d'essai.");
+/// Refuse le banc tant qu'un RiotDroid est ouvert, ou qu'un émulateur tourne : la
+/// copie d'un appareil allumé serait incohérente.
+pub fn ensure_closed(open: bool, emulator: bool) -> anyhow::Result<()> {
+    if open || emulator {
+        bail!("Ferme RiotDroid et sa fenêtre des comptes avant le banc d'essai.");
     }
     Ok(())
 }
@@ -170,133 +186,542 @@ pub fn copy_name(cfg: &Config) -> String {
     format!("{}-banc", cfg.avd_name)
 }
 
-/// Copie l'appareil vers `<nom>-banc` et rend sa configuration. L'appareil d'origine
-/// n'est que lu.
-pub fn copy_device(cfg: &Config) -> anyhow::Result<Config> {
-    let copy = copy_name(cfg);
-    let home = avd_home(cfg);
-    let dst_dir = home.join(format!("{copy}.avd"));
-    if dst_dir.exists() {
-        std::fs::remove_dir_all(&dst_dir)
-            .with_context(|| format!("Impossible de remplacer {}", dst_dir.display()))?;
+/// La configuration de la copie, veille permise.
+fn copy_config(cfg: &Config) -> Config {
+    Config {
+        avd_name: copy_name(cfg),
+        veille: true,
+        ..cfg.clone()
     }
-    copy_dir(&avd_dir(cfg), &dst_dir)?;
-    let ini = std::fs::read_to_string(home.join(format!("{}.ini", cfg.avd_name)))
-        .context("Fichier de l'appareil introuvable")?;
-    let fixed: String = ini
-        .lines()
-        .map(|l| {
-            if l.starts_with("path=") {
-                format!("path={}\n", dst_dir.display())
-            } else if l.starts_with("path.rel=") {
-                format!("path.rel=avd/{copy}.avd\n")
-            } else {
-                format!("{l}\n")
-            }
-        })
-        .collect();
-    std::fs::write(home.join(format!("{copy}.ini")), fixed)?;
-    let config_ini = dst_dir.join("config.ini");
+}
+
+/// La copie déjà faite, ou une nouvelle.
+pub fn ensure_copy(cfg: &Config) -> anyhow::Result<Config> {
+    let copy = copy_config(cfg);
+    // Écrit en dernier : présent, la copie est complète.
+    if ini_path(&copy).is_file() {
+        return Ok(copy);
+    }
+    copy_device(cfg)
+}
+
+fn ini_path(cfg: &Config) -> PathBuf {
+    avd_home(cfg).join(format!("{}.ini", cfg.avd_name))
+}
+
+/// Copie l'appareil vers `<nom>-banc` et rend sa configuration. L'appareil d'origine
+/// n'est que lu. Les disques de l'émulateur citent le chemin de l'original : il est
+/// corrigé dans la copie, sinon elle lirait l'original.
+pub fn copy_device(cfg: &Config) -> anyhow::Result<Config> {
+    let copy = copy_config(cfg);
+    let ini =
+        std::fs::read_to_string(ini_path(cfg)).context("Fichier de l'appareil introuvable")?;
+    remove_copy(cfg)?;
+    let (src, dst) = (avd_dir(cfg), avd_dir(&copy));
+    copy_dir(&src, &dst)?;
+    let (from, to) = (
+        format!("{}.avd", cfg.avd_name),
+        format!("{}.avd", copy.avd_name),
+    );
+    for entry in std::fs::read_dir(&dst)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "qcow2") {
+            rebase(&path, &from, &to)?;
+        }
+    }
+    let config_ini = dst.join("config.ini");
     if let Ok(text) = std::fs::read_to_string(&config_ini) {
-        let text: String = text
-            .lines()
-            .map(|l| {
-                if l.starts_with("AvdId=") {
-                    format!("AvdId={copy}\n")
-                } else {
-                    format!("{l}\n")
-                }
-            })
-            .collect();
+        let text = map_lines(&text, |l| {
+            l.starts_with("AvdId=")
+                .then(|| format!("AvdId={}", copy.avd_name))
+        });
         std::fs::write(&config_ini, text)?;
     }
-    Ok(Config {
-        avd_name: copy,
-        ..cfg.clone()
-    })
+    let fixed = map_lines(&ini, |l| {
+        if l.starts_with("path=") {
+            Some(format!("path={}", dst.display()))
+        } else {
+            l.starts_with("path.rel=")
+                .then(|| format!("path.rel=avd/{to}"))
+        }
+    });
+    std::fs::write(ini_path(&copy), fixed)?;
+    Ok(copy)
+}
+
+fn map_lines(text: &str, change: impl Fn(&str) -> Option<String>) -> String {
+    text.lines()
+        .map(|l| change(l).unwrap_or_else(|| l.to_string()) + "\n")
+        .collect()
+}
+
+/// Remplace `from` par `to` dans le chemin du disque de base d'un fichier qcow2.
+/// Le nouveau chemin est écrit à la fin du premier bloc, seulement s'il est vide.
+fn rebase(path: &Path, from: &str, to: &str) -> anyhow::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)?;
+    let mut head = [0u8; 24];
+    if file.read_exact(&mut head).is_err() || &head[..4] != b"QFI\xfb" {
+        return Ok(());
+    }
+    let offset = u64::from_be_bytes(head[8..16].try_into()?);
+    let size = u32::from_be_bytes(head[16..20].try_into()?);
+    let cluster = 1u64 << u32::from_be_bytes(head[20..24].try_into()?).min(21);
+    if offset == 0 || size == 0 {
+        return Ok(());
+    }
+    let unreadable = || format!("Disque virtuel inattendu : {}", path.display());
+    if size > 1023 || offset + u64::from(size) > cluster {
+        bail!(unreadable());
+    }
+    let mut name = vec![0; size as usize];
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(&mut name)?;
+    let name = String::from_utf8(name).with_context(unreadable)?;
+    if !name.contains(from) {
+        return Ok(());
+    }
+    let new = name.replace(from, to);
+    let place = cluster - new.len() as u64;
+    let mut room = vec![0; new.len()];
+    file.seek(SeekFrom::Start(place))?;
+    file.read_exact(&mut room)?;
+    if place < offset + u64::from(size) || room.iter().any(|b| *b != 0) {
+        bail!(unreadable());
+    }
+    file.seek(SeekFrom::Start(place))?;
+    file.write_all(new.as_bytes())?;
+    file.seek(SeekFrom::Start(8))?;
+    file.write_all(&place.to_be_bytes())?;
+    file.write_all(&(new.len() as u32).to_be_bytes())?;
+    Ok(())
 }
 
 /// Supprime la copie du banc ; l'appareil d'origine n'est jamais touché.
 pub fn remove_copy(cfg: &Config) -> anyhow::Result<()> {
-    let copy = copy_name(cfg);
-    let home = avd_home(cfg);
-    let _ = std::fs::remove_file(home.join(format!("{copy}.ini")));
-    match std::fs::remove_dir_all(home.join(format!("{copy}.avd"))) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e).context("Impossible de supprimer la copie du banc"),
-    }
+    let copy = copy_config(cfg);
+    let gone = |r: std::io::Result<()>| match r {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).context("Impossible de supprimer la copie du banc")
+        }
+        _ => Ok(()),
+    };
+    gone(std::fs::remove_file(ini_path(&copy)))?;
+    gone(std::fs::remove_dir_all(avd_dir(&copy)))
 }
 
+/// Sans ce que l'émulateur refait lui-même ou qui n'appartient qu'à l'original :
+/// verrous, instantanés, marque de veille, `hardware-qemu.ini` (chemins des disques).
 fn copy_dir(src: &Path, dst: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src).with_context(|| format!("Lecture de {}", src.display()))? {
         let entry = entry?;
-        let target = dst.join(entry.file_name());
+        let name = entry.file_name();
+        let text = name.to_string_lossy();
+        if text.ends_with(".lock")
+            || ["snapshots", "veille.toml", "hardware-qemu.ini"].contains(&&*text)
+        {
+            continue;
+        }
+        let target = dst.join(&name);
         if entry.file_type()?.is_dir() {
             copy_dir(&entry.path(), &target)?;
         } else {
-            std::fs::copy(entry.path(), &target)?;
+            std::fs::copy(entry.path(), &target)
+                .with_context(|| format!("Copie de {}", entry.path().display()))?;
         }
     }
     Ok(())
 }
 
-/// Désactive `list` sur l'appareil (la copie), lance Riot Mobile et attend son verdict
-/// pendant au plus `within`. Les applis sont réactivées ensuite.
-pub fn trial(
-    r: &dyn CommandRunner,
-    cfg: &Config,
-    list: &[String],
-    package: &str,
-    within: Duration,
-) -> anyhow::Result<bool> {
-    let serial = serial(cfg);
-    let disable: Vec<String> = list
-        .iter()
-        .map(|p| format!("pm disable-user --user 0 {p}"))
-        .collect();
-    adb(r, cfg, &["-s", &serial, "shell", &disable.join("; ")])?;
-    adb(
-        r,
-        cfg,
-        &[
-            "-s",
-            &serial,
-            "shell",
-            "monkey",
-            "-p",
-            package,
-            "-c",
-            "android.intent.category.LAUNCHER",
-            "1",
-        ],
-    )?;
-    let deadline = std::time::Instant::now() + within;
-    let verdict = loop {
-        let log = adb(r, cfg, &["-s", &serial, "shell", "logcat", "-d"])?;
-        if let Some(v) = app_ready(&log.stdout) {
-            break v;
-        }
-        if std::time::Instant::now() >= deadline {
-            break false;
-        }
-        std::thread::sleep(Duration::from_secs(1));
-    };
-    let enable: Vec<String> = list.iter().map(|p| format!("pm enable {p}")).collect();
-    adb(r, cfg, &["-s", &serial, "shell", &enable.join("; ")])?;
-    Ok(verdict)
+/// Riot Mobile doit s'ouvrir en moins de 15 s : au-delà, il annonce une absence
+/// d'Internet.
+pub const READY_WITHIN: Duration = Duration::from_secs(15);
+/// Android écrit la liste des applis désactivées jusqu'à 10 s après la commande.
+const SETTLE: Duration = Duration::from_secs(12);
+const READY_POLL: Duration = Duration::from_millis(250);
+
+/// Une ouverture réussie sur la copie.
+pub struct Opening {
+    /// L'émulateur, à arrêter avec `Bench::close`.
+    pub child: Option<Child>,
+    /// Durée totale, Riot Mobile prêt.
+    pub total: Duration,
+    /// Durée du lancement de Riot Mobile seul.
+    pub app: Duration,
+    /// Reprise de veille, et non démarrage à froid.
+    pub resumed: bool,
+    /// Durée de chaque étape.
+    pub steps: String,
 }
 
-/// Applis actives de l'appareil (`pm list packages -e`).
-pub fn enabled_packages(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<Vec<String>> {
-    let serial = serial(cfg);
-    let o = adb(r, cfg, &["-s", &serial, "shell", "pm list packages -e"])?;
-    Ok(candidates(&o.stdout))
+/// Ouvre le compte sur la copie, par le même chemin que RiotDroid.
+pub struct Bench<'a> {
+    pub r: &'a dyn CommandRunner,
+    pub start: &'a StartFn<'a>,
+    pub sleep: &'a dyn Fn(Duration),
+    /// Registre des comptes, seulement lu.
+    pub registry: &'a Path,
+    pub account: &'a Account,
+    /// Délai d'ouverture de Riot Mobile pendant la recherche (`READY_WITHIN`).
+    pub ready_within: Duration,
 }
 
-/// Le journal Android (`logcat -d`) de l'appareil.
-pub fn logcat(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<String> {
-    let serial = serial(cfg);
-    Ok(adb(r, cfg, &["-s", &serial, "shell", "logcat", "-d"])?.stdout)
+impl Bench<'_> {
+    fn shell(&self, cfg: &Config, script: &str) -> anyhow::Result<Output> {
+        adb(self.r, cfg, &["-s", &serial(cfg), "shell", script])
+    }
+
+    /// Ouvre le compte ; `Ok(None)` si Riot Mobile ne s'ouvre pas en `within`
+    /// après son lancement, ou plante. Un échec ne laisse aucun émulateur.
+    pub fn open(&self, cfg: &Config, within: Duration) -> anyhow::Result<Option<Opening>> {
+        chrono::reset();
+        let resumed = hibernate::ready(cfg);
+        let begin = Instant::now();
+        let child = (self.start)(self.r, cfg)?;
+        chrono::mark(Step::Emulator);
+        let app = self.open_account(cfg, resumed, within);
+        let total = begin.elapsed();
+        let steps = chrono::text(&chrono::finish());
+        match app {
+            Ok(Some(app)) => Ok(Some(Opening {
+                child,
+                total,
+                app,
+                resumed,
+                steps,
+            })),
+            other => {
+                self.close(cfg, child, false);
+                other.map(|_| None)
+            }
+        }
+    }
+
+    fn open_account(
+        &self,
+        cfg: &Config,
+        resumed: bool,
+        within: Duration,
+    ) -> anyhow::Result<Option<Duration>> {
+        let no_shortcut = |_: &str| -> anyhow::Result<PathBuf> { bail!("Aucun raccourci ici.") };
+        let sel = Selection::Existing(self.account.clone());
+        account_ops::enter(self.r, cfg, self.registry, &sel, &no_shortcut)?;
+        // Repris avec Android, Riot Mobile tourne déjà : il ne se relance pas et
+        // n'écrit donc rien de nouveau au journal.
+        let alive = resumed
+            && !self
+                .shell(cfg, &format!("pidof {}", cfg.package))?
+                .stdout
+                .trim()
+                .is_empty();
+        // Le journal d'avant dirait que Riot Mobile est déjà prêt.
+        let o = self.shell(cfg, "logcat -c")?;
+        if o.status != 0 {
+            bail!(
+                "Le journal d'Android n'a pas pu être vidé : {}",
+                o.stderr.trim()
+            );
+        }
+        app::launch_as(self.r, cfg, self.account.user, &|| false)?;
+        let launched = Instant::now();
+        loop {
+            let ready = match app_ready(&self.shell(cfg, "logcat -d")?.stdout) {
+                None if alive => self.in_front(cfg)?.then_some(true),
+                other => other,
+            };
+            match ready {
+                Some(true) => return Ok(Some(launched.elapsed())),
+                Some(false) => return Ok(None),
+                None if launched.elapsed() >= within => return Ok(None),
+                None => (self.sleep)(READY_POLL),
+            }
+        }
+    }
+
+    /// Vrai si Riot Mobile est l'appli affichée.
+    fn in_front(&self, cfg: &Config) -> anyhow::Result<bool> {
+        let o = self.shell(cfg, "dumpsys activity activities")?;
+        Ok(o.stdout
+            .lines()
+            .any(|l| l.contains("ResumedActivity") && l.contains(&cfg.package)))
+    }
+
+    /// Arrête la copie, mise en veille si `keep`. Rend vrai si elle peut être reprise.
+    pub fn close(&self, cfg: &Config, child: Option<Child>, keep: bool) -> bool {
+        match child {
+            Some(mut child) => hibernate::close(self.r, cfg, &mut child, keep),
+            None => false,
+        }
+    }
+
+    /// Ouvre `times` fois et rend chaque ouverture. En veille (`cold` faux), une
+    /// première ouverture, non comptée, prépare l'instantané.
+    pub fn measure(
+        &self,
+        cfg: &Config,
+        times: u32,
+        cold: bool,
+        say: &dyn Fn(&str),
+    ) -> anyhow::Result<Vec<Opening>> {
+        let cfg = Config {
+            veille: !cold,
+            ..cfg.clone()
+        };
+        if !cold && !hibernate::allowed(&cfg) {
+            bail!(
+                "La mise en veille n'est pas possible : il faut l'affichage par la carte \
+                 graphique (gpu = \"host\") et l'émulateur 37.3.10 au moins (« riotdroid setup » \
+                 le met à jour)."
+            );
+        }
+        let mut openings = Vec::new();
+        let first = if cold { 1 } else { 0 };
+        for n in first..=times {
+            let mut o = self
+                .open(&cfg, Duration::from_secs(60))?
+                .with_context(|| format!("Ouverture {n} : Riot Mobile ne s'est pas ouvert."))?;
+            let child = o.child.take();
+            let kept = self.close(&cfg, child, !cold);
+            if !cold && !kept {
+                bail!("Ouverture {n} : Android n'a pas pu être mis en veille.");
+            }
+            let kind = if o.resumed { "reprise" } else { "à froid" };
+            say(&format!(
+                "Ouverture {n} ({kind}) : {} ms, dont Riot Mobile {} ms [{}]",
+                o.total.as_millis(),
+                o.app.as_millis(),
+                o.steps
+            ));
+            if n == 0 {
+                continue;
+            }
+            if o.resumed == cold {
+                bail!("Ouverture {n} : {kind}, ce n'est pas ce qui est mesuré.");
+            }
+            openings.push(o);
+        }
+        Ok(openings)
+    }
+
+    /// Règle la copie pour que seules les applis `off`, parmi `all`, soient
+    /// désactivées, pour le propriétaire et pour le compte.
+    fn set_apps(&self, cfg: &Config, all: &[String], off: &[String]) -> anyhow::Result<()> {
+        users::prepare(self.r, cfg)?;
+        let on: Vec<&str> = all
+            .iter()
+            .filter(|p| !off.contains(p))
+            .map(String::as_str)
+            .collect();
+        let off: Vec<&str> = off.iter().map(String::as_str).collect();
+        for (command, list) in [("enable", on), ("disable-user", off)] {
+            // Une seule commande adb par lot : sa longueur est limitée sous Windows.
+            for part in list.chunks(100) {
+                let script = format!(
+                    "for p in {}; do for u in 0 {}; do pm {command} --user $u $p; done; done",
+                    part.join(" "),
+                    self.account.user
+                );
+                self.shell(cfg, &script)?;
+            }
+        }
+        (self.sleep)(SETTLE);
+        Ok(())
+    }
+
+    /// Désactive `off`, redémarre à froid, ouvre le compte : vrai si Riot Mobile
+    /// s'ouvre comme il faut. Une copie qui ne démarre plus est refaite.
+    pub fn works(&self, real: &Config, all: &[String], off: &[String]) -> anyhow::Result<bool> {
+        let cold = |cfg: Config| Config {
+            veille: false,
+            ..cfg
+        };
+        let mut cfg = cold(ensure_copy(real)?);
+        let child = match (self.start)(self.r, &cfg) {
+            Ok(child) => child,
+            Err(_) => {
+                cfg = cold(copy_device(real)?);
+                (self.start)(self.r, &cfg)?
+            }
+        };
+        let set = self.set_apps(&cfg, all, off);
+        self.close(&cfg, child, false);
+        set?;
+        match self.open(&cfg, self.ready_within) {
+            Ok(Some(mut o)) => {
+                let child = o.child.take();
+                self.close(&cfg, child, false);
+                Ok(true)
+            }
+            // Android qui ne démarre plus, ou un compte qui ne s'ouvre plus : ces
+            // applis sont nécessaires.
+            Ok(None) | Err(_) => Ok(false),
+        }
+    }
+
+    /// Cherche les applis inutiles, en notant chaque essai dans `journal`. À la fin,
+    /// la copie est réglée sur la liste trouvée, pour l'essayer à la main.
+    pub fn lighten(
+        &self,
+        real: &Config,
+        journal: &Path,
+        say: &dyn Fn(&str),
+    ) -> anyhow::Result<Found> {
+        let cfg = Config {
+            veille: false,
+            ..copy_device(real)?
+        };
+        let child = (self.start)(self.r, &cfg)?;
+        let listed = self.shell(&cfg, "pm list packages -s -e --user 0");
+        self.close(&cfg, child, false);
+        let all = candidates(&listed?.stdout);
+        if all.is_empty() {
+            bail!("Aucune appli à essayer : la liste d'Android est vide.");
+        }
+        say(&format!("{} applis à essayer.", all.len()));
+        let mut journal = Journal::open(journal)?;
+        let mut tries = 0;
+        let mut works = |off: &[String]| {
+            journal.check(off, &mut |off| {
+                tries += 1;
+                let ok = self.works(real, &all, off)?;
+                say(&format!(
+                    "Essai {tries} : {} applis désactivées, Riot Mobile {}.",
+                    off.len(),
+                    if ok { "s'ouvre" } else { "ne s'ouvre pas" }
+                ));
+                Ok(ok)
+            })
+        };
+        if !works(&[])? {
+            bail!("Riot Mobile ne s'ouvre pas en 15 s avant même de désactiver une appli.");
+        }
+        let needed = needed(&all, &mut works)?;
+        let useless: Vec<String> = all
+            .iter()
+            .filter(|p| !needed.contains(p))
+            .cloned()
+            .collect();
+        // Services Google : essayés à part et gardés par défaut (notifications).
+        let google: Vec<String> = GOOGLE.map(str::to_string).to_vec();
+        let mut without_google = useless.clone();
+        without_google.extend(google.clone());
+        let mut everything = all.clone();
+        everything.extend(google);
+        let google_needed = !journal.check(&without_google, &mut |off| {
+            self.works(real, &everything, off)
+        })?;
+        // Dernier réglage : la liste trouvée, services Google rétablis.
+        if !self.works(real, &everything, &useless)? {
+            bail!("La liste trouvée ne passe pas un second essai : relance la recherche.");
+        }
+        Ok(Found {
+            useless,
+            needed,
+            google_needed,
+        })
+    }
+
+    /// Essais de sûreté de la veille : ce qui est fait dans une session survit à
+    /// une fermeture normale, puis à un arrêt brutal après une reprise.
+    pub fn safety(
+        &self,
+        cfg: &Config,
+        kill: &dyn Fn(&mut Child),
+        say: &dyn Fn(&str),
+    ) -> anyhow::Result<()> {
+        if !hibernate::allowed(cfg) {
+            bail!("La mise en veille n'est pas possible avec ces réglages ou cet émulateur.");
+        }
+        let open = |resumed: bool| -> anyhow::Result<Option<Child>> {
+            let mut o = self
+                .open(cfg, Duration::from_secs(60))?
+                .context("Riot Mobile ne s'est pas ouvert.")?;
+            let child = o.child.take();
+            if o.resumed != resumed {
+                self.close(cfg, child, false);
+                bail!(
+                    "Android devait {}.",
+                    if resumed {
+                        "reprendre sa veille"
+                    } else {
+                        "démarrer à froid"
+                    }
+                );
+            }
+            Ok(child)
+        };
+        let has = |file: &str| -> anyhow::Result<bool> {
+            let o = self.shell(cfg, &format!("cat /data/local/tmp/{file}"))?;
+            Ok(o.stdout.trim() == file)
+        };
+        let write = |file: &str| -> anyhow::Result<()> {
+            self.shell(
+                cfg,
+                &format!("echo {file} > /data/local/tmp/{file} && sync"),
+            )?;
+            if !has(file)? {
+                bail!("Le fichier d'essai n'a pas pu être écrit.");
+            }
+            Ok(())
+        };
+        // Premier départ à froid, même après une mesure.
+        hibernate::unseal(cfg);
+        let child = open(false)?;
+        let done = write("banc-1");
+        let kept = self.close(cfg, child, done.is_ok());
+        done?;
+        if !kept {
+            bail!("Android n'a pas pu être mis en veille.");
+        }
+        say("1. Fermeture et mise en veille : réussi.");
+
+        let mut child = open(true)?;
+        let checks = (|| {
+            if !has("banc-1")? {
+                bail!("ÉCHEC : le fichier d'avant la veille a disparu.");
+            }
+            let o = self.shell(cfg, "date +%s")?;
+            let android: i64 = o
+                .stdout
+                .trim()
+                .parse()
+                .context("Heure d'Android illisible")?;
+            let pc = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+            say(&format!(
+                "2. Reprise : fichier gardé ; heure d'Android décalée de {} s (0 à 5 attendu).",
+                (pc - android).abs()
+            ));
+            write("banc-2")
+        })();
+        if let Err(e) = checks {
+            self.close(cfg, child, false);
+            return Err(e);
+        }
+        if let Some(child) = child.as_mut() {
+            kill(child);
+        }
+
+        let child = open(false)?;
+        let kept = has("banc-1").and_then(|a| Ok(a && has("banc-2")?));
+        let _ = self.shell(cfg, "rm -f /data/local/tmp/banc-1 /data/local/tmp/banc-2");
+        self.close(cfg, child, false);
+        if !kept? {
+            bail!("ÉCHEC : ce qui a été fait après la reprise est perdu après un arrêt brutal.");
+        }
+        say("3. Arrêt brutal après une reprise : démarrage à froid, rien de perdu.");
+        Ok(())
+    }
+}
+
+/// Ce que `Bench::lighten` a trouvé.
+pub struct Found {
+    /// Applis désactivables.
+    pub useless: Vec<String>,
+    /// Applis sans lesquelles Riot Mobile ne s'ouvre pas.
+    pub needed: Vec<String>,
+    /// Riot Mobile ne s'ouvre pas sans les services Google.
+    pub google_needed: bool,
 }

@@ -5,7 +5,7 @@
 
 use crate::avd::avd_dir;
 use crate::config::Config;
-use crate::emulator::{serial, Boot};
+use crate::emulator::{self, emulator_args, serial, Boot};
 use crate::runner::CommandRunner;
 use crate::sdk::{emulator_version, SdkPaths, MIN_EMULATOR};
 use crate::state::write_atomically;
@@ -15,12 +15,15 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::path::PathBuf;
+use std::process::Child;
 use std::time::Duration;
 
 /// Nom de l'instantané enregistré.
 pub const SNAPSHOT: &str = "riotdroid";
 /// Délai de l'enregistrement de l'instantané.
 pub const SAVE_WITHIN: Duration = Duration::from_secs(60);
+/// Délai de son effacement par l'émulateur.
+const DELETE_WITHIN: Duration = Duration::from_secs(20);
 
 #[derive(Serialize, Deserialize)]
 struct Mark {
@@ -42,27 +45,37 @@ pub fn allowed(cfg: &Config) -> bool {
         && emulator_version(&cfg.sdk_dir).is_some_and(|v| v >= MIN_EMULATOR)
 }
 
-/// Empreinte de ce qui doit rester identique pour qu'une reprise soit valable.
+/// Empreinte de ce qui doit rester identique pour qu'une reprise soit valable :
+/// arguments (dont webcam, carte graphique et ports), version de l'émulateur,
+/// profil de l'appareil, applis désactivées.
 pub fn fingerprint(cfg: &Config) -> String {
     let mut h = Sha256::new();
-    h.update(cfg.gpu.as_bytes());
-    h.update(format!("{:?}", cfg.camera_webcam).as_bytes());
+    h.update(format!("{:?}", emulator_args(cfg, Boot::Resume)).as_bytes());
     h.update(format!("{:?}", emulator_version(&cfg.sdk_dir)).as_bytes());
     h.update(std::fs::read(avd_dir(cfg).join("config.ini")).unwrap_or_default());
     h.update(LIGHT_VERSION.to_string().as_bytes());
     format!("{:x}", h.finalize())
 }
 
-/// Décide du démarrage et retire la marque, pour qu'elle ne serve qu'une fois.
-pub fn take(cfg: &Config) -> Boot {
+/// Vrai si la prochaine ouverture reprendrait la veille.
+pub fn ready(cfg: &Config) -> bool {
     let mark: Option<Mark> = std::fs::read_to_string(mark_path(cfg))
         .ok()
         .and_then(|text| toml::from_str(&text).ok());
-    let _ = std::fs::remove_file(mark_path(cfg));
-    let valid = allowed(cfg)
+    allowed(cfg)
         && mark.is_some_and(|m| m.fingerprint == fingerprint(cfg))
-        && snapshot_dir(cfg).is_dir();
-    if valid {
+        && snapshot_dir(cfg).is_dir()
+}
+
+/// Décide du démarrage et retire la marque, pour qu'elle ne serve qu'une fois.
+/// Sans mise en veille voulue, l'instantané ne garde pas des gigaoctets.
+pub fn take(cfg: &Config) -> Boot {
+    let resume = ready(cfg);
+    unseal(cfg);
+    if !cfg.veille {
+        let _ = std::fs::remove_dir_all(snapshot_dir(cfg));
+    }
+    if resume {
         Boot::Resume
     } else {
         Boot::Cold
@@ -88,9 +101,49 @@ pub fn unseal(cfg: &Config) {
 }
 
 /// Retire la marque et l'instantané : la prochaine ouverture démarre à froid.
-pub fn forget(cfg: &Config) {
+/// L'émulateur, s'il tourne, l'efface aussi du disque d'Android, qui en garde une part.
+pub fn forget(r: &dyn CommandRunner, cfg: &Config) {
     unseal(cfg);
+    let serial = serial(cfg);
+    let args = ["-s", &serial, "emu", "avd", "snapshot", "delete", SNAPSHOT].map(OsStr::new);
+    let adb = SdkPaths::new(&cfg.sdk_dir).adb;
+    if let Ok(None) = r.run_within(&adb, &args, &[], DELETE_WITHIN) {
+        eprintln!("⚠ L'émulateur n'a pas confirmé l'effacement de la mise en veille.");
+    }
     let _ = std::fs::remove_dir_all(snapshot_dir(cfg));
+}
+
+/// Arrête l'émulateur `child`. Avec `keep`, son état est enregistré d'abord ;
+/// il n'est marqué que si l'enregistrement a réussi et si l'émulateur s'est
+/// arrêté seul. `cfg` doit être celle du démarrage (même webcam). Rend vrai si
+/// la prochaine ouverture peut reprendre.
+pub fn close(r: &dyn CommandRunner, cfg: &Config, child: &mut Child, keep: bool) -> bool {
+    let mut saved = false;
+    if keep && allowed(cfg) {
+        emulator::sync_disk(r, cfg, &serial(cfg));
+        match save(r, cfg) {
+            Ok(()) => saved = true,
+            Err(e) => eprintln!("⚠ Android n'est pas mis en veille : {e:#}"),
+        }
+    }
+    let stopped = match emulator::stop(r, cfg) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("✘ Arrêt de l'émulateur impossible : {e:#}");
+            false
+        }
+    };
+    let ended_alone = emulator::wait_or_kill(child);
+    if !(saved && stopped && ended_alone) {
+        return false;
+    }
+    match seal(cfg) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("⚠ Mise en veille non retenue : {e:#}");
+            false
+        }
+    }
 }
 
 /// Enregistre l'instantané de l'émulateur en marche (60 s au plus).

@@ -221,7 +221,7 @@ pub fn start_with(
         Err(e) if boot == Boot::Resume => {
             // Une reprise qui échoue : un seul redémarrage à froid, puis on oublie l'instantané.
             eprintln!("⚠ Reprise d'Android impossible, redémarrage à froid : {e:#}");
-            crate::hibernate::forget(cfg);
+            crate::hibernate::forget(r, cfg);
             launch_once(r, cfg, Boot::Cold, sleep, now).map(Some)
         }
         first => first.map(Some),
@@ -352,7 +352,7 @@ pub fn stop(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
 /// Écrit sur le disque virtuel ce qu'Android garde encore en mémoire : `emu kill`
 /// coupe sans extinction, et une connexion toute récente pourrait être perdue au
 /// démarrage à froid suivant. Borné, et un échec n'empêche pas l'arrêt.
-fn sync_disk(r: &dyn CommandRunner, cfg: &Config, serial: &str) {
+pub(crate) fn sync_disk(r: &dyn CommandRunner, cfg: &Config, serial: &str) {
     let paths = SdkPaths::new(&cfg.sdk_dir);
     let args = ["-s", serial, "shell", "sync"].map(OsStr::new);
     let _ = r.run_within(&paths.adb, &args, &[], SYNC_TIMEOUT);

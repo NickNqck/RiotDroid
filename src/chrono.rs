@@ -55,38 +55,51 @@ pub fn reset() {
 }
 
 /// Note la fin d'une étape : sa durée depuis la marque précédente (ou le départ).
+/// Hors d'une ouverture, rien n'est noté.
 pub fn mark(step: Step) {
     let now = Instant::now();
-    let mut slot = lock();
-    let run = slot.get_or_insert_with(|| Run {
-        last: now,
-        steps: Vec::new(),
-    });
-    run.steps.push((step, now - run.last));
-    run.last = now;
+    if let Some(run) = lock().as_mut() {
+        run.steps.push((step, now - run.last));
+        run.last = now;
+    }
 }
 
-/// Ajoute la ligne de l'ouverture à `path` (`horodatage,étape=ms,...`) et ne garde que
-/// les dernières lignes. Termine l'ouverture ; sans étape, n'écrit rien.
+/// Ne compte pas le temps écoulé depuis la dernière marque (l'utilisateur choisit).
+pub fn skip() {
+    if let Some(run) = lock().as_mut() {
+        run.last = Instant::now();
+    }
+}
+
+/// Termine l'ouverture et rend ses étapes.
+pub fn finish() -> Vec<(Step, Duration)> {
+    lock().take().map(|run| run.steps).unwrap_or_default()
+}
+
+/// Les étapes en texte : `camera=12,emulator=3400` (millisecondes).
+pub fn text(steps: &[(Step, Duration)]) -> String {
+    let parts: Vec<String> = steps
+        .iter()
+        .map(|(step, took)| format!("{}={}", step.name(), took.as_millis()))
+        .collect();
+    parts.join(",")
+}
+
+/// Termine l'ouverture, ajoute sa ligne à `path` (`horodatage,étape=ms,...`) et ne
+/// garde que les dernières. Sans étape, n'écrit rien.
 pub fn write(path: &Path) -> std::io::Result<()> {
-    let Some(run) = lock().take() else {
-        return Ok(());
-    };
-    if run.steps.is_empty() {
+    let steps = finish();
+    if steps.is_empty() {
         return Ok(());
     }
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let mut line = stamp.to_string();
-    for (step, took) in &run.steps {
-        line.push_str(&format!(",{}={}", step.name(), took.as_millis()));
-    }
     let mut lines: Vec<String> = std::fs::read_to_string(path)
         .map(|text| text.lines().map(str::to_string).collect())
         .unwrap_or_default();
-    lines.push(line);
-    let kept = lines.len().saturating_sub(LOG_LINES);
-    std::fs::write(path, lines[kept..].join("\n") + "\n")
+    lines.push(format!("{stamp},{}", text(&steps)));
+    let first = lines.len().saturating_sub(LOG_LINES);
+    std::fs::write(path, lines[first..].join("\n") + "\n")
 }

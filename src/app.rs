@@ -1,7 +1,7 @@
 //! Lancement de Riot Mobile dans l'émulateur.
 
 use crate::avd::avd_dir;
-
+use crate::chrono::{self, Step};
 use crate::config::Config;
 use crate::emulator::{adb, serial};
 use crate::runner::{CommandRunner, Output};
@@ -116,9 +116,6 @@ fn wait_online(
     }
 }
 
-/// Lance Riot Mobile si elle est installée, sinon erreur `NOT_INSTALLED`, dès
-/// qu'Android a Internet. Rien n'est lancé si `closed` (fenêtre fermée) le dit
-/// pendant cette attente.
 /// Ouvre Riot Mobile pour l'utilisateur `user` : son activité est lue et lancée
 /// directement, sinon `monkey` la lance comme avant.
 pub fn start_app(r: &dyn CommandRunner, cfg: &Config, user: u32) -> anyhow::Result<()> {
@@ -137,6 +134,8 @@ pub fn start_app(r: &dyn CommandRunner, cfg: &Config, user: u32) -> anyhow::Resu
             "--brief",
             "--user",
             &user,
+            "-a",
+            "android.intent.action.MAIN",
             "-c",
             "android.intent.category.LAUNCHER",
             &cfg.package,
@@ -147,35 +146,41 @@ pub fn start_app(r: &dyn CommandRunner, cfg: &Config, user: u32) -> anyhow::Resu
         .lines()
         .map(str::trim)
         .rfind(|l| l.contains('/') && !l.contains(' '))
-        .map(str::to_string);
+        // Un nom de classe peut contenir `$`, que le shell d'Android remplacerait.
+        .map(crate::users::sh_quote);
     if let (0, Some(component)) = (o.status, component) {
+        // Même intention que l'icône de l'écran d'accueil : une appli déjà ouverte
+        // (reprise de veille) revient au premier plan, sans seconde copie.
         let o = adb(
             r,
             cfg,
             &[
-                "-s", &serial, "shell", "am", "start", "--user", &user, "-n", &component,
+                "-s",
+                &serial,
+                "shell",
+                "am",
+                "start",
+                "--user",
+                &user,
+                "-a",
+                "android.intent.action.MAIN",
+                "-c",
+                "android.intent.category.LAUNCHER",
+                "-n",
+                &component,
             ],
         )?;
-        return check("Le lancement de Riot Mobile (am start)", &o);
+        // `am start` peut refuser en rendant 0.
+        if o.status == 0 && !o.stdout.contains("Error") && !o.stderr.contains("Error") {
+            return Ok(());
+        }
     }
-    let o = adb(
-        r,
-        cfg,
-        &[
-            "-s",
-            &serial,
-            "shell",
-            "monkey",
-            "-p",
-            &cfg.package,
-            "-c",
-            "android.intent.category.LAUNCHER",
-            "1",
-        ],
-    )?;
-    check("Le lancement de Riot Mobile (monkey)", &o)
+    start_with_monkey(r, cfg)
 }
 
+/// Lance Riot Mobile si elle est installée, sinon erreur `NOT_INSTALLED`, dès
+/// qu'Android a Internet. Rien n'est lancé si `closed` (fenêtre fermée) le dit
+/// pendant cette attente.
 pub fn launch(
     r: &dyn CommandRunner,
     cfg: &Config,
@@ -184,8 +189,7 @@ pub fn launch(
     launch_with(r, cfg, closed, &std::thread::sleep, &Instant::now)
 }
 
-/// Comme `launch`, avec l'horloge fournie.
-/// Ouvre Riot Mobile pour le compte `user` : lancement direct de son activité.
+/// Comme `launch`, pour le compte `user` : lancement direct de son activité.
 pub fn launch_as(
     r: &dyn CommandRunner,
     cfg: &Config,
@@ -202,6 +206,7 @@ pub fn launch_as(
     )
 }
 
+/// Comme `launch`, avec l'horloge fournie.
 pub fn launch_with(
     r: &dyn CommandRunner,
     cfg: &Config,
@@ -226,12 +231,19 @@ fn launch_inner(
         bail!("{NOT_INSTALLED}");
     }
     wait_online(r, cfg, closed, sleep, now);
+    chrono::mark(Step::Network);
     if closed() {
         return Ok(());
     }
-    if let Some(user) = user {
-        return start_app(r, cfg, user);
+    match user {
+        Some(user) => start_app(r, cfg, user)?,
+        None => start_with_monkey(r, cfg)?,
     }
+    chrono::mark(Step::Launch);
+    Ok(())
+}
+
+fn start_with_monkey(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
     let serial = serial(cfg);
     let o = adb(
         r,

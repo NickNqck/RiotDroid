@@ -7,6 +7,7 @@ use crate::accounts::{accounts_path, Account, Registry};
 use crate::app;
 use crate::avd::{avd_complete, uses_play_store};
 use crate::camera::{self, ActiveCamera};
+use crate::chrono::{self, Step};
 use crate::config::Config;
 use crate::emulator;
 use crate::hibernate;
@@ -123,9 +124,11 @@ pub fn run_all_with(
         return Ok(Ready::Reboot);
     }
     (hooks.starting)();
+    chrono::reset();
     // Déclarée avant le garde de l'émulateur : détruite après lui, donc la
     // caméra n'est libérée qu'une fois l'émulateur arrêté.
     let mut camera = camera(r, cfg);
+    chrono::mark(Step::Camera);
     let with_webcam;
     let start_cfg = match &camera {
         Some(cam) => {
@@ -138,6 +141,7 @@ pub fn run_all_with(
         None => cfg,
     };
     let child = start(r, start_cfg)?;
+    chrono::mark(Step::Emulator);
     if let Some(text) = ready_text(camera.is_some(), child.is_some()) {
         println!("{text}");
     }
@@ -151,7 +155,7 @@ pub fn run_all_with(
     // fonction, y compris si la fenêtre panique.
     let mut guard = child.map(|child| EmulatorGuard {
         r,
-        cfg,
+        cfg: start_cfg,
         child,
         save: false,
     });
@@ -160,6 +164,7 @@ pub fn run_all_with(
     let Some(sel) = (hooks.choose)() else {
         return Ok(Ready::Continue);
     };
+    chrono::skip();
     // Une erreur de l'ouverture du compte, du lancement ou de la fenêtre
     // l'emporte sur celle de l'arrêt (affichée seulement).
     let account = enter(r, cfg, &sel).inspect_err(|e| app::remember_refusal(cfg, e))?;
@@ -170,8 +175,12 @@ pub fn run_all_with(
         account_name: Some(account.name),
         ..cfg.clone()
     };
-    let shown = app::launch_as(r, cfg, account.user, hooks.closed)
-        .and_then(|()| (hooks.window)(&window_cfg));
+    let launched = app::launch_as(r, cfg, account.user, hooks.closed);
+    if launched.is_ok() {
+        // Un journal impossible à écrire ne gêne pas l'ouverture.
+        let _ = chrono::write(&cfg.sdk_dir.join("demarrage.csv"));
+    }
+    let shown = launched.and_then(|()| (hooks.window)(&window_cfg));
     // Seule une fermeture normale de la fenêtre enregistre l'état d'Android.
     if shown.is_ok() {
         if let Some(g) = guard.as_mut() {
@@ -183,9 +192,10 @@ pub fn run_all_with(
 }
 
 /// Arrête l'émulateur que RiotDroid a démarré quand il est détruit. Si la
-/// fenêtre s'est fermée normalement, enregistre d'abord l'état d'Android.
+/// fenêtre s'est fermée normalement, l'état d'Android est enregistré d'abord.
 struct EmulatorGuard<'a> {
     r: &'a dyn CommandRunner,
+    /// Celle du démarrage, webcam comprise : la veille est marquée pour elle.
     cfg: &'a Config,
     child: Child,
     save: bool,
@@ -193,29 +203,8 @@ struct EmulatorGuard<'a> {
 
 impl Drop for EmulatorGuard<'_> {
     fn drop(&mut self) {
-        // Pas d'enregistrement pendant un panic : l'état serait peut-être incohérent.
-        let saved = self.save
-            && !std::thread::panicking()
-            && hibernate::allowed(self.cfg)
-            && self.save_snapshot().is_ok();
-        if let Err(e) = emulator::stop(self.r, self.cfg) {
-            eprintln!("✘ Arrêt de l'émulateur impossible : {e:#}");
-        }
-        let ended_alone = emulator::wait_or_kill(&mut self.child);
-        // Marqué seulement si l'enregistrement a réussi et si l'émulateur s'est arrêté seul.
-        if saved && ended_alone {
-            if let Err(e) = hibernate::seal(self.cfg) {
-                eprintln!("⚠ Mise en veille non retenue : {e:#}");
-            }
-        }
-    }
-}
-
-impl EmulatorGuard<'_> {
-    /// `sync` puis l'enregistrement de l'instantané, dans cet ordre.
-    fn save_snapshot(&self) -> anyhow::Result<()> {
-        let serial = emulator::serial(self.cfg);
-        let _ = emulator::adb(self.r, self.cfg, &["-s", &serial, "shell", "sync"]);
-        hibernate::save(self.r, self.cfg)
+        // Pas pendant une panique : l'état serait peut-être incohérent.
+        let keep = self.save && !std::thread::panicking();
+        hibernate::close(self.r, self.cfg, &mut self.child, keep);
     }
 }

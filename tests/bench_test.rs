@@ -1,8 +1,19 @@
 //! Banc d'essai : recherche des applis inutiles, copie de l'appareil, reprise.
 
+use riotdroid::accounts::{Account, Registry};
 use riotdroid::bench::*;
 use riotdroid::config::Config;
+use riotdroid::emulator::Boot;
+use riotdroid::runner::{CommandRunner, Output};
 use std::cell::Cell;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::Mutex;
+use std::time::Duration;
+
+/// Le chronomètre est global : une ouverture simulée à la fois.
+static ONE: Mutex<()> = Mutex::new(());
 
 fn names(n: usize) -> Vec<String> {
     (0..n).map(|i| format!("com.example.app{i:02}")).collect()
@@ -111,8 +122,10 @@ fn the_real_device_is_never_touched() {
 
 #[test]
 fn bench_refuses_while_riotdroid_is_open() {
-    assert!(ensure_closed(true).is_err());
-    assert!(ensure_closed(false).is_ok());
+    assert!(ensure_closed(true, false).is_err());
+    // Android préparé à l'avance, ou émulateur resté allumé.
+    assert!(ensure_closed(false, true).is_err());
+    assert!(ensure_closed(false, false).is_ok());
 }
 
 #[test]
@@ -149,8 +162,257 @@ fn median_of_five() {
 fn app_state_is_read_from_the_log() {
     assert_eq!(app_ready("I/Foundation is now running"), Some(true));
     assert_eq!(
-        app_ready("E/AndroidRuntime: FATAL EXCEPTION com.riotgames.mobile.leagueconnect"),
+        app_ready("E FATAL EXCEPTION: main\nE Process: com.riotgames.mobile.leagueconnect, PID: 9"),
         Some(false)
     );
+    // Une autre appli plante : Riot Mobile n'y est pour rien.
+    assert_eq!(
+        app_ready(
+            "E FATAL EXCEPTION: main\nE Process: com.android.camera2, PID: 9\n\
+             I START com.riotgames.mobile.leagueconnect\nI Foundation is now running"
+        ),
+        Some(true)
+    );
     assert_eq!(app_ready("rien d'utile"), None);
+}
+
+/// Un disque qcow2 minimal dont la base est `backing`.
+fn qcow2(backing: &str) -> Vec<u8> {
+    let mut d = vec![0u8; 65536];
+    d[..4].copy_from_slice(b"QFI\xfb");
+    d[4..8].copy_from_slice(&3u32.to_be_bytes());
+    d[8..16].copy_from_slice(&512u64.to_be_bytes());
+    d[16..20].copy_from_slice(&(backing.len() as u32).to_be_bytes());
+    d[20..24].copy_from_slice(&16u32.to_be_bytes());
+    d[512..512 + backing.len()].copy_from_slice(backing.as_bytes());
+    d
+}
+
+fn backing(d: &[u8]) -> String {
+    let at = u64::from_be_bytes(d[8..16].try_into().unwrap()) as usize;
+    let len = u32::from_be_bytes(d[16..20].try_into().unwrap()) as usize;
+    String::from_utf8(d[at..at + len].to_vec()).unwrap()
+}
+
+/// Les disques de la copie ne doivent plus citer ceux de l'original.
+#[test]
+fn the_copy_reads_its_own_disks() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = fake_device(dir.path());
+    let real = riotdroid::avd::avd_dir(&cfg);
+    let path = "C:\\sdk\\avd\\riotdroid.avd\\userdata-qemu.img";
+    std::fs::write(real.join("userdata-qemu.img.qcow2"), qcow2(path)).unwrap();
+    std::fs::write(real.join("hardware-qemu.ini"), path).unwrap();
+    std::fs::write(real.join("veille.toml"), "fingerprint = \"x\"").unwrap();
+    std::fs::write(real.join("multiinstance.lock"), "").unwrap();
+    std::fs::create_dir_all(real.join("snapshots").join("riotdroid")).unwrap();
+    let copy = riotdroid::avd::avd_dir(&copy_device(&cfg).unwrap());
+    let disk = std::fs::read(copy.join("userdata-qemu.img.qcow2")).unwrap();
+    assert_eq!(
+        backing(&disk),
+        "C:\\sdk\\avd\\riotdroid-banc.avd\\userdata-qemu.img"
+    );
+    assert_eq!(disk.len(), 65536);
+    let original = std::fs::read(real.join("userdata-qemu.img.qcow2")).unwrap();
+    assert_eq!(backing(&original), path);
+    for absent in [
+        "hardware-qemu.ini",
+        "veille.toml",
+        "multiinstance.lock",
+        "snapshots",
+    ] {
+        assert!(!copy.join(absent).exists(), "{absent}");
+    }
+}
+
+/// Une copie interrompue n'est pas prise pour une copie complète.
+#[test]
+fn a_partial_copy_is_done_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = fake_device(dir.path());
+    let home = riotdroid::avd::avd_home(&cfg);
+    std::fs::create_dir_all(home.join("riotdroid-banc.avd")).unwrap();
+    let copy = ensure_copy(&cfg).unwrap();
+    let disk = riotdroid::avd::avd_dir(&copy).join("userdata-qemu.img");
+    assert!(disk.is_file());
+    // Complète, elle est gardée telle quelle.
+    std::fs::write(&disk, b"essais").unwrap();
+    ensure_copy(&cfg).unwrap();
+    assert_eq!(std::fs::read(&disk).unwrap(), b"essais");
+}
+
+/// Un Android simulé : son journal, ses applis désactivées, Riot Mobile qui a
+/// besoin de `com.example.vital`.
+struct FakeAndroid {
+    registry: PathBuf,
+    log: Mutex<String>,
+    off: Mutex<Vec<String>>,
+    calls: Mutex<Vec<String>>,
+}
+
+const PKG: &str = "com.riotgames.mobile.leagueconnect";
+
+impl CommandRunner for FakeAndroid {
+    fn run(&self, _: &Path, args: &[&OsStr], _: &[(&str, &OsStr)]) -> anyhow::Result<Output> {
+        let line = args
+            .iter()
+            .map(|a| a.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.calls.lock().unwrap().push(line.clone());
+        let mut log = self.log.lock().unwrap();
+        let mut off = self.off.lock().unwrap();
+        let text = if line.ends_with("id -u") {
+            "0".into()
+        } else if line.contains("get-max-users") {
+            "Maximum supported users: 64".into()
+        } else if line.contains("pm list users") {
+            "Users:\n\tUserInfo{0:Owner:c13} running\n\tUserInfo{10:Test:410}".into()
+        } else if line.contains("get-current-user") {
+            "10".into()
+        } else if line.contains("get-started-user-state") {
+            "RUNNING_UNLOCKED".into()
+        } else if line.contains("pm list packages -s -e") {
+            "package:com.example.a\npackage:com.example.vital\npackage:com.example.b\npackage:android"
+                .into()
+        } else if line.contains("pm list packages -e") {
+            String::new()
+        } else if line.contains("pm list packages") {
+            format!("package:{PKG}")
+        } else if line.ends_with("logcat -c") {
+            log.clear();
+            String::new()
+        } else if line.ends_with("logcat -d") {
+            log.clone()
+        } else if line.contains("resolve-activity") {
+            format!("{PKG}/.Main")
+        } else if line.contains("am start ") {
+            if !off.iter().any(|p| p == "com.example.vital") {
+                log.push_str("Foundation is now running\n");
+            }
+            String::new()
+        } else if let Some((_, rest)) = line.split_once("for p in ") {
+            let (list, command) = rest.split_once("; do").unwrap();
+            for p in list.split_whitespace() {
+                off.retain(|o| o != p);
+                if command.contains("disable-user") {
+                    off.push(p.to_string());
+                }
+            }
+            // Le propriétaire et le compte, pas l'un sans l'autre.
+            assert!(command.contains("in 0 10;"), "{command}");
+            String::new()
+        } else {
+            String::new()
+        };
+        Ok(Output {
+            status: 0,
+            stdout: text,
+            stderr: String::new(),
+        })
+    }
+
+    fn spawn(
+        &self,
+        _: &Path,
+        _: &[&OsStr],
+        _: &[(&str, &OsStr)],
+        _: Option<&Path>,
+    ) -> anyhow::Result<Child> {
+        anyhow::bail!("aucun vrai processus")
+    }
+
+    fn run_with_stdin(
+        &self,
+        _: &Path,
+        _: &[&OsStr],
+        _: &[(&str, &OsStr)],
+        _: &str,
+    ) -> anyhow::Result<Output> {
+        anyhow::bail!("aucune entrée attendue")
+    }
+
+    fn run_interactive(&self, _: &Path, _: &[&OsStr], _: &[(&str, &OsStr)]) -> anyhow::Result<i32> {
+        anyhow::bail!("aucune question attendue")
+    }
+}
+
+fn android(dir: &Path) -> FakeAndroid {
+    let registry = dir.join("comptes.toml");
+    Registry {
+        accounts: vec![Account::new("Test", 10)],
+    }
+    .save(&registry)
+    .unwrap();
+    FakeAndroid {
+        registry,
+        log: Mutex::new(String::new()),
+        off: Mutex::new(Vec::new()),
+        calls: Mutex::new(Vec::new()),
+    }
+}
+
+/// Chaque essai part d'un journal vide : la réussite d'avant ne compte pas.
+#[test]
+fn lightening_finds_the_app_riot_needs() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = fake_device(dir.path());
+    let r = android(dir.path());
+    let account = Account::new("Test", 10);
+    // Le temps passe sans attendre : au-delà du délai, l'essai est raté.
+    let bench = Bench {
+        r: &r,
+        start: &|_, _| Ok(None),
+        sleep: &|_| {},
+        registry: &r.registry,
+        account: &account,
+        ready_within: Duration::from_millis(50),
+    };
+    let journal = dir.path().join("banc.csv");
+    let found = bench.lighten(&cfg, &journal, &|_| {}).unwrap();
+    assert_eq!(found.needed, ["com.example.vital"]);
+    assert_eq!(found.useless, ["com.example.a", "com.example.b"]);
+    assert!(!found.google_needed);
+    // La copie reste réglée sur la liste trouvée, services Google rétablis.
+    let mut off = r.off.lock().unwrap().clone();
+    off.sort();
+    assert_eq!(off, ["com.example.a", "com.example.b"]);
+}
+
+/// « À froid » vaut pour chaque ouverture, et rien n'est mis en veille.
+#[test]
+fn cold_measures_are_all_cold() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = fake_device(dir.path());
+    let r = android(dir.path());
+    let account = Account::new("Test", 10);
+    let started = Mutex::new(Vec::new());
+    let bench = Bench {
+        r: &r,
+        start: &|_, c| {
+            started.lock().unwrap().push(riotdroid::hibernate::take(c));
+            Ok(None)
+        },
+        sleep: &|_| {},
+        registry: &r.registry,
+        account: &account,
+        ready_within: Duration::from_secs(5),
+    };
+    let copy = copy_device(&cfg).unwrap();
+    let openings = bench.measure(&copy, 3, true, &|_| {}).unwrap();
+    assert_eq!(openings.len(), 3);
+    assert_eq!(*started.lock().unwrap(), [Boot::Cold; 3]);
+    assert!(
+        openings[0].steps.contains("switch="),
+        "{}",
+        openings[0].steps
+    );
+    assert!(!r
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|c| c.contains("snapshot save")));
 }

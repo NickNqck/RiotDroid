@@ -2,7 +2,7 @@
 
 use riotdroid::avd::avd_dir;
 use riotdroid::config::Config;
-use riotdroid::emulator::{emulator_args, start_with, wait_or_kill_within, Boot};
+use riotdroid::emulator::{emulator_args, start_with, Boot};
 use riotdroid::hibernate::{self, SAVE_WITHIN};
 use riotdroid::runner::{FakeRunner, Output};
 use std::path::Path;
@@ -144,7 +144,10 @@ fn killed_emulator_is_not_sealed() {
         .spawn()
         .unwrap();
     // Le délai passé, le processus est tué : pas un arrêt propre.
-    assert!(!wait_or_kill_within(&mut child, Duration::from_millis(200)));
+    assert!(!riotdroid::emulator::wait_or_kill_within(
+        &mut child,
+        Duration::from_millis(200)
+    ));
 }
 
 #[test]
@@ -152,7 +155,7 @@ fn removing_an_account_drops_the_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = setup(dir.path());
     hibernate::seal(&cfg).unwrap();
-    hibernate::forget(&cfg);
+    hibernate::forget(&FakeRunner::new(), &cfg);
     assert!(!mark_exists(&cfg));
     assert!(!avd_dir(&cfg).join("snapshots").join("riotdroid").exists());
     assert_eq!(hibernate::take(&cfg), Boot::Cold);
@@ -235,4 +238,44 @@ fn ctrl_c_and_stop_do_not_save() {
         !r.calls().iter().any(|(_, a)| a.iter().any(|s| s == "save")),
         "arrêter l'émulateur ne l'enregistre pas"
     );
+}
+
+/// Les ports font partie des arguments de l'émulateur, donc de l'empreinte.
+#[test]
+fn changed_ports_boot_cold() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(dir.path());
+    hibernate::seal(&cfg).unwrap();
+    let ports = Config {
+        grpc_port: 9000,
+        ..cfg
+    };
+    assert_eq!(hibernate::take(&ports), Boot::Cold);
+}
+
+/// Case décochée : l'instantané ne garde pas des gigaoctets pour rien.
+#[test]
+fn unticking_frees_the_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        veille: false,
+        ..setup(dir.path())
+    };
+    assert_eq!(hibernate::take(&cfg), Boot::Cold);
+    assert!(!avd_dir(&cfg).join("snapshots").join("riotdroid").exists());
+}
+
+/// L'instantané garde aussi le disque : l'émulateur doit l'effacer lui-même.
+#[test]
+fn forgetting_asks_the_emulator_to_delete_the_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(dir.path());
+    let r = FakeRunner::new();
+    r.expect(
+        "adb.exe",
+        &["snapshot", "delete", "riotdroid"],
+        out(0, "OK\n"),
+    );
+    hibernate::forget(&r, &cfg);
+    assert_eq!(r.calls().len(), 1);
 }
