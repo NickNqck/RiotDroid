@@ -158,6 +158,18 @@ impl Advanced {
         }
     }
 
+    /// Le texte saisi dans un champ, pour que la fenêtre l'édite champ par champ.
+    pub fn text_mut(&mut self, field: Field) -> &mut String {
+        match field {
+            Field::SdkDir => &mut self.sdk_dir,
+            Field::BootTimeout => &mut self.boot_timeout,
+            Field::ConsolePort => &mut self.console_port,
+            Field::GrpcPort => &mut self.grpc_port,
+            Field::AvdName => &mut self.avd_name,
+            Field::Package => &mut self.package,
+        }
+    }
+
     fn text(&self, field: Field) -> &str {
         match field {
             Field::SdkDir => self.sdk_dir.trim(),

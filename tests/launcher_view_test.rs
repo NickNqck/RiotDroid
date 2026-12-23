@@ -811,6 +811,26 @@ fn advanced_error_is_under_its_field_and_blocks_saving() {
 }
 
 #[test]
+fn advanced_error_is_right_under_its_field() {
+    let mut model = model();
+    model.advanced = riotdroid::config_edit::Advanced::from_config(&Config::default());
+    model.advanced.boot_timeout = "5".into();
+    let mut h = sized(TALL, model);
+    click(&mut h, SETTINGS);
+    click(&mut h, "Avancé");
+    let field = h
+        .get_by_label("Attente maximale du démarrage (secondes)")
+        .rect();
+    let error = h.get_by_label("De 30 à 1800 secondes.").rect();
+    let next = h.get_by_label("Port de l'émulateur").rect();
+    assert!(field.max.y <= error.min.y, "l'erreur est sous le champ");
+    assert!(
+        error.max.y <= next.min.y,
+        "l'erreur est au-dessus du champ suivant"
+    );
+}
+
+#[test]
 fn account_menu_offers_rename_and_shortcut() {
     let mut h = harness(model());
     click(&mut h, "Menu de Test");

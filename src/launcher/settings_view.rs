@@ -255,35 +255,22 @@ fn advanced(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
             let mut adv = model.advanced.clone();
             let mut edited = false;
             let rows = [
-                (Field::SdkDir, "Dossier d'Android", &mut adv.sdk_dir),
+                (Field::SdkDir, "Dossier d'Android"),
                 (
                     Field::BootTimeout,
                     "Attente maximale du démarrage (secondes)",
-                    &mut adv.boot_timeout,
                 ),
-                (
-                    Field::ConsolePort,
-                    "Port de l'émulateur",
-                    &mut adv.console_port,
-                ),
-                (
-                    Field::GrpcPort,
-                    "Port de l'image (gRPC)",
-                    &mut adv.grpc_port,
-                ),
-                (
-                    Field::AvdName,
-                    "Nom de l'appareil Android",
-                    &mut adv.avd_name,
-                ),
-                (Field::Package, "Nom de l'application", &mut adv.package),
+                (Field::ConsolePort, "Port de l'émulateur"),
+                (Field::GrpcPort, "Port de l'image (gRPC)"),
+                (Field::AvdName, "Nom de l'appareil Android"),
+                (Field::Package, "Nom de l'application"),
             ];
-            let mut fields = Vec::new();
-            for (field, label, text) in rows {
+            let mut valid = true;
+            for (field, label) in rows {
                 let name = ui.label(label);
                 ui.add_enabled_ui(blocked.is_none(), |ui| {
                     let input = ui
-                        .add(TextEdit::singleline(text).desired_width(f32::INFINITY))
+                        .add(TextEdit::singleline(adv.text_mut(field)).desired_width(f32::INFINITY))
                         .labelled_by(name.id);
                     edited |= input.changed();
                 });
@@ -294,11 +281,8 @@ fn advanced(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
                         }
                     });
                 }
-                fields.push(field);
-            }
-            // Les erreurs suivent la saisie en cours, pas la dernière enregistrée.
-            let mut valid = true;
-            for field in fields {
+                // L'erreur suit la saisie en cours, pas la dernière enregistrée,
+                // et se dessine juste sous son champ.
                 if let Some(error) = adv.error(field) {
                     valid = false;
                     ui.colored_label(RED, error);
