@@ -5,6 +5,7 @@ use crate::config::Config;
 use crate::emulator::{adb, serial};
 use crate::runner::{CommandRunner, Output};
 use anyhow::bail;
+use std::time::{Duration, Instant};
 
 /// Erreur quand Riot Mobile n'est pas installée dans l'émulateur.
 pub const NOT_INSTALLED: &str = "Riot Mobile n'est pas installé dans l'émulateur. Télécharge-le (.apk, .xapk ou .apkm) puis lance `riotdroid install <fichier>`.";
@@ -39,6 +40,11 @@ pub(crate) fn remember_refusal(cfg: &Config, error: &anyhow::Error) {
     }
 }
 
+/// Attente maximale d'Internet dans Android avant de lancer Riot Mobile. Au-delà
+/// (PC hors ligne), il est lancé quand même et le dit lui-même.
+pub const NETWORK_WAIT: Duration = Duration::from_secs(15);
+const NETWORK_PAUSE: Duration = Duration::from_millis(500);
+
 fn check(what: &str, o: &Output) -> anyhow::Result<()> {
     if o.status != 0 {
         bail!("{what} a échoué (code {}) : {}", o.status, o.stderr.trim());
@@ -67,12 +73,75 @@ pub fn is_installed(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<bool>
     Ok(o.stdout.lines().any(|l| l.trim() == wanted))
 }
 
-/// Lance Riot Mobile si elle est installée, sinon erreur `NOT_INSTALLED`.
-pub fn launch(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
+/// Lit `dumpsys connectivity` : vrai si le réseau par défaut d'Android a Internet
+/// (capacité `VALIDATED`). `None` si la réponse n'est pas celle attendue.
+pub fn parse_online(dump: &str) -> Option<bool> {
+    let mut lines = dump.lines().map(str::trim);
+    let network = lines.find_map(|l| l.strip_prefix("Active default network:"))?;
+    // Le même texte existe ailleurs dans la ligne (`IS_VALIDATED`,
+    // `EVER_VALIDATED`) et dans le journal des anciens réseaux, plus bas.
+    let agent = format!("NetworkAgentInfo{{network{{{}}}", network.trim());
+    Some(lines.any(|l| {
+        l.starts_with(&agent)
+            && l.split_once(" Capabilities: ")
+                .and_then(|(_, rest)| rest.split_whitespace().next())
+                .is_some_and(|caps| caps.split('&').any(|cap| cap == "VALIDATED"))
+    }))
+}
+
+/// Attend qu'Android ait Internet : juste après son démarrage il se dit prêt
+/// plusieurs secondes avant, et Riot Mobile annoncerait une absence d'Internet.
+/// S'arrête à `NETWORK_WAIT`, si `closed`, ou si l'état du réseau est illisible.
+fn wait_online(
+    r: &dyn CommandRunner,
+    cfg: &Config,
+    closed: &dyn Fn() -> bool,
+    sleep: &dyn Fn(Duration),
+    now: &dyn Fn() -> Instant,
+) {
+    let serial = serial(cfg);
+    let deadline = now() + NETWORK_WAIT;
+    loop {
+        let online = match adb(r, cfg, &["-s", &serial, "shell", "dumpsys", "connectivity"]) {
+            Ok(o) if o.status == 0 => parse_online(&o.stdout),
+            // adb répond mal : pas encore prêt.
+            Ok(_) => Some(false),
+            Err(_) => None,
+        };
+        if online != Some(false) || now() >= deadline || closed() {
+            return;
+        }
+        sleep(NETWORK_PAUSE);
+    }
+}
+
+/// Lance Riot Mobile si elle est installée, sinon erreur `NOT_INSTALLED`, dès
+/// qu'Android a Internet. Rien n'est lancé si `closed` (fenêtre fermée) le dit
+/// pendant cette attente.
+pub fn launch(
+    r: &dyn CommandRunner,
+    cfg: &Config,
+    closed: &dyn Fn() -> bool,
+) -> anyhow::Result<()> {
+    launch_with(r, cfg, closed, &std::thread::sleep, &Instant::now)
+}
+
+/// Comme `launch`, avec l'horloge fournie.
+pub fn launch_with(
+    r: &dyn CommandRunner,
+    cfg: &Config,
+    closed: &dyn Fn() -> bool,
+    sleep: &dyn Fn(Duration),
+    now: &dyn Fn() -> Instant,
+) -> anyhow::Result<()> {
     let installed = is_installed(r, cfg)?;
     remember(cfg, installed);
     if !installed {
         bail!("{NOT_INSTALLED}");
+    }
+    wait_online(r, cfg, closed, sleep, now);
+    if closed() {
+        return Ok(());
     }
     let serial = serial(cfg);
     let o = adb(
