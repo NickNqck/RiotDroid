@@ -6,7 +6,8 @@
 //! lui, il ne prouve rien.
 //!
 //! Demande : `RIOTDROID 1 <jeton>`, puis `compte` ou `nouveau`, puis le nom,
-//! une ligne chacun. Réponse : `RIOTDROID OK` ou `RIOTDROID FERMETURE`.
+//! une ligne chacun ; ou `RIOTDROID 1 <jeton>` puis `fermer` (la fenêtre se ferme).
+//! Réponse : `RIOTDROID OK` ou `RIOTDROID FERMETURE`.
 
 use crate::accounts::{accounts_path, validate_name, Account};
 use crate::menu::Selection;
@@ -96,6 +97,8 @@ pub struct Inbox {
     /// Tenu aussi pendant qu'une demande est acceptée : après la fermeture,
     /// aucune ne peut plus arriver. Se prend après `requests`, jamais avant.
     closed: Arc<Mutex<bool>>,
+    /// Levé par `fermer` : la fenêtre doit se fermer.
+    close_asked: Arc<AtomicBool>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -103,6 +106,11 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Inbox {
+    /// Vrai une fois qu'un `riotdroid fermer` valide a été reçu.
+    pub fn close_asked(&self) -> bool {
+        self.close_asked.load(Ordering::SeqCst)
+    }
+
     /// Attend une demande et rend la plus récente ; `None` une fois la boîte
     /// fermée ou l'écoute arrêtée.
     pub fn next(&self) -> Option<Selection> {
@@ -260,12 +268,14 @@ impl Instance {
         let inbox = Inbox {
             requests: Arc::new(Mutex::new(receiver)),
             closed: Arc::new(Mutex::new(false)),
+            close_asked: Arc::new(AtomicBool::new(false)),
         };
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
             let (token, stop) = (token.clone(), stop.clone());
             let closed = inbox.closed.clone();
-            thread::spawn(move || listen(&listener, &token, &sender, &closed, &stop))
+            let close_asked = inbox.close_asked.clone();
+            thread::spawn(move || listen(&listener, &token, &sender, &closed, &close_asked, &stop))
         };
         Ok(Instance {
             inbox,
@@ -312,24 +322,39 @@ fn listen(
     token: &str,
     requests: &Sender<Selection>,
     closed: &Mutex<bool>,
+    close_asked: &AtomicBool,
     stop: &AtomicBool,
 ) {
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
-            Ok((stream, _)) => serve(stream, token, requests, closed),
+            Ok((stream, _)) => serve(stream, token, requests, closed, close_asked),
             Err(_) => thread::sleep(ACCEPT_PAUSE),
         }
     }
 }
 
 /// Répond à une demande ; si elle est invalide, coupe sans répondre.
-fn serve(mut stream: TcpStream, token: &str, requests: &Sender<Selection>, closed: &Mutex<bool>) {
+fn serve(
+    mut stream: TcpStream,
+    token: &str,
+    requests: &Sender<Selection>,
+    closed: &Mutex<bool>,
+    close_asked: &AtomicBool,
+) {
     // Sous Windows, la connexion acceptée hérite du mode non bloquant.
     if stream.set_nonblocking(false).is_err() || stream.set_write_timeout(Some(IO_TIMEOUT)).is_err()
     {
         return;
     }
-    let Some(sel) = read_lines(&mut stream, 3).and_then(|text| parse_request(&text, token)) else {
+    let Some(text) = read_request(&mut stream) else {
+        return;
+    };
+    if parse_close(&text, token) {
+        close_asked.store(true, Ordering::SeqCst);
+        let _ = stream.write_all(REPLY_OK);
+        return;
+    }
+    let Some(sel) = parse_request(&text, token) else {
         return;
     };
     let reply = {
@@ -343,12 +368,25 @@ fn serve(mut stream: TcpStream, token: &str, requests: &Sender<Selection>, close
     let _ = stream.write_all(reply);
 }
 
+/// Lit une demande complète : `fermer` (deux lignes) ou une demande de compte (trois).
+fn read_request(stream: &mut TcpStream) -> Option<String> {
+    read_until(stream, |text| {
+        let lines = text.matches('\n').count();
+        lines >= 3 || (lines >= 2 && text.split('\n').nth(1) == Some("fermer"))
+    })
+}
+
 /// Lit `count` lignes en 2 s et 1024 octets au plus.
 fn read_lines(stream: &mut TcpStream, count: usize) -> Option<String> {
+    read_until(stream, |text| text.matches('\n').count() >= count)
+}
+
+/// Lit jusqu'à ce que `done` soit vrai, en 2 s et 1024 octets au plus.
+fn read_until(stream: &mut TcpStream, done: impl Fn(&str) -> bool) -> Option<String> {
     let deadline = Instant::now() + IO_TIMEOUT;
     let mut buf = [0; MAX_MESSAGE];
     let mut len = 0;
-    while buf[..len].iter().filter(|&&b| b == b'\n').count() < count {
+    while !done(&String::from_utf8_lossy(&buf[..len])) {
         let left = deadline.checked_duration_since(Instant::now())?;
         if len == buf.len() || left.is_zero() {
             return None;
@@ -362,6 +400,17 @@ fn read_lines(stream: &mut TcpStream, count: usize) -> Option<String> {
         }
     }
     String::from_utf8(buf[..len].to_vec()).ok()
+}
+
+/// Vrai si la demande est `fermer` avec le bon jeton.
+fn parse_close(text: &str, token: &str) -> bool {
+    let mut lines = text.split('\n');
+    lines
+        .next()
+        .and_then(|greeting| greeting.strip_prefix(GREETING))
+        .and_then(|rest| rest.strip_prefix(' '))
+        .is_some_and(|t| t == token)
+        && lines.next() == Some("fermer")
 }
 
 fn parse_request(text: &str, token: &str) -> Option<Selection> {
@@ -460,6 +509,20 @@ pub fn join(path: &Path, sel: &Selection, say: &dyn Fn(&str)) -> anyhow::Result<
             say("Un autre RiotDroid ne répond pas encore, un instant…");
         }
         thread::sleep(RETRY_PAUSE);
+    }
+}
+
+/// Demande au RiotDroid ouvert de se fermer (`riotdroid fermer`). Échoue s'il n'est pas là ou ne répond pas.
+pub fn ask_close(path: &Path) -> anyhow::Result<()> {
+    let address = Address::read(path).context("Aucun RiotDroid ouvert.")?;
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, address.port));
+    let mut stream =
+        TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).context("Aucun RiotDroid ouvert.")?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    stream.write_all(format!("{GREETING} {}\nfermer\n", address.token).as_bytes())?;
+    match read_lines(&mut stream, 1).as_deref() {
+        Some("RIOTDROID OK\n") => Ok(()),
+        _ => bail!("Le RiotDroid ouvert n'a pas accepté la demande."),
     }
 }
 

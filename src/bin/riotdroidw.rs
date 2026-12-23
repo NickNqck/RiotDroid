@@ -499,6 +499,9 @@ mod app {
             self.follow_warm();
             self.follow_outside_work();
             self.model.set_facts(self.paths.facts(self.camera));
+            if let Some(effect) = self.model.due_reopen() {
+                self.execute(effect, ctx);
+            }
             self.read_at = Instant::now();
             if updated && self.relaunch() {
                 return true;

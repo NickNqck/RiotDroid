@@ -114,6 +114,7 @@ pub fn launch(request: &Request, file: Option<&Path>) -> Launch {
         Request::CameraRemove => vec!["camera".into(), "desinstaller".into()],
         Request::Stop => vec!["stop".into()],
         Request::Doctor => vec!["doctor".into()],
+        Request::Restart(_) => vec!["fermer".into()],
     };
     Launch {
         args,

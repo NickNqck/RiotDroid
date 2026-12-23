@@ -398,3 +398,24 @@ fn is_open_follows_the_lock() {
     // Le verrou n'est pas gardé.
     Instance::start(&path).unwrap();
 }
+
+#[test]
+fn close_request_is_accepted_with_the_token() {
+    let (_dir, path, instance) = start();
+    ask_close(&path).unwrap();
+    assert!(instance.inbox.close_asked());
+}
+
+#[test]
+fn close_request_with_wrong_token_is_ignored() {
+    let (_dir, _path, instance) = start();
+    let request = b"RIOTDROID 1 00000000000000000000000000000000\nfermer\n";
+    assert_eq!(raw(instance.addr(), request), b"");
+    assert!(!instance.inbox.close_asked());
+}
+
+#[test]
+fn close_request_without_instance_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(ask_close(&dir.path().join("instance.toml")).is_err());
+}

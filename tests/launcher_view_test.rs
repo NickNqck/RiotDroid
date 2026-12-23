@@ -831,6 +831,26 @@ fn advanced_error_is_right_under_its_field() {
 }
 
 #[test]
+fn restart_button_only_with_a_pending_restart_change() {
+    let mut model = Model::new(open_on(&["Test"], "Test"));
+    model.handle(Event::ShowSettings);
+    let mut h = sized(TALL, model);
+    assert!(!shows(&h, "Redémarrer Android maintenant"));
+    click(&mut h, "Avancé");
+    h.state_mut()
+        .model
+        .handle(Event::Change(riotdroid::config_edit::Change::Gpu(
+            "swiftshader_indirect".into(),
+        )));
+    h.run();
+    assert!(shows(&h, "Redémarrer Android maintenant"));
+    assert!(shows(
+        &h,
+        "Ces changements s'appliqueront au prochain démarrage de Riot Mobile."
+    ));
+}
+
+#[test]
 fn account_menu_offers_rename_and_shortcut() {
     let mut h = harness(model());
     click(&mut h, "Menu de Test");

@@ -95,6 +95,9 @@ enum Command {
     Start,
     /// Arrête l'émulateur
     Stop,
+    /// Ferme la fenêtre de Riot Mobile ouverte (c'est ce qu'utilise « Redémarrer Android »)
+    #[command(hide = true)]
+    Fermer,
     /// Démarre et affiche Riot Mobile (commande par défaut)
     Run,
     /// Démarre Android à l'avance (c'est ce qu'utilise la fenêtre des comptes)
@@ -432,6 +435,20 @@ fn start() -> i32 {
             println!("Émulateur déjà démarré.");
             0
         }
+        Err(e) => {
+            eprintln!("✘ {e:#}");
+            1
+        }
+    }
+}
+
+fn fermer() -> i32 {
+    let Some(path) = riotdroid::instance::instance_path() else {
+        eprintln!("✘ Aucun RiotDroid ouvert.");
+        return 1;
+    };
+    match riotdroid::instance::ask_close(&path) {
+        Ok(()) => 0,
         Err(e) => {
             eprintln!("✘ {e:#}");
             1
@@ -989,6 +1006,7 @@ fn main() {
         } => rename_account(&ancien, &nouveau),
         Command::Start => start(),
         Command::Stop => stop(),
+        Command::Fermer => fermer(),
         Command::Run => {
             let choice = match (&cli.compte, &cli.nouveau) {
                 (Some(name), _) => Choice::Named(name),

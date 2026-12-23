@@ -1001,6 +1001,57 @@ fn only_restart_changes_restart_android() {
 }
 
 #[test]
+fn restart_is_offered_only_with_a_pending_restart_change() {
+    let mut model = Model::new(with_state(Phase::Open, Some("Test"), None));
+    model.handle(Event::ShowSettings);
+    assert_eq!(model.handle(Event::RestartNow), None, "rien à appliquer");
+    model.handle(Event::Change(Change::Gpu("swiftshader_indirect".into())));
+    assert_eq!(
+        model.handle(Event::RestartNow),
+        Some(Effect::Run(Request::Restart("Test".into())))
+    );
+}
+
+#[test]
+fn restart_closes_then_reopens_the_same_account() {
+    let mut model = Model::new(with_state(Phase::Open, Some("Test"), None));
+    model.handle(Event::ShowSettings);
+    model.handle(Event::Change(Change::Gpu("swiftshader_indirect".into())));
+    let request = Request::Restart("Test".into());
+    model.handle(Event::RestartNow);
+    model.started(request.clone());
+    model.finished(&request, 0, "");
+    assert_eq!(model.due_reopen(), None, "Riot Mobile est encore ouvert");
+    model.set_facts(Facts {
+        state: None,
+        ..with_state(Phase::Open, None, None)
+    });
+    assert_eq!(
+        model.due_reopen(),
+        Some(Effect::Run(Request::Open("Test".into())))
+    );
+    assert_eq!(model.due_reopen(), None, "une seule réouverture");
+}
+
+#[test]
+fn account_opened_elsewhere_cancels_the_reopening() {
+    let mut model = Model::new(with_state(Phase::Open, Some("Test"), None));
+    model.handle(Event::ShowSettings);
+    model.handle(Event::Change(Change::Gpu("swiftshader_indirect".into())));
+    let request = Request::Restart("Test".into());
+    model.handle(Event::RestartNow);
+    model.started(request.clone());
+    model.finished(&request, 0, "");
+    model.set_facts(with_state(Phase::Open, Some("Test2"), None));
+    assert_eq!(model.due_reopen(), None);
+    model.set_facts(Facts {
+        state: None,
+        ..with_state(Phase::Open, None, None)
+    });
+    assert_eq!(model.due_reopen(), None, "l'annulation tient");
+}
+
+#[test]
 fn advanced_is_blocked_while_open() {
     let mut model = Model::new(with_state(Phase::Open, Some("Test"), None));
     model.handle(Event::ShowSettings);

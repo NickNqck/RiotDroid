@@ -43,6 +43,7 @@ fn body(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
             android(ui, model, cfg, events);
             riotdroid(ui, model, cfg, events);
             advanced(ui, model, events);
+            restart_now(ui, model, events);
         }
         Err(error) => broken_config(ui, model, error, events),
     }
@@ -232,6 +233,20 @@ fn riotdroid(ui: &mut Ui, model: &Model, cfg: &crate::config::Config, events: &m
         if gated(ui, model, &Request::Uninstall, uninstall).clicked() {
             events.push(Event::Uninstall);
         }
+    }
+}
+
+/// Ce qui attend Android : la phrase des changements et « Redémarrer Android maintenant ».
+fn restart_now(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
+    if let Some(note) = model.change_note() {
+        ui.label(RichText::new(note).color(SECONDARY));
+    }
+    if model.can_restart_now() {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Redémarrer Android maintenant").clicked() {
+                events.push(Event::RestartNow);
+            }
+        });
     }
 }
 

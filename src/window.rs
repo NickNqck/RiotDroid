@@ -431,6 +431,9 @@ impl WindowScreen {
         let flip = Arc::new(AtomicBool::new(cfg.flip_frames));
         let live_stop = Arc::new(AtomicBool::new(false));
         follow_config(cfg, Arc::clone(&flip), Arc::clone(&live_stop));
+        if let Some(inbox) = &inbox {
+            follow_close(inbox.clone(), self.proxy.clone(), Arc::clone(&live_stop));
+        }
         let link = Link {
             port: cfg.grpc_port,
             flip,
@@ -1063,6 +1066,21 @@ impl ApplicationHandler<UserEvent> for WindowApp {
             _ => {}
         }
     }
+}
+
+/// Ferme la fenêtre dès qu'un `riotdroid fermer` valide arrive : comme la croix, donc Android s'arrête proprement.
+fn follow_close(inbox: Inbox, proxy: EventLoopProxy<UserEvent>, stop: Arc<AtomicBool>) {
+    let _ = std::thread::Builder::new()
+        .name("riotdroid-fermer".to_string())
+        .spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                if inbox.close_asked() {
+                    let _ = proxy.send_event(UserEvent::Close);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        });
 }
 
 /// Relit `config.toml` toutes les 500 ms pendant la session : l'image retournée et la zone filmée

@@ -62,6 +62,8 @@ pub enum Request {
     Stop,
     /// Vérifier la machine.
     Doctor,
+    /// Fermer Riot Mobile proprement (`riotdroid fermer`), pour rouvrir le compte.
+    Restart(String),
 }
 
 impl Request {
@@ -185,6 +187,8 @@ pub enum Event {
     CameraRemove,
     Stop,
     Doctor,
+    /// Fermer Riot Mobile, puis le rouvrir, pour appliquer un réglage.
+    RestartNow,
     SearchUpdate,
 }
 
@@ -283,6 +287,8 @@ pub struct Model {
     pub search: Search,
     /// Un réglage qui ne vaut qu'au prochain démarrage d'Android a changé.
     config_changed: bool,
+    /// Compte à rouvrir une fois Riot Mobile fermé (« Redémarrer Android maintenant »).
+    reopen: Option<String>,
     /// Un réglage attend le prochain démarrage (Riot Mobile ou Android).
     config_waiting: bool,
 }
@@ -318,6 +324,7 @@ impl Model {
             running: Vec::new(),
             clicked: None,
             pending: None,
+            reopen: None,
             last_open: None,
             seen: old_failure,
             reported: None,
@@ -557,6 +564,14 @@ impl Model {
             Event::Shortcut(name) => self.run(Request::Shortcut(name)),
             Event::CameraRemove => self.run(Request::CameraRemove),
             Event::Stop => self.run(Request::Stop),
+            Event::RestartNow => {
+                if !self.config_changed {
+                    return None;
+                }
+                let account = self.open_account()?;
+                self.reopen = Some(account.clone());
+                self.run(Request::Restart(account))
+            }
             Event::Doctor => self.run(Request::Doctor),
             Event::SearchUpdate => {
                 if self.search == Search::Running {
@@ -642,6 +657,9 @@ impl Model {
             self.report(output);
             return;
         }
+        if matches!(request, Request::Restart(_)) && code != 0 {
+            self.reopen = None;
+        }
         if matches!(request, Request::Shortcut(_)) && code == 0 {
             self.notice = Some(Notice {
                 text: "Le raccourci est sur le bureau.".to_string(),
@@ -718,6 +736,46 @@ impl Model {
     }
 
     /// Vrai si Riot Mobile est ouvert, s'ouvre ou va s'ouvrir.
+    /// Le compte ouvert dans Riot Mobile, s'il y en a un.
+    fn open_account(&self) -> Option<String> {
+        self.riot_open()
+            .then(|| self.facts.state.as_ref()?.account.clone())
+            .flatten()
+    }
+
+    /// Vrai si « Redémarrer Android maintenant » doit être proposé : un réglage l'attend
+    /// et un compte est ouvert.
+    pub fn can_restart_now(&self) -> bool {
+        self.config_changed
+            && self.open_account().is_some()
+            && !self
+                .running
+                .iter()
+                .any(|r| matches!(r, Request::Restart(_)))
+    }
+
+    /// Une fois Riot Mobile fermé, rend la demande de le rouvrir (une seule fois). Annulée si
+    /// un autre compte est ouvert entre-temps.
+    pub fn due_reopen(&mut self) -> Option<Effect> {
+        let name = self.reopen.clone()?;
+        if let Some(open) = self.open_account() {
+            if !same_name(&open, &name) {
+                self.reopen = None;
+            }
+            return None;
+        }
+        if self.riot_open()
+            || self
+                .running
+                .iter()
+                .any(|r| matches!(r, Request::Restart(_)))
+        {
+            return None;
+        }
+        self.reopen = None;
+        self.run(Request::Open(name))
+    }
+
     fn riot_open(&self) -> bool {
         self.facts
             .state
@@ -833,7 +891,8 @@ impl Model {
         if self.facts.needs_setup && *request != Request::Setup && !uninstall {
             return Some(NO_ANDROID);
         }
-        (self.riot_open() && request.opens().is_none()).then_some(CLOSE_FIRST)
+        let restart = matches!(request, Request::Restart(_));
+        (self.riot_open() && request.opens().is_none() && !restart).then_some(CLOSE_FIRST)
     }
 
     /// Une demande « à côté » n'attend que sa propre fin.
@@ -895,6 +954,7 @@ impl Model {
             Request::Rename { account, .. } => format!("Renommage de « {account} »…"),
             Request::CameraRemove => "Réponds à la demande de Windows pour la caméra.".to_string(),
             Request::Stop => "Arrêt d'Android…".to_string(),
+            Request::Restart(_) => "Fermeture de Riot Mobile pour redémarrer Android…".to_string(),
             Request::Open(_) | Request::Create(_) | Request::Shortcut(_) | Request::Doctor => {
                 return None
             }

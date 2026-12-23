@@ -385,4 +385,8 @@ fn new_requests_have_their_command() {
         parts(launch(&Request::Doctor, None)),
         expected(&["doctor"], None, false)
     );
+    assert_eq!(
+        parts(launch(&Request::Restart("Test".into()), None)),
+        expected(&["fermer"], None, false)
+    );
 }
