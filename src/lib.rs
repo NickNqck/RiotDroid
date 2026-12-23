@@ -20,6 +20,7 @@ pub mod installation;
 pub mod instance;
 pub mod java;
 pub mod launcher;
+pub mod live;
 pub mod loader;
 pub mod menu;
 pub mod preload;

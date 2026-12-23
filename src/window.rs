@@ -7,7 +7,7 @@
 //! Un dernier thread suit les comptes demandés par les autres RiotDroid.
 
 use crate::accounts::Account;
-use crate::config::Config;
+use crate::config::{default_config_path, Config};
 use crate::grpc::{flip_rows, Emu, Frame};
 use crate::input::{fit, is_paste, paste_text, Action, InputState, Viewport};
 use crate::instance::Inbox;
@@ -428,9 +428,12 @@ impl WindowScreen {
             session.actions = Some(action_tx);
         }
         self.send(UserEvent::Open(cfg.account_name.clone()));
+        let flip = Arc::new(AtomicBool::new(cfg.flip_frames));
+        let live_stop = Arc::new(AtomicBool::new(false));
+        follow_config(cfg, Arc::clone(&flip), Arc::clone(&live_stop));
         let link = Link {
             port: cfg.grpc_port,
-            flip: cfg.flip_frames,
+            flip,
             shared: Arc::clone(&self.shared),
             proxy: self.proxy.clone(),
         };
@@ -457,6 +460,7 @@ impl WindowScreen {
         }
         // Sinon le thread est abandonné : il s'arrêtera avec le processus.
 
+        live_stop.store(true, Ordering::Relaxed);
         // Un changement de compte en cours se termine avant l'arrêt d'Android.
         if let Some(thread) = accounts_thread {
             wait_until(&thread, Instant::now() + SWITCH_WAIT);
@@ -583,7 +587,8 @@ pub fn with_window<T: Send>(
 /// Ce dont le thread gRPC a besoin pour parler à la fenêtre.
 struct Link {
     port: u16,
-    flip: bool,
+    /// Lu à chaque image : « Retourner les images » se change pendant la session.
+    flip: Arc<AtomicBool>,
     shared: Arc<Shared>,
     proxy: EventLoopProxy<UserEvent>,
 }
@@ -642,7 +647,7 @@ async fn session(
     let frames = async {
         while let Some(item) = stream.next().await {
             let mut frame = item?;
-            if link.flip {
+            if link.flip.load(Ordering::Relaxed) {
                 flip_rows(&mut frame);
             }
             // Verrou relâché avant tout `.await`.
@@ -1058,6 +1063,23 @@ impl ApplicationHandler<UserEvent> for WindowApp {
             _ => {}
         }
     }
+}
+
+/// Relit `config.toml` toutes les 500 ms pendant la session : l'image retournée et la zone filmée
+/// changent aussitôt. S'arrête quand `stop` est levé.
+fn follow_config(cfg: &Config, flip: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
+    let mut watcher = crate::live::Watcher::new(default_config_path(), cfg.clone());
+    let _ = std::thread::Builder::new()
+        .name("riotdroid-live".to_string())
+        .spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(500));
+                if let Some(next) = watcher.poll() {
+                    flip.store(next.flip_frames, Ordering::Relaxed);
+                    crate::camera::set_zone(next.camera_zone);
+                }
+            }
+        });
 }
 
 #[cfg(test)]

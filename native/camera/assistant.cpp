@@ -1,6 +1,7 @@
 // Assistant de la webcam, lancé par RiotDroid.
 //   riotdroid-camera.exe --zone <200..1000> : crée la webcam, filme la zone autour de la souris et affiche le
 //     cadre pendant qu'une application utilise la webcam ; s'arrête quand son entrée standard se ferme.
+//     Une ligne « ZONE <n> » sur son entrée standard change la zone filmée sans la relancer.
 //     Écrit « PRET » ou « ERREUR <texte> » (UTF-8) sur sa sortie standard.
 //   riotdroid-camera.exe --preparer-dossier : crée le dossier d'échange et ses droits (administrateur).
 #include "mf_manquant.h"
@@ -8,6 +9,7 @@
 #include <sddl.h>
 #include <shlobj.h>
 
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +24,7 @@ constexpr DWORD kPeriodeMs = 33;
 constexpr COLORREF kVert = RGB(0x00, 0xC8, 0x53);
 
 static HANDLE g_arret = nullptr;  // signalé quand il faut s'arrêter
+static std::atomic<int> g_zone{400};  // zone filmée, changée en direct par « ZONE <n> »
 
 // ---------------------------------------------------------------- messages
 
@@ -423,7 +426,7 @@ class Capture {
 
 // Une image, si une application utilise la webcam. Le cadre est affiché avant toute capture : pas de cadre,
 // pas de capture.
-static void filmer(void* base, int cote_zone, Cadre& cadre, Capture& capture, std::vector<uint8_t>& nv12) {
+static void filmer(void* base, Cadre& cadre, Capture& capture, std::vector<uint8_t>& nv12) {
     POINT souris;
     MONITORINFO ecran = {};
     ecran.cbSize = sizeof ecran;
@@ -436,7 +439,7 @@ static void filmer(void* base, int cote_zone, Cadre& cadre, Capture& capture, st
     const RECT& e = ecran.rcMonitor;
     const Rect zone = zone_pour(souris.x, souris.y, {static_cast<int>(e.left), static_cast<int>(e.top),
                                                      static_cast<int>(e.right - e.left), static_cast<int>(e.bottom - e.top)},
-                                cote_zone);
+                                g_zone.load());
     if (zone.l <= 0 || !cadre.montrer(zone)) {
         cadre.cacher();
         return;
@@ -449,7 +452,7 @@ static void filmer(void* base, int cote_zone, Cadre& cadre, Capture& capture, st
     ecrire_image(base, nv12.data(), cote, GetTickCount64());
 }
 
-static void boucle(void* base, int cote_zone, Cadre& cadre) {
+static void boucle(void* base, Cadre& cadre) {
     Capture capture;
     std::vector<uint8_t> nv12(kTailleImage);
     HANDLE minuterie = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
@@ -464,16 +467,38 @@ static void boucle(void* base, int cote_zone, Cadre& cadre) {
         if (r == WAIT_OBJECT_0 || r == WAIT_FAILED) break;
         MSG m;
         while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
-        if (r == WAIT_TIMEOUT || (minutee && r == WAIT_OBJECT_0 + 1)) filmer(base, cote_zone, cadre, capture, nv12);
+        if (r == WAIT_TIMEOUT || (minutee && r == WAIT_OBJECT_0 + 1)) filmer(base, cadre, capture, nv12);
     }
     if (minuterie) CloseHandle(minuterie);
 }
 
-// RiotDroid garde notre entrée standard ouverte ; elle se ferme aussi s'il est tué.
+// RiotDroid garde notre entrée standard ouverte : il y écrit « ZONE <n> » quand la zone change, et elle se
+// ferme s'il est tué. Une ligne trop longue est jetée jusqu'à sa fin.
 static DWORD WINAPI surveiller_entree(void* entree) {
-    char ignore[256];
+    constexpr size_t kLigneMax = 64;
+    char octets[256];
+    std::string ligne;
+    bool trop_longue = false;
     DWORD lus;
-    while (ReadFile(entree, ignore, sizeof ignore, &lus, nullptr) && lus > 0) {
+    while (ReadFile(entree, octets, sizeof octets, &lus, nullptr) && lus > 0) {
+        for (DWORD i = 0; i < lus; i++) {
+            const char c = octets[i];
+            if (c == '\n') {
+                if (!trop_longue) {
+                    ligne.push_back(c);
+                    const int zone = lire_zone(ligne);
+                    if (zone > 0) g_zone.store(zone);
+                }
+                ligne.clear();
+                trop_longue = false;
+            } else if (!trop_longue) {
+                ligne.push_back(c);
+                if (ligne.size() > kLigneMax) {
+                    ligne.clear();
+                    trop_longue = true;
+                }
+            }
+        }
     }
     SetEvent(g_arret);
     return 0;
@@ -488,6 +513,7 @@ static BOOL WINAPI signal_console(DWORD type) {
 }
 
 static int servir(int cote_zone) {
+    g_zone.store(cote_zone);
     g_arret = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     // Une lecture en attente bloque tout autre appel sur la même entrée, même GetFileType. Une DLL chargée plus
     // tard qui examine l'entrée standard resterait donc figée : elle ne doit voir que NUL.
@@ -529,7 +555,7 @@ static int servir(int cote_zone) {
             ligne("ERREUR Cadre de la caméra impossible à créer (0x%08lX).", code(HRESULT_FROM_WIN32(erreur)));
         } else if (webcam.creer()) {
             ligne("PRET");
-            boucle(fichier.base(), cote_zone, cadre);
+            boucle(fichier.base(), cadre);
             sortie = 0;
         }
     }

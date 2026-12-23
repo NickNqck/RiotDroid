@@ -26,6 +26,17 @@ static bool tous(const uint8_t* p, size_t n, uint8_t valeur) {
 }
 
 // ---------------------------------------------------------------- zone
+// La zone demandée en direct : une ligne « ZONE <n> » complète, entre 200 et 1000 ; sinon refusée (-1).
+static void zone_lue_par_ligne() {
+    VERIFIE(lire_zone("ZONE 600\n") == 600);
+    VERIFIE(lire_zone("ZONE 200\n") == 200);
+    VERIFIE(lire_zone("ZONE 5\n") == -1);
+    VERIFIE(lire_zone("ZONE 1001\n") == -1);
+    VERIFIE(lire_zone("x\n") == -1);
+    VERIFIE(lire_zone("ZONE 600") == -1);
+    VERIFIE(lire_zone("ZONE \n") == -1);
+}
+
 static void zone_au_centre() {
     Rect z = zone_pour(960, 540, {0, 0, 1920, 1080}, 400);
     VERIFIE(z.x == 760 && z.y == 340 && z.l == 400 && z.h == 400);
@@ -314,5 +325,6 @@ int main() {
     ecriture_refuse_cote_invalide();
     lecture_concurrente();
     demande_delai();
+    zone_lue_par_ligne();
     std::puts("Tous les tests passent.");
 }

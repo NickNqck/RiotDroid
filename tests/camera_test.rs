@@ -237,3 +237,14 @@ fn listing_error_gives_its_cause() {
     assert!(!text.contains("camera installer"), "{text}");
     assert_eq!(waited.get(), Duration::from_secs(5));
 }
+
+#[test]
+fn zone_is_sent_to_the_helper() {
+    let mut out = Vec::new();
+    riotdroid::camera::send_zone(&mut out, 600).unwrap();
+    assert_eq!(out, b"ZONE 600\n");
+
+    let mut out = Vec::new();
+    riotdroid::camera::send_zone(&mut out, 50).unwrap();
+    assert_eq!(out, b"ZONE 200\n");
+}

@@ -8,9 +8,9 @@ use crate::runner::{CommandRunner, Output};
 use crate::sdk::SdkPaths;
 use crate::setup::{env_refs, sdk_env};
 use std::ffi::{OsStr, OsString};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::Child;
+use std::process::{Child, ChildStdin};
 use std::sync::{mpsc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -187,6 +187,23 @@ pub fn wait_ready(out: impl Read + Send + 'static, timeout: Duration) -> Result<
     }
 }
 
+/// Entrée de l'assistant en cours : « ZONE <n> » y change la zone filmée.
+static ZONE_INPUT: Mutex<Option<ChildStdin>> = Mutex::new(None);
+
+/// Change la zone filmée de la caméra active, sans la relancer. Sans caméra, ne fait rien.
+pub fn set_zone(zone: u32) {
+    let mut slot = ZONE_INPUT.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(input) = slot.as_mut() {
+        let _ = send_zone(input, zone);
+    }
+}
+
+/// Écrit « ZONE <n> » (n entre 200 et 1000) puis vide la sortie.
+pub fn send_zone(out: &mut impl Write, zone: u32) -> io::Result<()> {
+    writeln!(out, "ZONE {}", zone.clamp(200, 1000))?;
+    out.flush()
+}
+
 /// Arrête l'assistant : la fermeture de son entrée le lui demande, et il est
 /// tué s'il tourne encore après `wait`.
 pub fn close_helper(mut child: Child, wait: Duration) {
@@ -249,7 +266,15 @@ fn start_camera(
         .spawn_piped(helper, &args)
         .map_err(|e| format!("Caméra impossible à lancer : {e:#}"))?;
     let out = child.stdout.take();
-    register_active_camera(Box::new(move || close_helper(child, CLOSE_WAIT)));
+    *ZONE_INPUT.lock().unwrap_or_else(PoisonError::into_inner) = child.stdin.take();
+    register_active_camera(Box::new(move || {
+        // L'entrée se ferme avant l'attente : l'assistant s'arrête alors seul.
+        ZONE_INPUT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        close_helper(child, CLOSE_WAIT);
+    }));
     let out = out.ok_or(HELPER_SILENT)?;
     wait_ready(out, READY_TIMEOUT)?;
     wait_webcam(r, cfg, sleep, now)
