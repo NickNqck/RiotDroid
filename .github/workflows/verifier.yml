@@ -59,3 +59,15 @@ jobs:
           sudo apt-get install -y wine wine64 nsis gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
           rustup target add x86_64-pc-windows-gnu
       - run: installateur/essai-wine.sh
+      - name: Garder l'installateur essayé, pour l'essayer sur un PC avant une publication
+        run: |
+          compiles=target/x86_64-pc-windows-gnu/release
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          installateur/construire.sh "$compiles/riotdroid.exe" "$compiles/riotdroidw.exe" \
+            "$version" installateur/sortie
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installateur-essai
+          path: installateur/sortie/RiotDroid-Installateur.exe
+          retention-days: 14
+          if-no-files-found: error
