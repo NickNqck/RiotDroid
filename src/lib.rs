@@ -16,6 +16,7 @@ pub mod download;
 pub mod emulator;
 pub mod flow;
 pub mod grpc;
+pub mod hibernate;
 pub mod input;
 pub mod installation;
 pub mod instance;

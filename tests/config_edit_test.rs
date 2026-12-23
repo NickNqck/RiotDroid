@@ -91,6 +91,7 @@ fn every_config_key_can_be_changed() {
         Change::Camera(true),
         Change::CameraZone(400),
         Change::Updates(true),
+        Change::Hibernate(false),
         Change::Gpu("host".into()),
         Change::FlipFrames(false),
         Change::SdkDir(PathBuf::from("C:\\x")),
@@ -194,6 +195,7 @@ fn each_change_knows_when_it_applies() {
     }
     for change in [
         Change::Camera(false),
+        Change::Hibernate(false),
         Change::Gpu("host".into()),
         Change::SdkDir(PathBuf::from(r"C:\Android")),
         Change::ConsolePort(5554),

@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Value};
 
 /// Toutes les clés de `config.toml`, dans l'ordre de `Config`.
-pub const KEYS: [&str; 11] = [
+pub const KEYS: [&str; 12] = [
     "camera",
     "camera_zone",
     "maj",
+    "veille",
     "gpu",
     "flip_frames",
     "sdk_dir",
@@ -28,6 +29,7 @@ pub enum Change {
     Camera(bool),
     CameraZone(u32),
     Updates(bool),
+    Hibernate(bool),
     Gpu(String),
     FlipFrames(bool),
     SdkDir(PathBuf),
@@ -56,6 +58,7 @@ impl Change {
             Change::Camera(_) => "camera",
             Change::CameraZone(_) => "camera_zone",
             Change::Updates(_) => "maj",
+            Change::Hibernate(_) => "veille",
             Change::Gpu(_) => "gpu",
             Change::FlipFrames(_) => "flip_frames",
             Change::SdkDir(_) => "sdk_dir",
@@ -73,6 +76,7 @@ impl Change {
             Change::CameraZone(_) | Change::FlipFrames(_) | Change::Updates(_) => Applies::Now,
             Change::BootTimeout(_) | Change::Package(_) => Applies::NextOpening,
             Change::Camera(_)
+            | Change::Hibernate(_)
             | Change::Gpu(_)
             | Change::SdkDir(_)
             | Change::ConsolePort(_)
@@ -83,7 +87,10 @@ impl Change {
 
     fn value(&self) -> Value {
         match self {
-            Change::Camera(v) | Change::Updates(v) | Change::FlipFrames(v) => Value::from(*v),
+            Change::Camera(v)
+            | Change::Updates(v)
+            | Change::FlipFrames(v)
+            | Change::Hibernate(v) => Value::from(*v),
             Change::CameraZone(v) => Value::from(i64::from(*v)),
             Change::Gpu(v) | Change::AvdName(v) | Change::Package(v) => Value::from(v.as_str()),
             Change::SdkDir(v) => Value::from(v.display().to_string()),

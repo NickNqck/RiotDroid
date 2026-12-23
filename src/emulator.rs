@@ -32,8 +32,15 @@ pub fn log_path(cfg: &Config) -> PathBuf {
     cfg.sdk_dir.join("emulator.log")
 }
 
-/// Arguments de l'émulateur : sans fenêtre, avec l'API gRPC, toujours à froid.
-pub fn emulator_args(cfg: &Config) -> Vec<OsString> {
+/// Comment démarrer Android : à froid, ou en reprenant l'instantané de veille.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Boot {
+    Cold,
+    Resume,
+}
+
+/// Arguments de l'émulateur : sans fenêtre, avec l'API gRPC, et à froid ou repris.
+pub fn emulator_args(cfg: &Config, boot: Boot) -> Vec<OsString> {
     let mut args = vec![
         "-avd".to_string(),
         cfg.avd_name.clone(),
@@ -46,10 +53,20 @@ pub fn emulator_args(cfg: &Config) -> Vec<OsString> {
         "-gpu".to_string(),
         cfg.gpu.clone(),
         "-no-audio".to_string(),
-        // Ni chargé ni enregistré : reprendre un instantané remettrait l'ancien
-        // disque, et les comptes et connexions créés depuis seraient perdus.
-        "-no-snapshot".to_string(),
+        "-feature".to_string(),
+        "-Vulkan".to_string(),
     ];
+    match boot {
+        // Démarrage à froid : aucun instantané chargé.
+        Boot::Cold => args.push("-no-snapshot".to_string()),
+        // Reprise : seul notre instantané est chargé, et rien n'est enregistré à la
+        // sortie. L'enregistrement se fait à la fermeture, et seulement s'il réussit.
+        Boot::Resume => args.extend([
+            "-snapshot".to_string(),
+            crate::hibernate::SNAPSHOT.to_string(),
+            "-no-snapshot-save".to_string(),
+        ]),
+    }
     if let Some(webcam) = &cfg.camera_webcam {
         args.extend([
             "-camera-back".to_string(),
@@ -198,8 +215,29 @@ pub fn start_with(
     if let Err(e) = crate::avd::sync_profile(cfg) {
         eprintln!("⚠ Profil de l'appareil non mis à jour : {e:#}");
     }
+    // La marque de veille est lue ici, une seule fois.
+    let boot = crate::hibernate::take(cfg);
+    match launch_once(r, cfg, boot, sleep, now) {
+        Err(e) if boot == Boot::Resume => {
+            // Une reprise qui échoue : un seul redémarrage à froid, puis on oublie l'instantané.
+            eprintln!("⚠ Reprise d'Android impossible, redémarrage à froid : {e:#}");
+            crate::hibernate::forget(cfg);
+            launch_once(r, cfg, Boot::Cold, sleep, now).map(Some)
+        }
+        first => first.map(Some),
+    }
+}
+
+/// Lance l'émulateur une fois et attend Android ; un échec ne laisse aucun émulateur.
+fn launch_once(
+    r: &dyn CommandRunner,
+    cfg: &Config,
+    boot: Boot,
+    sleep: &dyn Fn(Duration),
+    now: &dyn Fn() -> Instant,
+) -> anyhow::Result<Child> {
     let paths = SdkPaths::new(&cfg.sdk_dir);
-    let args = emulator_args(cfg);
+    let args = emulator_args(cfg, boot);
     let arg_refs: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
     let env_owned = sdk_env(cfg);
     let env = env_refs(&env_owned);
@@ -212,25 +250,28 @@ pub fn start_with(
         wait_or_kill(&mut child);
         return Err(e);
     }
-    Ok(Some(child))
+    Ok(child)
 }
 
-/// Attend la fin du processus jusqu'à `EXIT_WAIT`, puis le tue.
-pub fn wait_or_kill(child: &mut Child) {
-    wait_or_kill_within(child, EXIT_WAIT);
+/// Attend la fin du processus jusqu'à `EXIT_WAIT`, puis le tue. Rend `true` si
+/// le processus s'est arrêté tout seul.
+pub fn wait_or_kill(child: &mut Child) -> bool {
+    wait_or_kill_within(child, EXIT_WAIT)
 }
 
-/// Attend la fin du processus jusqu'à `timeout`, puis le tue.
-pub fn wait_or_kill_within(child: &mut Child, timeout: Duration) {
+/// Attend la fin du processus jusqu'à `timeout`, puis le tue. Rend `true` si
+/// le processus s'est arrêté tout seul.
+pub fn wait_or_kill_within(child: &mut Child, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if !matches!(child.try_wait(), Ok(None)) {
-            return;
+            return true;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     let _ = child.kill();
     let _ = child.wait();
+    false
 }
 
 fn dead_emulator_error(cfg: &Config, code: Option<i32>) -> anyhow::Error {

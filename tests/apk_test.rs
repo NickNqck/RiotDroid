@@ -286,3 +286,33 @@ fn install_compiles_the_app() {
     install(&r, &cfg(), &apk).unwrap();
     assert!(format!("{:?}", r.calls()).contains("compile"));
 }
+
+#[test]
+fn installing_the_app_drops_the_mark() {
+    let tmp = tempfile::tempdir().unwrap();
+    let apk = single_apk(tmp.path());
+    let c = riotdroid::config::Config {
+        sdk_dir: tmp.path().join("sdk"),
+        ..riotdroid::config::Config::default()
+    };
+    let avd = riotdroid::avd::avd_dir(&c);
+    std::fs::create_dir_all(&avd).unwrap();
+    std::fs::write(avd.join("veille.toml"), "fingerprint = \"x\"\n").unwrap();
+    let r = FakeRunner::new();
+    r.expect("adb.exe", &["install-multiple"], out(0, "Success\n", ""));
+    r.expect(
+        "adb.exe",
+        &["pm", "list", "packages", PKG],
+        out(0, &format!("package:{PKG}\n"), ""),
+    );
+    r.expect(
+        "adb.exe",
+        &["cmd", "package", "compile"],
+        out(0, "Success\n", ""),
+    );
+    install(&r, &c, &apk).unwrap();
+    assert!(
+        !avd.join("veille.toml").exists(),
+        "l'appli a changé : pas de reprise"
+    );
+}

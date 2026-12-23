@@ -163,6 +163,13 @@ fn android(ui: &mut Ui, model: &Model, cfg: &crate::config::Config, events: &mut
     {
         events.push(Event::Change(Change::FlipFrames(flip)));
     }
+    let mut veille = cfg.veille;
+    if ui
+        .checkbox(&mut veille, "Mise en veille d'Android")
+        .changed()
+    {
+        events.push(Event::Change(Change::Hibernate(veille)));
+    }
     ui.horizontal_wrapped(|ui| {
         if gated(ui, model, &Request::Stop, Button::new("Éteindre Android")).clicked() {
             events.push(Event::Stop);

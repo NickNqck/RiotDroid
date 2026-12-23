@@ -9,6 +9,7 @@ use crate::avd::{avd_complete, uses_play_store};
 use crate::camera::{self, ActiveCamera};
 use crate::config::Config;
 use crate::emulator;
+use crate::hibernate;
 use crate::menu::{resolve, Selection};
 use crate::prerequis::Ready;
 use crate::runner::CommandRunner;
@@ -148,7 +149,12 @@ pub fn run_all_with(
     }
     // Le garde arrête l'émulateur démarré par RiotDroid à la sortie de la
     // fonction, y compris si la fenêtre panique.
-    let _guard = child.map(|child| EmulatorGuard { r, cfg, child });
+    let mut guard = child.map(|child| EmulatorGuard {
+        r,
+        cfg,
+        child,
+        save: false,
+    });
     // Déclarée après le garde : détruite avant lui.
     let _closing = OnDrop(hooks.closing);
     let Some(sel) = (hooks.choose)() else {
@@ -164,23 +170,52 @@ pub fn run_all_with(
         account_name: Some(account.name),
         ..cfg.clone()
     };
-    app::launch_as(r, cfg, account.user, hooks.closed)
-        .and_then(|()| (hooks.window)(&window_cfg))?;
+    let shown = app::launch_as(r, cfg, account.user, hooks.closed)
+        .and_then(|()| (hooks.window)(&window_cfg));
+    // Seule une fermeture normale de la fenêtre enregistre l'état d'Android.
+    if shown.is_ok() {
+        if let Some(g) = guard.as_mut() {
+            g.save = true;
+        }
+    }
+    shown?;
     Ok(Ready::Continue)
 }
 
-/// Arrête l'émulateur que RiotDroid a démarré quand il est détruit.
+/// Arrête l'émulateur que RiotDroid a démarré quand il est détruit. Si la
+/// fenêtre s'est fermée normalement, enregistre d'abord l'état d'Android.
 struct EmulatorGuard<'a> {
     r: &'a dyn CommandRunner,
     cfg: &'a Config,
     child: Child,
+    save: bool,
 }
 
 impl Drop for EmulatorGuard<'_> {
     fn drop(&mut self) {
+        // Pas d'enregistrement pendant un panic : l'état serait peut-être incohérent.
+        let saved = self.save
+            && !std::thread::panicking()
+            && hibernate::allowed(self.cfg)
+            && self.save_snapshot().is_ok();
         if let Err(e) = emulator::stop(self.r, self.cfg) {
             eprintln!("✘ Arrêt de l'émulateur impossible : {e:#}");
         }
-        emulator::wait_or_kill(&mut self.child);
+        let ended_alone = emulator::wait_or_kill(&mut self.child);
+        // Marqué seulement si l'enregistrement a réussi et si l'émulateur s'est arrêté seul.
+        if saved && ended_alone {
+            if let Err(e) = hibernate::seal(self.cfg) {
+                eprintln!("⚠ Mise en veille non retenue : {e:#}");
+            }
+        }
+    }
+}
+
+impl EmulatorGuard<'_> {
+    /// `sync` puis l'enregistrement de l'instantané, dans cet ordre.
+    fn save_snapshot(&self) -> anyhow::Result<()> {
+        let serial = emulator::serial(self.cfg);
+        let _ = emulator::adb(self.r, self.cfg, &["-s", &serial, "shell", "sync"]);
+        hibernate::save(self.r, self.cfg)
     }
 }

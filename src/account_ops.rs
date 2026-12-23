@@ -162,6 +162,8 @@ pub fn remove_confirmed(
     account: &Account,
     unshortcut: &dyn Fn(&str) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
+    // Les données du compte sortent de l'instantané : la prochaine ouverture démarre à froid.
+    crate::hibernate::forget(cfg);
     let present = owns(&users::list(r, cfg)?, account);
     if present {
         users::remove(r, cfg, account.user)?;

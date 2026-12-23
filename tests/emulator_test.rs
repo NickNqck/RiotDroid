@@ -44,7 +44,7 @@ fn serial_uses_console_port() {
 
 #[test]
 fn args_match_spec() {
-    let a = texts(&emulator_args(&cfg()));
+    let a = texts(&emulator_args(&cfg(), Boot::Cold));
     assert_eq!(
         a,
         [
@@ -59,6 +59,8 @@ fn args_match_spec() {
             "-gpu",
             "host",
             "-no-audio",
+            "-feature",
+            "-Vulkan",
             "-no-snapshot"
         ]
     );
@@ -72,7 +74,7 @@ fn args_follow_config() {
         grpc_port: 8560,
         ..cfg()
     };
-    let a = texts(&emulator_args(&c));
+    let a = texts(&emulator_args(&c, Boot::Cold));
     assert_eq!(&a[..6], ["-avd", "autre", "-port", "5560", "-grpc", "8560"]);
 }
 
@@ -200,7 +202,7 @@ fn free_ports_spawn_emulator_with_log_and_env() {
     let calls = r.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, SdkPaths::new(&c.sdk_dir).emulator);
-    assert_eq!(calls[0].1, emulator_args(&c));
+    assert_eq!(calls[0].1, emulator_args(&c, Boot::Cold));
     let infos = r.spawn_infos();
     assert_eq!(
         infos[0].0.as_deref(),
@@ -434,7 +436,7 @@ fn args_use_configured_gpu() {
         gpu: "swiftshader_indirect".into(),
         ..cfg()
     };
-    let a = texts(&emulator_args(&c));
+    let a = texts(&emulator_args(&c, Boot::Cold));
     let i = a.iter().position(|x| x == "-gpu").unwrap();
     assert_eq!(a[i + 1], "swiftshader_indirect");
 }
@@ -601,14 +603,14 @@ fn stop_runs_when_adb_exists() {
 
 #[test]
 fn args_include_camera_only_when_set() {
-    let none = texts(&emulator_args(&cfg()));
+    let none = texts(&emulator_args(&cfg(), Boot::Cold));
     assert!(!none.contains(&"-camera-back".to_string()));
     assert!(!none.contains(&"-camera-front".to_string()));
     let c = Config {
         camera_webcam: Some("webcam1".to_string()),
         ..cfg()
     };
-    let args = texts(&emulator_args(&c));
+    let args = texts(&emulator_args(&c, Boot::Cold));
     let i = args.iter().position(|a| a == "-camera-back").unwrap();
     assert_eq!(args[i + 1], "webcam1");
     assert_eq!(args[i + 2], "-camera-front");
@@ -618,13 +620,13 @@ fn args_include_camera_only_when_set() {
 
 #[test]
 fn no_snapshot_on_every_start() {
-    let none = texts(&emulator_args(&cfg()));
+    let none = texts(&emulator_args(&cfg(), Boot::Cold));
     assert!(none.contains(&"-no-snapshot".to_string()));
     let with = Config {
         camera_webcam: Some("webcam1".to_string()),
         ..cfg()
     };
-    assert!(texts(&emulator_args(&with)).contains(&"-no-snapshot".to_string()));
+    assert!(texts(&emulator_args(&with, Boot::Cold)).contains(&"-no-snapshot".to_string()));
 }
 
 #[test]

@@ -114,6 +114,8 @@ pub fn install(r: &dyn CommandRunner, cfg: &Config, file: &Path) -> anyhow::Resu
             cfg.package
         );
     }
+    // L'appli a changé : l'instantané de veille ne la contient plus.
+    crate::hibernate::unseal(cfg);
     // Compilation de l'appli : elle démarre plus vite. Un échec ne bloque pas l'installation.
     let serial_id = serial(cfg);
     match adb(

@@ -25,6 +25,8 @@ pub struct Config {
     pub camera_zone: u32,
     /// Cherche une mise à jour de RiotDroid au lancement.
     pub maj: bool,
+    /// Met Android en veille à la fermeture : la prochaine ouverture le reprend au lieu de le redémarrer.
+    pub veille: bool,
     /// Webcam de l'émulateur à utiliser (déterminée à l'exécution, jamais lue du fichier).
     #[serde(skip)]
     pub camera_webcam: Option<String>,
@@ -52,6 +54,7 @@ impl Default for Config {
             camera: true,
             camera_zone: 400,
             maj: true,
+            veille: true,
             camera_webcam: None,
             account_name: None,
         }

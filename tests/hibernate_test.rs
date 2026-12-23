@@ -1,0 +1,238 @@
+//! Mise en veille d'Android : marque, empreinte, reprise unique, enregistrement.
+
+use riotdroid::avd::avd_dir;
+use riotdroid::config::Config;
+use riotdroid::emulator::{emulator_args, start_with, wait_or_kill_within, Boot};
+use riotdroid::hibernate::{self, SAVE_WITHIN};
+use riotdroid::runner::{FakeRunner, Output};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+fn out(status: i32, stdout: &str) -> Output {
+    Output {
+        status,
+        stdout: stdout.to_string(),
+        stderr: String::new(),
+    }
+}
+
+/// Un SDK avec un émulateur récent, une configuration d'appareil et un instantané présent.
+fn setup(dir: &Path) -> Config {
+    let cfg = Config {
+        sdk_dir: dir.join("sdk"),
+        ..Config::default()
+    };
+    std::fs::create_dir_all(cfg.sdk_dir.join("emulator")).unwrap();
+    std::fs::write(
+        cfg.sdk_dir.join("emulator").join("source.properties"),
+        "Pkg.Revision=37.3.10\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(avd_dir(&cfg)).unwrap();
+    std::fs::write(avd_dir(&cfg).join("config.ini"), "hw.ramSize=4096\n").unwrap();
+    std::fs::create_dir_all(avd_dir(&cfg).join("snapshots").join("riotdroid")).unwrap();
+    // Comme au démarrage réel : le profil est déjà à jour avant la fermeture.
+    riotdroid::avd::sync_profile(&cfg).unwrap();
+    cfg
+}
+
+fn mark_exists(cfg: &Config) -> bool {
+    avd_dir(cfg).join("veille.toml").exists()
+}
+
+#[test]
+fn clean_close_then_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(dir.path());
+    hibernate::seal(&cfg).unwrap();
+    assert_eq!(hibernate::take(&cfg), Boot::Resume);
+    assert_eq!(hibernate::take(&cfg), Boot::Cold, "une seule reprise");
+}
+
+#[test]
+fn mark_is_gone_before_the_emulator_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(dir.path());
+    hibernate::seal(&cfg).unwrap();
+    let _ = hibernate::take(&cfg);
+    assert!(!mark_exists(&cfg));
+}
+
+#[test]
+fn crash_after_resume_boots_cold() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(dir.path());
+    hibernate::seal(&cfg).unwrap();
+    assert_eq!(hibernate::take(&cfg), Boot::Resume);
+    // RiotDroid planté pendant la session : pas de seal, donc démarrage à froid.
+    assert_eq!(hibernate::take(&cfg), Boot::Cold);
+}
+
+#[test]
+fn any_change_boots_cold() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(dir.path());
+    hibernate::seal(&cfg).unwrap();
+    let webcam = Config {
+        camera_webcam: Some("Webcam".into()),
+        ..cfg.clone()
+    };
+    assert_eq!(hibernate::take(&webcam), Boot::Cold, "webcam changée");
+    hibernate::seal(&cfg).unwrap();
+    std::fs::write(avd_dir(&cfg).join("config.ini"), "hw.ramSize=2048\n").unwrap();
+    assert_eq!(hibernate::take(&cfg), Boot::Cold, "config.ini changé");
+    hibernate::seal(&cfg).unwrap();
+    std::fs::write(
+        cfg.sdk_dir.join("emulator").join("source.properties"),
+        "Pkg.Revision=37.4.0\n",
+    )
+    .unwrap();
+    assert_eq!(hibernate::take(&cfg), Boot::Cold, "émulateur mis à jour");
+}
+
+#[test]
+fn software_rendering_old_emulator_or_unticked_never_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(dir.path());
+    let software = Config {
+        gpu: "swiftshader_indirect".into(),
+        ..cfg.clone()
+    };
+    assert!(!hibernate::allowed(&software));
+    let unticked = Config {
+        veille: false,
+        ..cfg.clone()
+    };
+    assert!(!hibernate::allowed(&unticked));
+    std::fs::write(
+        cfg.sdk_dir.join("emulator").join("source.properties"),
+        "Pkg.Revision=37.3.9\n",
+    )
+    .unwrap();
+    assert!(!hibernate::allowed(&cfg), "émulateur trop ancien");
+    // Rien n'est scellé quand la veille n'est pas permise.
+    hibernate::seal(&software).unwrap();
+    assert!(!mark_exists(&cfg));
+}
+
+#[test]
+fn failed_save_is_not_sealed() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(dir.path());
+    let r = FakeRunner::new();
+    r.expect(
+        "adb.exe",
+        &["snapshot", "save"],
+        out(1, "KO: disque plein\n"),
+    );
+    assert!(hibernate::save(&r, &cfg).is_err());
+    let r = FakeRunner::new();
+    r.expect("adb.exe", &["snapshot", "save"], out(0, "OK\n"));
+    assert!(hibernate::save(&r, &cfg).is_ok());
+}
+
+#[test]
+fn save_is_bounded_to_sixty_seconds() {
+    assert_eq!(SAVE_WITHIN, Duration::from_secs(60));
+}
+
+#[cfg(unix)]
+#[test]
+fn killed_emulator_is_not_sealed() {
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    // Le délai passé, le processus est tué : pas un arrêt propre.
+    assert!(!wait_or_kill_within(&mut child, Duration::from_millis(200)));
+}
+
+#[test]
+fn removing_an_account_drops_the_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(dir.path());
+    hibernate::seal(&cfg).unwrap();
+    hibernate::forget(&cfg);
+    assert!(!mark_exists(&cfg));
+    assert!(!avd_dir(&cfg).join("snapshots").join("riotdroid").exists());
+    assert_eq!(hibernate::take(&cfg), Boot::Cold);
+}
+
+#[test]
+fn resume_uses_only_our_snapshot_and_saves_nothing_on_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(dir.path());
+    let args: Vec<String> = emulator_args(&cfg, Boot::Resume)
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(args.windows(2).any(|w| w == ["-snapshot", "riotdroid"]));
+    assert!(args.contains(&"-no-snapshot-save".to_string()));
+    assert!(args.contains(&"-feature".to_string()));
+    assert!(args.contains(&"-Vulkan".to_string()));
+    assert!(!args.contains(&"-no-snapshot".to_string()));
+}
+
+#[test]
+fn failed_resume_falls_back_to_cold_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(dir.path());
+    hibernate::seal(&cfg).unwrap();
+    let r = FakeRunner::new();
+    r.expect(
+        "adb.exe",
+        &["devices"],
+        out(0, "List of devices attached\n"),
+    );
+    r.expect("adb.exe", &["getprop"], out(0, "0\n"));
+    let base = Instant::now();
+    let clock = std::cell::Cell::new(base);
+    let _ = start_with(&r, &cfg, false, &|d| clock.set(clock.get() + d), &|| {
+        clock.get()
+    });
+    let emulator_calls: Vec<String> = r
+        .calls()
+        .iter()
+        .filter(|(p, _)| format!("{p:?}").contains("emulator"))
+        .map(|(_, a)| {
+            a.iter()
+                .map(|s| s.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    assert_eq!(
+        emulator_calls.len(),
+        2,
+        "une reprise puis un seul redémarrage à froid"
+    );
+    assert!(
+        emulator_calls[0].contains("-snapshot riotdroid"),
+        "{emulator_calls:?}"
+    );
+    assert!(
+        emulator_calls[1].contains("-no-snapshot"),
+        "{emulator_calls:?}"
+    );
+    assert!(
+        !emulator_calls[1].contains("-snapshot riotdroid"),
+        "{emulator_calls:?}"
+    );
+}
+
+#[test]
+fn ctrl_c_and_stop_do_not_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(dir.path());
+    let r = FakeRunner::new();
+    r.expect(
+        "adb.exe",
+        &["devices"],
+        out(0, "List of devices attached\n"),
+    );
+    riotdroid::emulator::stop(&r, &cfg).unwrap();
+    assert!(
+        !r.calls().iter().any(|(_, a)| a.iter().any(|s| s == "save")),
+        "arrêter l'émulateur ne l'enregistre pas"
+    );
+}
