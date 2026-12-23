@@ -863,7 +863,7 @@ impl Model {
     pub fn android_text(&self) -> Option<&'static str> {
         match self.facts.state.as_ref()?.phase {
             Phase::Warming => Some("Android se prépare…"),
-            Phase::Ready => Some("Android est prêt."),
+            Phase::Ready => Some("Android est prêt"),
             _ => None,
         }
     }

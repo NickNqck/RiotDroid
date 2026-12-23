@@ -55,7 +55,7 @@ Les comptes, les réglages et Android sont au même endroit : rien n'est à refa
 
 ## Mises à jour
 
-Quand tu ouvres la fenêtre des comptes et qu'une version plus récente existe, un bandeau l'annonce en haut : « RiotDroid 1.1.0 est disponible. »
+Quand tu ouvres la fenêtre des comptes et qu'une version plus récente existe, un bandeau l'annonce en haut : « RiotDroid 1.1.0 est disponible ».
 
 - **Mettre à jour** : la nouvelle version est téléchargée, vérifiée et essayée, puis remplace l'ancienne, et la fenêtre des comptes se rouvre toute seule. Riot Mobile doit être fermé.
 - **Plus tard** : le bandeau ne revient plus pour cette version. La ligne « 1.0.0 → 1.1.0 » reste cliquable en bas de la fenêtre.
@@ -79,26 +79,26 @@ maj = false
 
 ## Utilisation
 
-Ouvre « RiotDroid », sur le bureau ou dans le menu Démarrer : la fenêtre des comptes, « RiotDroid — Comptes », s'affiche sans terminal. Elle liste tes comptes sous « Tes comptes » et reste ouverte à côté de Riot Mobile.
+Ouvre « RiotDroid », sur le bureau ou dans le menu Démarrer : la fenêtre des comptes, « RiotDroid — Comptes », s'affiche sans terminal. Elle liste tes comptes sous « Comptes » et reste ouverte à côté de Riot Mobile.
 
 Seule la préparation d'Android ouvre une fenêtre noire où tu as quelque chose à faire. L'installation de la caméra peut aussi en montrer une, le temps de la copie, après la demande de droits de Windows ; en cas d'échec, elle reste ouverte pour que tu lises l'erreur.
 
 ### Premier lancement
 
 1. Si la fenêtre propose « Préparer Android », clique dessus et suis la fenêtre noire. À la fin, choisis le fichier Riot Mobile (ou plus tard : voir [Installer Riot Mobile](#installer-riot-mobile-depuis-la-fenêtre)).
-2. S'il manque Riot Mobile, un encadré « Il manque Riot Mobile » le propose au-dessus de « Tes comptes ».
+2. S'il manque Riot Mobile, un encadré « Il manque Riot Mobile » le propose au-dessus de « Comptes ».
 3. Sans compte, la fenêtre affiche « Aucun compte pour l'instant. » et le champ « Nom du compte » est déjà ouvert : tape un nom, puis « Créer et ouvrir ».
 4. Connecte-toi à ton compte Riot dans la fenêtre de Riot Mobile.
 
 ### Ouvrir et changer de compte
 
-Clique sur « Ouvrir » (ou double-clique sur la ligne du compte). La fenêtre de Riot Mobile s'ouvre avec un [écran de chargement](#écran-de-chargement), et la ligne passe à « Ouvert » quand le compte est prêt. Si Android est déjà prêt (« Android est prêt. », voir [Android à l'avance](#android-à-lavance)), il n'y a pas à attendre son démarrage. Si tu cliques pendant « Android se prépare… », la fenêtre de Riot Mobile s'ouvre tout de suite aussi, avec le nom du compte et « Démarrage d'Android… », et la ligne affiche « Démarrage… » ; le compte s'ouvre dès qu'Android est prêt, sans second clic. RiotDroid attend le démarrage d'Android 180 s au plus, puis abandonne.
+Clique sur « Ouvrir » (ou double-clique sur la ligne du compte). La fenêtre de Riot Mobile s'ouvre avec un [écran de chargement](#écran-de-chargement), et la ligne devient une grande carte, « Ouvert » quand le compte est prêt. Si Android est déjà prêt (« Android est prêt », voir [Android à l'avance](#android-à-lavance)), il n'y a pas à attendre son démarrage. Si tu cliques pendant « Android se prépare… », la fenêtre de Riot Mobile s'ouvre tout de suite aussi, avec le nom du compte et « Démarrage d'Android », et la ligne affiche « Démarrage… » ; le compte s'ouvre dès qu'Android est prêt, sans second clic. RiotDroid attend le démarrage d'Android 180 s au plus, puis abandonne.
 
 Pour changer de compte, clique sur « Ouvrir » à côté d'un autre : la fenêtre de Riot Mobile bascule dessus, et sa ligne passe par « Ouverture… » avant « Ouvert ». Sur le compte ouvert, le bouton devient « Afficher » et ramène Riot Mobile au premier plan.
 
 ### Ajouter un compte
 
-« + Ajouter un compte », tape son nom, puis « Créer et ouvrir » (ou Entrée). « Annuler » (ou Échap) referme le champ.
+« Ajouter un compte », tape son nom, puis « Créer et ouvrir » (ou Entrée). « Annuler » (ou Échap) referme le champ.
 
 ### Renommer un compte
 
@@ -151,7 +151,7 @@ Les réglages de la fenêtre sont dans `%APPDATA%\RiotDroid\reglages.toml` (anim
 
 ### Android à l'avance
 
-Pour qu'un compte s'ouvre plus vite, la fenêtre des comptes démarre Android en arrière-plan, sans rien afficher d'autre que « Android se prépare… », puis « Android est prêt. » en bas.
+Pour qu'un compte s'ouvre plus vite, la fenêtre des comptes démarre Android en arrière-plan, sans rien afficher d'autre que « Android se prépare… », puis « Android est prêt » en bas.
 
 **Coût : Android garde jusqu'à 4 Go de mémoire tant que la fenêtre des comptes est ouverte.** Pour le couper : « Réglages », puis décoche « Préparer Android à l'avance ».
 
@@ -178,7 +178,7 @@ RiotDroid désactive dans Android des applis de Google inutiles à Riot Mobile (
 
 ### Écran de chargement
 
-La fenêtre de Riot Mobile affiche, pendant qu'un compte s'ouvre, une animation avec le nom du compte, l'étape en cours (« Démarrage d'Android… », « Ouverture de « Test »… », « Lancement de Riot Mobile… ») et un trait de progression, puis fond vers l'écran d'Android. Le même écran couvre un changement de compte. La case « Animations » (voir [Réglages](#réglages)) le rend immobile.
+La fenêtre de Riot Mobile affiche, pendant qu'un compte s'ouvre, un téléphone dans un cadre de scan, le nom du compte, l'étape en cours (« Démarrage d'Android », « Ouverture du compte », « Lancement de Riot Mobile ») et un trait de progression. Le cadre se resserre à mesure que l'ouverture avance, puis fond vers l'écran d'Android. Le même écran couvre un changement de compte. La case « Animations » (voir [Réglages](#réglages)) le rend immobile.
 
 Fermer la fenêtre pendant le premier chargement annule l'ouverture : Riot Mobile n'est pas lancé et Android s'éteint (à la fin de son démarrage, s'il n'est pas terminé). La fermer pendant un changement de compte ne lance pas non plus Riot Mobile sur le nouveau compte.
 
@@ -313,13 +313,13 @@ Pour scanner un QR code (connexion au client Riot sur PC, par exemple), Riot Mob
 
 ### Installation
 
-Une seule fois, Riot Mobile fermé. La fenêtre des comptes affiche « La caméra (scan du QR code) n'est pas installée. » : clique sur « Installer ». Ou, dans un terminal :
+Une seule fois, Riot Mobile fermé. La fenêtre des comptes affiche « La caméra (scan du QR code) n'est pas installée » : clique sur « Installer ». Ou, dans un terminal :
 
 ```
 riotdroid camera installer
 ```
 
-Windows demande les droits administrateur : la webcam est copiée dans `%ProgramFiles%\RiotDroid`. Quand `riotdroid setup` s'exécute, il la propose aussi à la fin (`o/N`). Tant que la caméra est activée (`camera`, voir [Réglages de la caméra](#réglages-de-la-caméra)), `riotdroid doctor` dit si elle est installée et à jour. Si la webcam a changé avec une mise à jour, la fenêtre des comptes affiche « La caméra a changé. » avec « Mettre à jour », et la commande `riotdroid` le propose au lancement (droits administrateur).
+Windows demande les droits administrateur : la webcam est copiée dans `%ProgramFiles%\RiotDroid`. Quand `riotdroid setup` s'exécute, il la propose aussi à la fin (`o/N`). Tant que la caméra est activée (`camera`, voir [Réglages de la caméra](#réglages-de-la-caméra)), `riotdroid doctor` dit si elle est installée et à jour. Si la webcam a changé avec une mise à jour, la fenêtre des comptes affiche « La caméra a changé » avec « Mettre à jour », et la commande `riotdroid` le propose au lancement (droits administrateur).
 
 ### Utilisation
 

@@ -36,6 +36,7 @@ pub mod setup;
 pub mod shortcut;
 pub mod state;
 pub mod switch;
+pub mod theme;
 pub mod title;
 pub mod update;
 pub mod users;

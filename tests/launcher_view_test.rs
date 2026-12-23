@@ -14,7 +14,7 @@ use riotdroid::settings::Settings;
 use riotdroid::state::{Phase, State};
 use riotdroid::update::Version;
 
-const ADD: &str = "+ Ajouter un compte";
+const ADD: &str = "Ajouter un compte";
 const INSTALL: &str = "Installer Riot Mobile…";
 
 struct App {
@@ -221,7 +221,7 @@ fn removal_states_what_is_lost() {
         &h,
         "Supprimer « Test » et toutes ses données ? C'est définitif."
     ));
-    assert!(shows(&h, "Retape son nom pour confirmer."));
+    assert!(shows(&h, "Retape son nom pour confirmer"));
     assert!(!shows(&h, "Ouvrir Test"));
     click(&mut h, "Annuler");
     assert_eq!(h.state().events, [Event::Cancel]);
@@ -249,7 +249,7 @@ fn unreadable_accounts_are_an_error() {
         ..facts(&[])
     }));
     assert!(shows(&h, error));
-    assert!(!shows(&h, "Aucun compte pour l'instant."));
+    assert!(!shows(&h, "Aucun compte pour l'instant"));
     // Sans liste, pas d'ajout ; le bas de la fenêtre reste, inactif.
     assert!(!shows(&h, ADD));
     assert!(disabled(&h, INSTALL));
@@ -258,7 +258,7 @@ fn unreadable_accounts_are_an_error() {
 #[test]
 fn no_account_opens_the_add_field() {
     let mut h = harness(Model::new(facts(&[])));
-    assert!(shows(&h, "Aucun compte pour l'instant."));
+    assert!(shows(&h, "Aucun compte pour l'instant"));
     assert!(h.get_by_role(Role::TextInput).is_focused());
     click(&mut h, "Annuler");
     assert!(shows(&h, ADD));
@@ -266,7 +266,7 @@ fn no_account_opens_the_add_field() {
 
 #[test]
 fn update_banner_and_quiet_line() {
-    let banner = "RiotDroid 1.1.0 est disponible.";
+    let banner = "RiotDroid 1.1.0 est disponible";
     let current = env!("CARGO_PKG_VERSION");
     let line = format!("{current} → 1.1.0");
     let with_update = |quiet| {
@@ -310,12 +310,12 @@ fn camera_line_and_error_box() {
     for (camera, text, button) in [
         (
             InstallState::Missing,
-            "La caméra (scan du QR code) n'est pas installée.",
+            "La caméra (scan du QR code) n'est pas installée",
             "Installer",
         ),
         (
             InstallState::Outdated,
-            "La caméra a changé.",
+            "La caméra a changé",
             "Mettre à jour",
         ),
     ] {
@@ -415,12 +415,12 @@ fn assert_above_footer(h: &Harness<'_, App>, label: &str) {
     let rect = h.get_by_label(label).rect();
     let top = h.get_by_label("OK").rect().max.y;
     let bottom = h
-        .get_by_label("La caméra (scan du QR code) n'est pas installée.")
+        .get_by_label("La caméra (scan du QR code) n'est pas installée")
         .rect()
         .min
         .y
         // La marge du haut du bas fixe : ce qui y passe est coupé.
-        - 6.0;
+        - 4.0;
     assert!(
         rect.min.y >= top && rect.max.y <= bottom,
         "{label} : {rect}, place libre de {top} à {bottom}"
@@ -510,7 +510,7 @@ fn one(h: &Harness<'_, App>, label: &str) -> bool {
 fn missing_app_is_put_forward() {
     for size in SIZES {
         let mut h = sized(size, app_model(&["Test"], Some(false)));
-        let title = h.get_by_label("Tes comptes").rect();
+        let title = h.get_by_label("Comptes").rect();
         for label in [MISSING, EXPLAIN, INSTALL, HELP] {
             assert!(one(&h, label), "{label}");
             let rect = h.get_by_label(label).rect();
@@ -584,7 +584,7 @@ fn help_is_whole_and_reachable() {
             let mut model = app_model(&["Test"], app);
             model.handle(Event::ShowHelp);
             let mut h = sized(size, model);
-            assert!(!shows(&h, "Tes comptes"));
+            assert!(!shows(&h, "Comptes"));
             assert!(!shows(&h, MISSING));
             for text in texts {
                 h.get_by_label(text).scroll_to_me();
@@ -898,7 +898,7 @@ fn report_scrolls_and_returns() {
 fn android_text_fits_above_the_bottom_buttons() {
     for (phase, text) in [
         (Phase::Warming, "Android se prépare…"),
-        (Phase::Ready, "Android est prêt."),
+        (Phase::Ready, "Android est prêt"),
     ] {
         let mut h = harness(Model::new(Facts {
             config: Ok(Config::default()),
@@ -912,7 +912,7 @@ fn android_text_fits_above_the_bottom_buttons() {
         }));
         h.run();
         let camera = h
-            .get_by_label("La caméra (scan du QR code) n'est pas installée.")
+            .get_by_label("La caméra (scan du QR code) n'est pas installée")
             .rect();
         let line = h.get_by_label(text).rect();
         let button = h.get_by_label(INSTALL).rect();
@@ -929,7 +929,7 @@ fn android_text_fits_above_the_bottom_buttons() {
         assert!(add.max.y <= camera.min.y, "{add} {camera}");
     }
     let h = harness(model());
-    assert!(!shows(&h, "Android se prépare…") && !shows(&h, "Android est prêt."));
+    assert!(!shows(&h, "Android se prépare…") && !shows(&h, "Android est prêt"));
 }
 
 #[test]
@@ -975,4 +975,31 @@ fn settings_show_a_misspelled_setting() {
         &h,
         &riotdroid::config::unknown_key_text("camara_zone")
     ));
+}
+
+#[test]
+fn a_field_stands_out_from_what_is_behind_it() {
+    let h = harness(model());
+    let visuals = h.ctx.global_style().visuals.clone();
+    let field = visuals.text_edit_bg_color();
+    assert_ne!(field, visuals.panel_fill);
+    assert_ne!(field, visuals.window_fill);
+}
+
+#[test]
+fn the_open_account_is_a_larger_card_in_its_own_place() {
+    for size in SIZES {
+        let h = sized(
+            size,
+            Model::new(open_on(&["Avant", "Test", "W".repeat(32).as_str()], "Test")),
+        );
+        let top = |label: &str| h.get_by_label(label).rect().center().y;
+        let before = top("Afficher Test") - top("Ouvrir Avant");
+        let after = top(&format!("Ouvrir {}", "W".repeat(32))) - top("Afficher Test");
+        // Deux lignes simples sont à 56 l'une de l'autre.
+        assert!(before > 70.0 && after > 70.0, "{before} {after}");
+        // Le nom et son état sont l'un sous l'autre.
+        assert!(h.get_by_label("Test").rect().max.y <= h.get_by_label("Ouvert").rect().min.y + 1.0);
+        assert!(inside(&h, "Afficher Test", size));
+    }
 }

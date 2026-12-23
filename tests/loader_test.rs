@@ -27,7 +27,7 @@ unsafe impl GlobalAlloc for Counter {
 #[global_allocator]
 static COUNTER: Counter = Counter;
 
-const BACKGROUND: u32 = 0x0015_181C;
+const BACKGROUND: u32 = 0x0014_1415;
 
 fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
@@ -46,19 +46,16 @@ fn image(
     pixels
 }
 
-/// Seuls le texte et le téléphone au trait montent le rouge : le fond, les halos et le vert non.
+/// Seuls le texte et le téléphone au trait montent le rouge : le fond et le vert non.
 fn light(pixel: u32) -> bool {
     (pixel >> 16) & 0xFF > 0x30
 }
 
 #[test]
 fn steps_have_the_spec_texts_and_thirds() {
-    assert_eq!(Step::Android(None).text(), "Démarrage d'Android…");
-    assert_eq!(
-        Step::Account("Test".into()).text(),
-        "Ouverture de « Test »…"
-    );
-    assert_eq!(Step::App.text(), "Lancement de Riot Mobile…");
+    assert_eq!(Step::Android(None).text(), "Démarrage d'Android");
+    assert_eq!(Step::Account("Test".into()).text(), "Ouverture du compte");
+    assert_eq!(Step::App.text(), "Lancement de Riot Mobile");
     assert_eq!(Step::Android(None).progress(), 1.0 / 3.0);
     assert_eq!(Step::Account("Test".into()).progress(), 2.0 / 3.0);
     assert_eq!(Step::App.progress(), 1.0);
@@ -85,6 +82,79 @@ fn image_depends_only_on_the_time_and_moves_only_when_animated() {
         still,
         image(&mut loader, 459, 918, 1.0, later + ms(100), false)
     );
+}
+
+/// Colonne du premier pixel vert, à hauteur du cadre.
+fn frame_left(pixels: &[u32], w: usize) -> usize {
+    (0..w)
+        .find(|x| {
+            (0..500).any(|y| {
+                let pixel = pixels[y * w + x];
+                (pixel >> 8) & 0xFF > 0x90 && (pixel >> 16) & 0xFF < 0x30
+            })
+        })
+        .unwrap()
+}
+
+#[test]
+fn the_frame_tightens_at_each_step() {
+    let start = Instant::now();
+    let mut loader = Loader::new(start);
+    let mut lefts = Vec::new();
+    for step in [
+        Step::Android(Some("Test".into())),
+        Step::Account("Test".into()),
+        Step::App,
+    ] {
+        loader.set_step(step, start);
+        lefts.push(frame_left(
+            &image(&mut loader, 459, 918, 1.0, start, false),
+            459,
+        ));
+    }
+    assert!(
+        lefts[0] + 8 < lefts[1] && lefts[1] + 8 < lefts[2],
+        "{lefts:?}"
+    );
+}
+
+#[test]
+fn a_long_step_keeps_moving_forward() {
+    // Un démarrage à froid dure plus d'une minute : un écran figé ferait croire
+    // à un plantage.
+    let start = Instant::now();
+    let mut loader = Loader::new(start);
+    let green = |pixels: &[u32]| {
+        pixels[459 * 550..]
+            .iter()
+            .filter(|&&p| (p >> 8) & 0xFF > 0x90 && (p >> 16) & 0xFF < 0x30)
+            .count()
+    };
+    let mut seen = Vec::new();
+    for seconds in [1, 10, 30, 60] {
+        let now = start + ms(1000 * seconds);
+        seen.push(green(&image(&mut loader, 459, 918, 1.0, now, true)));
+    }
+    assert!(seen.windows(2).all(|pair| pair[0] < pair[1]), "{seen:?}");
+    // Sans jamais dépasser la part de l'étape.
+    let still = green(&image(&mut loader, 459, 918, 1.0, start, false));
+    assert!(seen[3] <= still, "{seen:?} {still}");
+}
+
+#[test]
+fn nothing_is_drawn_around_the_frame() {
+    let start = Instant::now();
+    let mut loader = Loader::new(start);
+    loader.set_step(Step::Account("Test".into()), start);
+    for seconds in [0, 1, 7] {
+        let pixels = image(&mut loader, 459, 918, 1.0, start + ms(1000 * seconds), true);
+        for (index, &pixel) in pixels.iter().enumerate() {
+            let (x, y) = (index % 459, index / 459);
+            if !(80..379).contains(&x) || !(200..=700).contains(&y) {
+                assert_eq!(pixel, BACKGROUND, "{x},{y}");
+            }
+        }
+    }
 }
 
 #[test]

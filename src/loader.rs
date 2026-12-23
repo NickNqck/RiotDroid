@@ -1,24 +1,23 @@
 //! Écran de chargement : dessin et rythme, sans fenêtre.
 //!
-//! Le fond, le halo et le texte sont calculés une fois par taille ; chaque image
-//! copie le fond puis ne redessine que ce qui bouge, chaque forme dans son seul
-//! rectangle. Tout dépend de l'heure, jamais du nombre d'images.
+//! Un téléphone dans les quatre coins du cadre de scan, qui se resserrent avec
+//! la progression. Le texte est calculé une fois par étape ; chaque image ne
+//! dessine chaque forme que dans son seul rectangle. Tout dépend de l'heure,
+//! jamais du nombre d'images.
 
-use std::f32::consts::{PI, TAU};
 use std::time::{Duration, Instant};
 
 use ab_glyph::{point, Font, FontRef, Glyph, PxScale, ScaleFont};
 
-const BACKGROUND: u32 = 0x0015_181C;
-const TEXT: u32 = 0x00E8_EAED;
-const SECONDARY: u32 = 0x009A_A3AD;
-const GREEN: u32 = 0x0000_C853;
+use crate::theme::{BACKGROUND, GREEN, MEDIUM, RAISED, REGULAR, SECONDARY, TEXT};
 
 /// Taille minimale, en unités de mise en page, à laquelle tout tient.
 const LAYOUT_WIDTH: f32 = 320.0;
 const LAYOUT_HEIGHT: f32 = 420.0;
-/// Durée de l'avancée du trait de progression d'une étape à la suivante.
-const PROGRESS_SECONDS: f32 = 0.4;
+/// Demi-taille du téléphone.
+const PHONE: (f32, f32) = (42.0, 84.0);
+/// Écart entre le téléphone et le cadre, au début puis à la fin.
+const FRAME_GAP: (f32, f32) = (56.0, 20.0);
 
 /// Où en est l'ouverture d'un compte.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,14 +29,25 @@ pub enum Step {
 }
 
 impl Step {
-    pub fn text(&self) -> String {
+    pub fn text(&self) -> &'static str {
         match self {
-            Step::Android(_) => "Démarrage d'Android…".to_owned(),
-            Step::Account(name) => format!("Ouverture de « {name} »…"),
-            Step::App => "Lancement de Riot Mobile…".to_owned(),
+            Step::Android(_) => "Démarrage d'Android",
+            Step::Account(_) => "Ouverture du compte",
+            Step::App => "Lancement de Riot Mobile",
         }
     }
 
+    /// Secondes au bout desquelles une étape a fait près des deux tiers de sa
+    /// part : l'ordre de grandeur de sa vraie durée.
+    fn pace(&self) -> f32 {
+        match self {
+            Step::Android(_) => 20.0,
+            Step::Account(_) => 4.0,
+            Step::App => 3.0,
+        }
+    }
+
+    /// Où en est l'ouverture à la fin de cette étape.
     pub fn progress(&self) -> f32 {
         match self {
             Step::Android(_) => 1.0 / 3.0,
@@ -49,7 +59,6 @@ impl Step {
 
 /// L'écran de chargement : l'étape en cours et ce qui est calculé d'avance.
 pub struct Loader {
-    start: Instant,
     step: Step,
     /// Nom du compte, gardé à l'affichage pendant le lancement de Riot Mobile.
     account: Option<String>,
@@ -62,7 +71,6 @@ pub struct Loader {
 impl Loader {
     pub fn new(start: Instant) -> Loader {
         Loader {
-            start,
             step: Step::Android(None),
             account: None,
             progress_from: 0.0,
@@ -122,11 +130,6 @@ impl Loader {
         } else {
             self.step.progress()
         };
-        let t = if animated {
-            now.saturating_duration_since(self.start).as_secs_f32()
-        } else {
-            0.0
-        };
         let Some(scene) = &self.scene else {
             return;
         };
@@ -135,24 +138,21 @@ impl Loader {
             .get_or_insert_with(|| Text::new(scene, &self.step, self.account.as_deref()));
 
         let mut canvas = Canvas { dst, w, h };
-        canvas.dst.copy_from_slice(&scene.background);
-        scene.halos(&mut canvas, t);
-        scene.arc(&mut canvas, t);
+        canvas.dst.fill(BACKGROUND);
         scene.phone(&mut canvas);
-        scene.scan_line(&mut canvas, t);
-        scene.dots(&mut canvas, t);
+        scene.frame(&mut canvas, progress);
         scene.bar(&mut canvas, progress);
         for line in &text.lines {
             line.blit(&mut canvas);
         }
     }
 
-    /// Longueur du trait à `now`, entre 0 et 1.
+    /// Avancée à `now`, entre 0 et 1 : elle approche la part de l'étape sans la
+    /// dépasser, donc un long démarrage ne paraît jamais figé.
     fn progress(&self, now: Instant) -> f32 {
         let elapsed = now.saturating_duration_since(self.changed_at).as_secs_f32();
-        let left = 1.0 - (elapsed / PROGRESS_SECONDS).min(1.0);
         let target = self.step.progress();
-        target + (self.progress_from - target) * left * left
+        target + (self.progress_from - target) * (-elapsed / self.step.pace()).exp()
     }
 }
 
@@ -160,16 +160,11 @@ impl Loader {
 struct Scene {
     key: (usize, usize, u32),
     w: f32,
-    h: f32,
     /// Pixels par unité de mise en page.
     unit: f32,
-    /// Centre du téléphone et de l'arc.
+    /// Centre du téléphone et du cadre.
     cx: f32,
     cy: f32,
-    background: Vec<u32>,
-    /// Halo à ajouter au fond : un carré de `halo_side` pixels de côté.
-    halo: Vec<u32>,
-    halo_side: usize,
 }
 
 impl Scene {
@@ -179,105 +174,20 @@ impl Scene {
             .min(width / LAYOUT_WIDTH)
             .min(height / LAYOUT_HEIGHT)
             .max(0.0);
-        // Assez petit pour qu'aucun des deux halos immobiles n'atteigne un coin.
-        let radius = (0.65 * width.min(height)).min(0.95 * (0.28 * width).hypot(0.34 * height));
-        let side = (2.0 * radius) as usize;
-        let mut halo = Vec::with_capacity(side * side);
-        for y in 0..side {
-            for x in 0..side {
-                let dx = x as f32 + 0.5 - radius;
-                let dy = y as f32 + 0.5 - radius;
-                let falloff = (1.0 - (dx * dx + dy * dy) / (radius * radius)).max(0.0);
-                let strength = 0.15 * falloff * falloff;
-                // Tramage fixe : sans lui, un dégradé si doux fait des anneaux.
-                let dither = bayer(x, y);
-                let green = (((GREEN >> 8) & 0xFF) as f32 * strength + dither) as u32;
-                let blue = ((GREEN & 0xFF) as f32 * strength + dither) as u32;
-                halo.push((green << 8) | blue);
-            }
-        }
         Scene {
             key: (w, h, scale.to_bits()),
             w: width,
-            h: height,
             unit,
             cx: width / 2.0,
             cy: height / 2.0 - 57.0 * unit,
-            background: vec![BACKGROUND; w * h],
-            halo,
-            halo_side: side,
         }
-    }
-
-    /// Deux halos qui dérivent lentement. Ajoutés au fond, ils ne débordent
-    /// d'aucune couleur : chacun est trop faible pour cela.
-    fn halos(&self, canvas: &mut Canvas, t: f32) {
-        let drift = 0.1 * self.w.min(self.h);
-        let centres = [
-            (
-                0.28 * self.w + drift * (t * 0.53).sin(),
-                0.34 * self.h + drift * (t * 0.37).sin(),
-            ),
-            (
-                0.72 * self.w - drift * (t * 0.41).sin(),
-                0.66 * self.h - drift * (t * 0.29).sin(),
-            ),
-        ];
-        let side = self.halo_side as isize;
-        for (x, y) in centres {
-            let left = x as isize - side / 2;
-            let top = y as isize - side / 2;
-            let columns = left.max(0)..(left + side).min(canvas.w as isize);
-            if columns.is_empty() {
-                continue;
-            }
-            for row in top.max(0)..(top + side).min(canvas.h as isize) {
-                let from = ((row - top) * side + columns.start - left) as usize;
-                let to = row as usize * canvas.w;
-                let pixels =
-                    &mut canvas.dst[to + columns.start as usize..to + columns.end as usize];
-                for (pixel, glow) in pixels.iter_mut().zip(&self.halo[from..]) {
-                    *pixel += glow;
-                }
-            }
-        }
-    }
-
-    /// Anneau discret, et par-dessus un arc à traîne qui fait un tour en 1,6 s.
-    fn arc(&self, canvas: &mut Canvas, t: f32) {
-        let radius = 122.0 * self.unit;
-        let half = 1.75 * self.unit;
-        let head = (t / 1.6).fract() * TAU;
-        let (cx, cy) = (self.cx, self.cy);
-        let reach = radius + half + 1.0;
-        let inner = (radius - half - 1.0).max(0.0).powi(2);
-        let outer = reach * reach;
-        canvas.shape(
-            (cx - reach, cy - reach, cx + reach, cy + reach),
-            GREEN,
-            |x, y| {
-                let (dx, dy) = (x - cx, y - cy);
-                let square = dx * dx + dy * dy;
-                if square < inner || square > outer {
-                    return 0.0;
-                }
-                let edge = coverage((square.sqrt() - radius).abs() - half);
-                if edge == 0.0 {
-                    return 0.0;
-                }
-                let behind = (head - dy.atan2(dx)).rem_euclid(TAU) / (0.75 * PI);
-                edge * (0.1 + 0.9 * (1.0 - behind).max(0.0))
-            },
-        );
-        let (x, y) = (cx + radius * head.cos(), cy + radius * head.sin());
-        canvas.disc(x, y, half, GREEN, 1.0);
     }
 
     /// Un téléphone au trait, avec son écouteur.
     fn phone(&self, canvas: &mut Canvas) {
         let u = self.unit;
         let (cx, cy) = (self.cx, self.cy);
-        let (half_w, half_h, corner, stroke) = (42.0 * u, 84.0 * u, 14.0 * u, 1.5 * u);
+        let (half_w, half_h, corner, stroke) = (PHONE.0 * u, PHONE.1 * u, 14.0 * u, 1.25 * u);
         canvas.shape(
             (
                 cx - half_w - stroke - 1.0,
@@ -291,40 +201,39 @@ impl Scene {
                 coverage(distance.abs() - stroke)
             },
         );
-        canvas.capsule(cx, cy - half_h + 10.0 * u, 9.0 * u, 1.5 * u, SECONDARY, 1.0);
-    }
-
-    /// Une ligne lumineuse qui monte et descend dans l'écran du téléphone.
-    fn scan_line(&self, canvas: &mut Canvas, t: f32) {
-        let u = self.unit;
-        let (cx, half) = (self.cx, 35.0 * u);
-        let y0 = self.cy + 4.0 * u + 64.0 * u * (t * TAU / 3.2).sin();
-        let glow = 10.0 * u;
-        canvas.shape(
-            (cx - half, y0 - glow - 1.0, cx + half, y0 + glow + 1.0),
-            GREEN,
-            |x, y| {
-                let away = (y - y0).abs();
-                let halo = 0.3 * (1.0 - away / glow).max(0.0).powi(2);
-                let core = coverage(away - u);
-                // Les bouts s'éteignent en douceur.
-                let along = 1.0 - ((x - cx) / half).powi(2);
-                (core + halo).min(1.0) * along.max(0.0).sqrt()
-            },
+        canvas.capsule(
+            cx,
+            cy - half_h + 10.0 * u,
+            9.0 * u,
+            1.25 * u,
+            SECONDARY,
+            1.0,
         );
     }
 
-    /// Vingt-quatre points qui montent, placés par des suites fixes.
-    fn dots(&self, canvas: &mut Canvas, t: f32) {
-        for index in 0..24 {
-            let i = index as f32;
-            let column = (i * 0.618_034).fract();
-            let speed = 1.0 / (9.0 + 3.0 * (i * 2.3).sin());
-            let rise = ((i * 0.381_966).fract() + t * speed).fract();
-            let x = self.w * (0.08 + 0.84 * column) + 6.0 * self.unit * (t * 0.8 + i).sin();
-            let y = self.h * (1.0 - rise);
-            let radius = self.unit * (1.2 + 1.3 * (i * 0.754_877).fract());
-            canvas.disc(x, y, radius, GREEN, 0.55 * (PI * rise).sin());
+    /// Les quatre coins du cadre de scan, qui se resserrent sur le téléphone.
+    fn frame(&self, canvas: &mut Canvas, progress: f32) {
+        let u = self.unit;
+        let (cx, cy) = (self.cx, self.cy);
+        let gap = FRAME_GAP.0 + (FRAME_GAP.1 - FRAME_GAP.0) * progress.clamp(0.0, 1.0);
+        let (half_w, half_h) = ((PHONE.0 + gap) * u, (PHONE.1 + gap) * u);
+        let (corner, stroke, arm) = (10.0 * u, 1.5 * u, 32.0 * u);
+        for (side_x, side_y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            // Du bord extérieur du coin au bout de ses deux bras.
+            let (out_x, out_y) = (half_w + stroke + 1.0, half_h + stroke + 1.0);
+            let (in_x, in_y) = (half_w - arm, half_h - arm);
+            let x = (cx + side_x * out_x, cx + side_x * in_x);
+            let y = (cy + side_y * out_y, cy + side_y * in_y);
+            canvas.shape(
+                (x.0.min(x.1), y.0.min(y.1), x.0.max(x.1), y.0.max(y.1)),
+                GREEN,
+                |px, py| {
+                    let (dx, dy) = ((px - cx).abs(), (py - cy).abs());
+                    let line = rounded_box(dx, dy, half_w, half_h, corner).abs() - stroke;
+                    // Le bout de chaque bras est net, au pixel près.
+                    coverage(line) * coverage(in_x - dx) * coverage(in_y - dy)
+                },
+            );
         }
     }
 
@@ -332,9 +241,9 @@ impl Scene {
     fn bar(&self, canvas: &mut Canvas, progress: f32) {
         let u = self.unit;
         let half = 100.0 * u;
-        let thick = 2.0 * u;
+        let thick = 1.5 * u;
         let y = self.cy + 240.0 * u;
-        canvas.capsule(self.cx, y, half, thick, SECONDARY, 0.22);
+        canvas.capsule(self.cx, y, half, thick, RAISED, 1.0);
         let filled = half * progress.clamp(0.0, 1.0);
         canvas.capsule(self.cx - half + filled, y, filled, thick, GREEN, 1.0);
     }
@@ -352,38 +261,38 @@ impl Text {
             name: None,
             lines: Vec::new(),
         };
-        let Ok(font) = FontRef::try_from_slice(epaint_default_fonts::UBUNTU_LIGHT) else {
+        let (Ok(regular), Ok(medium)) = (
+            FontRef::try_from_slice(REGULAR),
+            FontRef::try_from_slice(MEDIUM),
+        ) else {
             return text;
         };
         let room = scene.w - 2.0 * (0.07 * scene.w).max(6.0);
         let middle = |offset: f32| scene.cy + offset * scene.unit;
 
-        let big = PxScale::from(32.0 * scene.unit);
+        let big = PxScale::from(36.0 * scene.unit);
         if let Some(account) = account {
-            let name = shorten(&font, big, account, room);
-            text.lines
-                .extend(Line::new(&font, big, &name, TEXT, scene.cx, middle(166.0)));
+            let name = shorten(&medium, big, account, room);
+            text.lines.extend(Line::new(
+                &medium,
+                big,
+                &name,
+                TEXT,
+                scene.cx,
+                middle(172.0),
+            ));
             text.name = Some(name);
         }
 
-        let small = PxScale::from(21.0 * scene.unit);
-        let line = match step {
-            Step::Account(name) => {
-                // Seul le nom est raccourci : les guillemets restent.
-                let around = width(&font, small, &Step::Account(String::new()).text());
-                let name = shorten(&font, small, name, room - around);
-                Step::Account(name).text()
-            }
-            _ => step.text(),
-        };
-        let line = shorten(&font, small, &line, room);
+        let small = PxScale::from(22.0 * scene.unit);
+        let line = shorten(&regular, small, step.text(), room);
         text.lines.extend(Line::new(
-            &font,
+            &regular,
             small,
             &line,
             SECONDARY,
             scene.cx,
-            middle(205.0),
+            middle(204.0),
         ));
         text
     }
@@ -525,10 +434,6 @@ impl Canvas<'_> {
         }
     }
 
-    fn disc(&mut self, cx: f32, cy: f32, radius: f32, color: u32, opacity: f32) {
-        self.capsule(cx, cy, radius, radius, color, opacity);
-    }
-
     /// Un trait horizontal aux bouts ronds, de demi-longueur `half` et de
     /// demi-épaisseur `thick`.
     fn capsule(&mut self, cx: f32, cy: f32, half: f32, thick: f32, color: u32, opacity: f32) {
@@ -560,12 +465,6 @@ fn rounded_box(x: f32, y: f32, half_w: f32, half_h: f32, corner: f32) -> f32 {
 /// Part d'un pixel couverte, d'après sa distance au bord (négative dedans).
 fn coverage(distance: f32) -> f32 {
     (0.5 - distance).clamp(0.0, 1.0)
-}
-
-/// Matrice de Bayer 4 × 4, entre 0 et 1.
-fn bayer(x: usize, y: usize) -> f32 {
-    const MATRIX: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-    (f32::from(MATRIX[(y % 4) * 4 + x % 4]) + 0.5) / 16.0
 }
 
 /// 0 : `under` ; 255 : `over`.

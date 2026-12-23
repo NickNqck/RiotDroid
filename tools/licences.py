@@ -15,6 +15,7 @@ from pathlib import Path
 
 RACINE = Path(__file__).resolve().parent.parent
 SORTIE = RACINE / "LICENCES-TIERCES.txt"
+POLICE = RACINE / "assets" / "polices" / "OFL.txt"
 PROTO = RACINE / "proto" / "emulator_controller.proto"
 
 ACCEPTEES = {
@@ -642,6 +643,8 @@ def produire():
     if droits is None:
         arret("mention de droits introuvable dans le fichier proto")
     ajouter(apache, proto)
+    police = "IBM Plex Sans 3.201 (OFL-1.1), police des fenêtres"
+    ajouter(normaliser(POLICE.read_text(encoding="utf-8-sig")), police)
     std = "bibliothèque standard de Rust (MIT OR Apache-2.0), liée à riotdroid.exe et riotdroidw.exe"
     ajouter(normaliser(RUST_MIT), std)
     ajouter(apache, std)
@@ -658,6 +661,7 @@ def produire():
         "Bibliothèques Rust liées à riotdroid.exe et riotdroidw.exe\n\n" + "\n".join(liste),
         "Autres composants\n\n"
         f"- {proto}, du projet Android, copié sans modification.\n  {droits}\n"
+        f"- {police}\n"
         f"- {std}\n"
         f"- {chromium}\n"
         f"- {mingw}\n"

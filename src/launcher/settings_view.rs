@@ -2,7 +2,7 @@
 //! seulement. Chaque clic envoie un événement ; le modèle décide.
 
 use super::model::{Event, Model, Request, Search};
-use super::view::{card, error_frame, gated, quiet_button, GREEN, RED, SECONDARY};
+use super::view::{card, error_frame, gated, quiet_button, title, GROUP, RED, SECONDARY};
 use crate::camera_install::InstallState;
 use crate::config_edit::{Change, Field};
 use egui::{Button, CollapsingHeader, Id, Layout, RichText, ScrollArea, Slider, TextEdit, Ui};
@@ -32,7 +32,11 @@ pub(super) fn settings(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
     ScrollArea::vertical()
         .id_salt("reglages")
         .auto_shrink([false, false])
-        .show(ui, |ui| body(ui, model, events));
+        .show(ui, |ui| {
+            // Les cases d'une section forment un bloc ; `section` les sépare.
+            ui.spacing_mut().item_spacing.y = 4.0;
+            body(ui, model, events);
+        });
 }
 
 fn body(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
@@ -52,9 +56,9 @@ fn body(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
     }
 }
 
-fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(8.0);
-    ui.label(RichText::new(title).strong());
+fn section(ui: &mut Ui, name: &str) {
+    ui.add_space(GROUP);
+    ui.label(title(name, 16.0));
 }
 
 fn display(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
@@ -82,7 +86,7 @@ fn camera(ui: &mut Ui, model: &Model, cfg: &crate::config::Config, events: &mut 
     match model.facts.camera {
         Some(InstallState::Missing) => {
             ui.horizontal_wrapped(|ui| {
-                ui.label("La caméra n'est pas installée.");
+                ui.label("La caméra n'est pas installée");
                 if gated(
                     ui,
                     model,
@@ -97,7 +101,7 @@ fn camera(ui: &mut Ui, model: &Model, cfg: &crate::config::Config, events: &mut 
         }
         Some(InstallState::Outdated) => {
             ui.horizontal_wrapped(|ui| {
-                ui.label("La caméra a changé.");
+                ui.label("La caméra a changé");
                 if gated(
                     ui,
                     model,
@@ -112,7 +116,7 @@ fn camera(ui: &mut Ui, model: &Model, cfg: &crate::config::Config, events: &mut 
         }
         Some(InstallState::Ready) => {
             ui.horizontal_wrapped(|ui| {
-                ui.label("La caméra est installée.");
+                ui.label("La caméra est installée");
                 let remove = Button::new("Retirer la caméra");
                 if gated(ui, model, &Request::CameraRemove, remove).clicked() {
                     events.push(Event::CameraRemove);
@@ -146,7 +150,7 @@ fn zone(ui: &mut Ui, saved: u32, events: &mut Vec<Event>) {
 
 fn android(ui: &mut Ui, model: &Model, cfg: &crate::config::Config, events: &mut Vec<Event>) {
     section(ui, "Android");
-    ui.label("Affichage");
+    ui.label(RichText::new("Moteur d'affichage").color(SECONDARY));
     let mut options: Vec<(String, String)> = GPUS
         .iter()
         .map(|(value, label)| (value.to_string(), label.to_string()))
@@ -207,7 +211,7 @@ fn riotdroid(ui: &mut Ui, model: &Model, cfg: &crate::config::Config, events: &m
                     ui.label(RichText::new("Recherche…").color(SECONDARY));
                 }
                 Search::UpToDate => {
-                    ui.label(RichText::new("RiotDroid est à jour.").color(GREEN));
+                    ui.label(RichText::new("RiotDroid est à jour").color(SECONDARY));
                 }
                 Search::Failed(text) => {
                     ui.colored_label(RED, text);
@@ -261,7 +265,7 @@ fn restart_now(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
 }
 
 fn advanced(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
-    ui.add_space(8.0);
+    ui.add_space(GROUP);
     CollapsingHeader::new("Avancé")
         .id_salt("avance")
         .default_open(false)
@@ -295,7 +299,11 @@ fn advanced(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
                 let name = ui.label(label);
                 ui.add_enabled_ui(blocked.is_none(), |ui| {
                     let input = ui
-                        .add(TextEdit::singleline(adv.text_mut(field)).desired_width(f32::INFINITY))
+                        .add(
+                            TextEdit::singleline(adv.text_mut(field))
+                                .margin(egui::Margin::symmetric(12, 6))
+                                .desired_width(f32::INFINITY),
+                        )
                         .labelled_by(name.id);
                     edited |= input.changed();
                 });
@@ -355,7 +363,7 @@ fn reset(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
 
 /// `config.toml` ne se lit plus : seule la remise à zéro est proposée.
 fn broken_config(ui: &mut Ui, model: &Model, error: &str, events: &mut Vec<Event>) {
-    error_frame().show(ui, |ui| {
+    error_frame(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.colored_label(RED, format!("Configuration invalide : {error}"));
     });
@@ -376,7 +384,7 @@ pub(super) fn report(ui: &mut Ui, text: &str, events: &mut Vec<Event>) {
         .id_salt("rapport")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            card().show(ui, |ui| {
+            card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(text);
             });

@@ -712,7 +712,7 @@ fn android_text_follows_the_state() {
     assert_eq!(text(facts(&["Test"])), None);
     let of = |phase| text(with_state(phase, None, None));
     assert_eq!(of(Phase::Warming), Some("Android se prépare…"));
-    assert_eq!(of(Phase::Ready), Some("Android est prêt."));
+    assert_eq!(of(Phase::Ready), Some("Android est prêt"));
     for phase in [
         Phase::Starting,
         Phase::Opening,

@@ -1,44 +1,59 @@
 """Dessine l'icône originale de RiotDroid (assets/riotdroid.ico). À lancer une fois :
-python3 tools/make_icon.py  (nécessite Pillow)."""
+python3 tools/make_icon.py  (nécessite Pillow).
+
+Un téléphone et un coin de QR code, sur une grille de 16 : chaque taille est
+dessinée pour elle-même, donc les bords tombent juste sur les pixels."""
+from io import BytesIO
 from pathlib import Path
+import struct
+
 from PIL import Image, ImageDraw
 
-S = 1024
+SIZES = (16, 32, 48, 256)
+SMOOTH = 8
+TILE, PHONE, GREEN = "#141415", "#ededed", "#00a344"
 
 
-def gradient(size):
-    img = Image.new("RGB", (size, size))
-    px = img.load()
-    top, bottom = (14, 26, 74), (0, 200, 190)
-    for y in range(size):
-        for x in range(size):
-            t = (x + y) / (2 * (size - 1))
-            px[x, y] = tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3))
-    return img
+def draw(size):
+    cell = size * SMOOTH / 16
+    image = Image.new("RGBA", (size * SMOOTH, size * SMOOTH), (0, 0, 0, 0))
+    pen = ImageDraw.Draw(image)
 
+    def box(half_w, half_h, radius, color):
+        pen.rounded_rectangle(
+            (
+                (8 - half_w) * cell,
+                (8 - half_h) * cell,
+                (8 + half_w) * cell - 1,
+                (8 + half_h) * cell - 1,
+            ),
+            radius * cell,
+            fill=color,
+        )
 
-def draw():
-    bg = gradient(S).convert("RGBA")
-    mask = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, S - 1, S - 1), radius=200, fill=255)
-    base = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    base.paste(bg, (0, 0), mask)
-    d = ImageDraw.Draw(base)
-    # Téléphone arrondi blanc
-    d.rounded_rectangle((300, 130, 724, 894), radius=90, fill=(255, 255, 255, 255))
-    d.rounded_rectangle((336, 200, 688, 824), radius=48, fill=(18, 36, 92, 255))
-    d.rounded_rectangle((452, 152, 572, 172), radius=10, fill=(190, 200, 220, 255))
-    # Éclair stylisé
-    bolt = [(580, 230), (390, 540), (500, 540), (440, 790), (640, 460), (530, 460)]
-    d.polygon(bolt, fill=(255, 214, 64, 255))
-    return base
+    box(8, 8, 3.25, TILE)
+    # Au plus petit, le téléphone s'arrête sur un pixel entier.
+    box(4, 6 if size == 16 else 6.5, 1.5, PHONE)
+    box(3, 3, 0.75, TILE)
+    box(2, 2, 0.25, PHONE)
+    box(1, 1, 0.25, GREEN)
+    return image.resize((size, size), Image.Resampling.BOX)
 
 
 def main():
     out = Path(__file__).resolve().parent.parent / "assets" / "riotdroid.ico"
-    out.parent.mkdir(exist_ok=True)
-    img = draw()
-    img.save(out, format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (256, 256)])
+    images = []
+    for size in SIZES:
+        data = BytesIO()
+        draw(size).save(data, format="PNG")
+        images.append(data.getvalue())
+    # Écrit à la main : Pillow réduirait la plus grande image aux autres tailles.
+    start = 6 + 16 * len(SIZES)
+    table = struct.pack("<HHH", 0, 1, len(SIZES))
+    for size, data in zip(SIZES, images):
+        table += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(data), start)
+        start += len(data)
+    out.write_bytes(table + b"".join(images))
     print(out)
 
 

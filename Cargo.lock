@@ -2954,7 +2954,6 @@ dependencies = [
  "egui",
  "egui_kittest",
  "embed-resource",
- "epaint_default_fonts",
  "prost",
  "prost-types",
  "protoc-bin-vendored",
