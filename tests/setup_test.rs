@@ -52,8 +52,25 @@ fn healthy() -> Vec<Check> {
     vec![Check::Ok("ok".into())]
 }
 
-fn ok_shortcut(_: &dyn CommandRunner) -> anyhow::Result<std::path::PathBuf> {
-    Ok(std::path::PathBuf::from("C:\\Bureau\\RiotDroid.lnk"))
+fn ok_shortcut(_: &dyn CommandRunner) -> anyhow::Result<Option<std::path::PathBuf>> {
+    Ok(Some(std::path::PathBuf::from("C:\\Bureau\\RiotDroid.lnk")))
+}
+
+/// L'installateur a demandé s'il fallait ce raccourci : refusé, il ne revient pas.
+#[test]
+fn installed_copy_leaves_the_desktop_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("riotdroid.exe");
+    let r = FakeRunner::new();
+    r.expect("powershell", &[], out(0, "C:\\Bureau\\RiotDroid.lnk\n", ""));
+    let lnk = desktop_shortcut(&r, &exe).unwrap();
+    assert_eq!(lnk.unwrap().to_str(), Some("C:\\Bureau\\RiotDroid.lnk"));
+    assert_eq!(r.calls().len(), 1);
+
+    std::fs::write(dir.path().join("Desinstaller.exe"), "").unwrap();
+    let r = FakeRunner::new();
+    assert_eq!(desktop_shortcut(&r, &exe).unwrap(), None);
+    assert!(r.calls().is_empty());
 }
 
 /// Réponse à la question de migration : oui (jamais posée sans appareil virtuel).
@@ -1053,7 +1070,7 @@ fn setup_creates_shortcut_and_survives_its_failure() {
     let calls = Cell::new(0);
     let shortcut = |_: &dyn CommandRunner| {
         calls.set(calls.get() + 1);
-        Ok(std::path::PathBuf::from("C:\\Bureau\\RiotDroid.lnk"))
+        Ok(Some(std::path::PathBuf::from("C:\\Bureau\\RiotDroid.lnk")))
     };
     run_setup_with(
         &r, &cfg, &healthy, &no_fetch, None, &shortcut, &yes, None, &no_camera, &no_fix, &no_app,

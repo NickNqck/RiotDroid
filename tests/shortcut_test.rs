@@ -190,22 +190,6 @@ fn account_shortcuts_failure_is_french_error() {
     assert!(e.contains("Accès refusé"), "{e}");
 }
 
-#[test]
-fn remove_menu_shortcut_only_targets_the_menu() {
-    let r = FakeRunner::new();
-    r.expect("powershell", &[], out(0, "", ""));
-    remove_menu_shortcut(&r).unwrap();
-    assert!(arg_texts(&r).contains(&REMOVE_MENU_SHORTCUT_SCRIPT.to_string()));
-    assert!(REMOVE_MENU_SHORTCUT_SCRIPT.contains("'RiotDroid.lnk'"));
-    assert!(REMOVE_MENU_SHORTCUT_SCRIPT.contains("-LiteralPath"));
-    assert!(REMOVE_MENU_SHORTCUT_SCRIPT.contains("GetFolderPath('Desktop')"));
-
-    let r = FakeRunner::new();
-    r.expect("powershell", &[], out(1, "", "Accès refusé"));
-    let e = format!("{:#}", remove_menu_shortcut(&r).unwrap_err());
-    assert!(e.contains("Accès refusé"), "{e}");
-}
-
 /// La cible donnée au script pour chaque raccourci : menu, puis compte.
 fn targets(exe: &Path) -> Vec<PathBuf> {
     [None, Some("Test")]

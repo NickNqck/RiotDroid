@@ -12,7 +12,7 @@ RiotDroid ne contourne aucune détection d'émulateur ni vérification d'intégr
 
 1. Télécharge `RiotDroid-Installateur.exe` depuis la [dernière version](https://github.com/NickNqck/RiotDroid/releases/latest).
 2. **Avertissement de Windows :** les programmes de RiotDroid ne sont pas signés. Windows affiche « Windows a protégé votre ordinateur » : clique sur **Informations complémentaires**, puis **Exécuter quand même**. Le Contrôle intelligent des applications, s'il est activé, peut bloquer RiotDroid sans proposer ce choix.
-3. Lance l'installateur. Il ne demande pas les droits administrateur et pose `riotdroid.exe` et `riotdroidw.exe` (la fenêtre des comptes) dans `%LOCALAPPDATA%\Programs\RiotDroid`, avec le raccourci « RiotDroid » du bureau, la commande `riotdroid` (dans les terminaux ouverts ensuite) et une entrée dans les **Applications installées** de Windows.
+3. Lance l'installateur. Il ne demande pas les droits administrateur et pose `riotdroid.exe` et `riotdroidw.exe` (la fenêtre des comptes) dans `%LOCALAPPDATA%\Programs\RiotDroid`, avec « RiotDroid » et « Désinstaller RiotDroid » dans le menu Démarrer, la commande `riotdroid` (dans les terminaux ouverts ensuite) et une entrée dans les **Applications installées** de Windows. La case « Créer un raccourci sur le bureau », cochée par défaut, ajoute aussi « RiotDroid » sur le bureau.
 4. Sur la dernière page, laisse cochée « Ouvrir RiotDroid ». La fenêtre des comptes s'ouvre et te propose « Préparer Android » (voir ci-dessous).
 
 Installer par-dessus une version existante (RiotDroid fermé, fenêtre des comptes comprise) garde les comptes et les réglages, et remet les raccourcis des comptes sur le bon programme.
@@ -79,7 +79,7 @@ maj = false
 
 ## Utilisation
 
-Ouvre le raccourci « RiotDroid » du bureau : la fenêtre des comptes, « RiotDroid — Comptes », s'affiche sans terminal. Elle liste tes comptes sous « Tes comptes » et reste ouverte à côté de Riot Mobile.
+Ouvre « RiotDroid », sur le bureau ou dans le menu Démarrer : la fenêtre des comptes, « RiotDroid — Comptes », s'affiche sans terminal. Elle liste tes comptes sous « Tes comptes » et reste ouverte à côté de Riot Mobile.
 
 Seule la préparation d'Android ouvre une fenêtre noire où tu as quelque chose à faire. L'installation de la caméra peut aussi en montrer une, le temps de la copie, après la demande de droits de Windows ; en cas d'échec, elle reste ouverte pour que tu lises l'erreur.
 
@@ -247,7 +247,7 @@ Le titre de la fenêtre de Riot Mobile donne le compte ouvert : « RiotDroid —
 
 ## Raccourcis du bureau
 
-Le raccourci « RiotDroid » (avec son icône) ouvre la fenêtre des comptes. L'installateur et la préparation d'Android le créent ; pour le recréer :
+Le raccourci « RiotDroid » (avec son icône) ouvre la fenêtre des comptes. L'installateur le propose (case cochée par défaut) ; installer de nouveau avec la case décochée le retire. Avec une copie compilée toi-même, c'est la préparation d'Android qui le crée. Pour le recréer :
 
 ```
 riotdroid shortcut
@@ -355,7 +355,12 @@ gpu = "swiftshader_indirect"
 
 ## Désinstallation
 
-Dans Windows : **Paramètres**, **Applications**, **Applications installées**, **RiotDroid**, **Désinstaller**. Ferme RiotDroid avant, fenêtre des comptes comprise.
+Au choix :
+
+- dans le menu Démarrer : **Désinstaller RiotDroid** ;
+- dans Windows : **Paramètres**, **Applications**, **Applications installées**, **RiotDroid**, **Désinstaller**.
+
+Ferme RiotDroid avant, fenêtre des comptes comprise.
 
 Le programme, les raccourcis, la commande `riotdroid` et la webcam sont retirés (Windows demande les droits administrateur pour la webcam). Une question séparée propose d'effacer aussi Android et **tous les comptes** ; la réponse par défaut est **Non**, et dans ce cas une réinstallation retrouve tout.
 

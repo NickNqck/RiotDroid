@@ -13,6 +13,7 @@ use crate::config::Config;
 use crate::doctor::{accel_usable, find_java_home, run_doctor, Check, FIX_HYPERVISOR};
 use crate::download::download_verified;
 use crate::emulator::{stop_if_installed, with_running};
+use crate::installation::installed_dir;
 use crate::instance::lock;
 use crate::java;
 use crate::prerequis::{offer_hypervisor, pick_app, prepare, Ready, REBOOT};
@@ -162,6 +163,15 @@ pub fn run_setup(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<Ready> {
     with_setup_lock(&path, || run_setup_alone(r, cfg))
 }
 
+/// Le raccourci du bureau d'une copie compilée soi-même. `None` pour une copie
+/// installée : l'installateur a déjà demandé s'il en fallait un.
+pub fn desktop_shortcut(r: &dyn CommandRunner, exe: &Path) -> anyhow::Result<Option<PathBuf>> {
+    if installed_dir(exe).is_some() {
+        return Ok(None);
+    }
+    create_shortcut(r, exe, None).map(Some)
+}
+
 fn run_setup_alone(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<Ready> {
     let java_home_env = std::env::var_os("JAVA_HOME")
         .filter(|v| !v.is_empty())
@@ -179,7 +189,7 @@ fn run_setup_alone(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<Ready>
             &|| run_doctor(r, cfg),
             &fetch_tools_real,
             java_home.as_deref(),
-            &|r| create_shortcut(r, &std::env::current_exe()?, None),
+            &|r| desktop_shortcut(r, &std::env::current_exe()?),
             &ask_console,
             camera_dir.as_deref().map(camera_install::state),
             &|r| match &camera_dir {
@@ -227,10 +237,10 @@ fn ask_console(question: &str) -> bool {
 }
 
 /// `java_home` : JDK validé par le diagnostic, transmis comme `JAVA_HOME` à
-/// sdkmanager et avdmanager. `shortcut` crée le raccourci du bureau (son échec
-/// n'arrête pas l'installation). `confirm` pose une question oui/non (migration
-/// d'un appareil fait avec l'image Play Store, recréation d'un appareil
-/// incomplet qui contient des données, caméra). `camera` est l'état de la webcam
+/// sdkmanager et avdmanager. `shortcut` crée le raccourci du bureau, s'il en
+/// faut un (son échec n'arrête pas l'installation). `confirm` pose une question
+/// oui/non (migration d'un appareil fait avec l'image Play Store, recréation d'un
+/// appareil incomplet qui contient des données, caméra). `camera` est l'état de la webcam
 /// (`None` hors de Windows) et `install_camera` l'installe si on l'accepte (son
 /// échec n'arrête pas l'installation). `fix_accel` est appelé si l'accélération
 /// manque après l'installation des paquets, et `offer_app` à la fin si
@@ -242,7 +252,7 @@ pub fn run_setup_with(
     doctor: &dyn Fn() -> Vec<Check>,
     fetch_tools: &dyn Fn(&Config) -> anyhow::Result<()>,
     java_home: Option<&Path>,
-    shortcut: &dyn Fn(&dyn CommandRunner) -> anyhow::Result<PathBuf>,
+    shortcut: &dyn Fn(&dyn CommandRunner) -> anyhow::Result<Option<PathBuf>>,
     confirm: &dyn Fn(&str) -> bool,
     camera: Option<InstallState>,
     install_camera: &dyn Fn(&dyn CommandRunner) -> anyhow::Result<()>,
@@ -383,7 +393,8 @@ pub fn run_setup_with(
         uninstall_old_image(r, &paths.sdkmanager, &sdk_root, &env);
     }
     match shortcut(r) {
-        Ok(lnk) => println!("Raccourci créé : {}", lnk.display()),
+        Ok(Some(lnk)) => println!("Raccourci créé : {}", lnk.display()),
+        Ok(None) => {}
         Err(e) => eprintln!("Raccourci non créé : {e:#}"),
     }
     let wanted = cfg.camera && camera.is_some_and(|s| s != InstallState::Ready);

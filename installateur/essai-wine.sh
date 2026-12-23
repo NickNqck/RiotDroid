@@ -9,8 +9,8 @@
 # L'essai 3 compile un petit programme avec x86_64-w64-mingw32-gcc ; l'essai 6
 # compile les deux exes de debug en deux versions, avec le même CARGO_TARGET_DIR.
 #
-# Wine n'a pas de vrai PowerShell : les raccourcis et la commande « riotdroid » ne
-# sont pas essayés ici, ni la fenêtre de l'installateur, ni ses messages, ni la
+# Wine n'a pas de vrai PowerShell : les raccourcis des comptes et la commande
+# « riotdroid » ne sont pas essayés ici, ni la fenêtre de l'installateur, ni ses messages, ni la
 # fenêtre des comptes.
 set -euo pipefail
 
@@ -84,6 +84,9 @@ appdata=$(dossier_windows APPDATA)
 [[ $local_appdata == "$prefixe"/* && $appdata == "$prefixe"/* ]] \
     || echec "dossiers Windows hors du préfixe jetable : $local_appdata, $appdata"
 programme=$local_appdata/Programs/RiotDroid
+bureau=$(dossier_windows USERPROFILE)/Desktop
+menu="$appdata/Microsoft/Windows/Start Menu/Programs/RiotDroid"
+[[ $(realpath -m -- "$bureau") == "$tmp"/* ]] || echec "bureau hors du dossier jetable : $bureau"
 cle='HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\RiotDroid'
 
 # Code de sortie de la commande Wine, sans arrêter le script.
@@ -105,6 +108,23 @@ donnees() {
         | sort -z | xargs -0 sha256sum
 }
 
+# Les raccourcis « RiotDroid », et le programme que chacun ouvre.
+contient() { grep -qaF -- "$2" "$1" || iconv -f UTF-16LE -t UTF-8 -c "$1" | grep -qaF -- "$2"; }
+raccourcis_poses() {
+    local lnk
+    for lnk in "$bureau/RiotDroid.lnk" "$menu/RiotDroid.lnk"; do
+        [ -f "$lnk" ] || echec "$lnk manque"
+        contient "$lnk" riotdroidw.exe || echec "$lnk n'ouvre pas riotdroidw.exe"
+    done
+    lnk="$menu/Désinstaller RiotDroid.lnk"
+    [ -f "$lnk" ] || echec "$lnk manque"
+    contient "$lnk" Desinstaller.exe || echec "$lnk n'ouvre pas Desinstaller.exe"
+}
+raccourcis_retires() {
+    [ ! -e "$bureau/RiotDroid.lnk" ] || echec "le raccourci du bureau est resté"
+    [ ! -e "$menu" ] || echec "le dossier du menu Démarrer est resté"
+}
+
 echo "Essai 1 : installation silencieuse"
 code=$(code_de "$installateur" /S)
 [ "$code" = 0 ] || echec "l'installation rend le code $code"
@@ -122,6 +142,8 @@ for nom in DisplayName Publisher DisplayIcon InstallLocation UninstallString \
     QuietUninstallString EstimatedSize NoModify NoRepair; do
     [ -n "$(valeur $nom)" ] || echec "valeur $nom absente de la clé de désinstallation"
 done
+
+raccourcis_poses
 
 echo "Essai 2 : réinstallation par-dessus, les données ne changent pas"
 mkdir -p "$local_appdata/RiotDroid/sdk" "$appdata/RiotDroid"
@@ -208,6 +230,7 @@ attendre_ouvert "$tmp/tenu.log"
 essayer_ouvert riotdroidw.exe
 fermer
 [ "$(donnees)" = "$avant" ] || echec "les données ont changé"
+raccourcis_poses
 
 echo "Essai 4 : désinstallation silencieuse"
 for fichier in riotdroid{,w}.{ancien.exe,nouveau.exe,nouveau.exe.part}; do
@@ -222,6 +245,7 @@ for fichier in riotdroid{,w}.{exe,ancien.exe,nouveau.exe,nouveau.exe.part} Desin
     [ ! -e "$programme/$fichier" ] || echec "$fichier est resté"
 done
 [ -f "$programme/autre.txt" ] || echec "un fichier étranger a été effacé"
+raccourcis_retires
 w reg query "$cle" >/dev/null 2>&1 && echec "la clé de désinstallation est restée"
 [ "$(donnees)" = "$avant" ] || echec "la désinstallation a touché les données"
 
@@ -232,6 +256,7 @@ code=$(code_de "$installateur" /S)
 code=$(code_de "$programme/Desinstaller.exe" /S)
 [ "$code" = 0 ] || echec "la seconde désinstallation rend le code $code"
 [ ! -e "$programme" ] || echec "le dossier du programme est resté"
+raccourcis_retires
 [ "$(donnees)" = "$avant" ] || echec "les données ont changé"
 
 echo "Essai 5 : copie impossible, l'installation échoue"

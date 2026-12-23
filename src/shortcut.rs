@@ -65,12 +65,6 @@ Get-ChildItem -LiteralPath $desktop -Filter 'RiotDroid - *.lnk' -File |
     Where-Object { $_.Extension -eq '.lnk' } |
     ForEach-Object { Write-Output $_.BaseName.Substring(12) }"#;
 
-/// Script qui supprime le raccourci du menu ; déjà absent, pas une erreur.
-pub const REMOVE_MENU_SHORTCUT_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
-$desktop = [Environment]::GetFolderPath('Desktop')
-$lnk = Join-Path $desktop 'RiotDroid.lnk'
-if (Test-Path -LiteralPath $lnk) { Remove-Item -LiteralPath $lnk -Force }"#;
-
 /// Nom du fichier du raccourci : `RiotDroid.lnk` ou `RiotDroid - <nom>.lnk`.
 pub fn shortcut_name(account: Option<&str>) -> String {
     match account {
@@ -181,16 +175,4 @@ pub fn account_shortcuts(r: &dyn CommandRunner) -> anyhow::Result<Vec<String>> {
         .filter(|name| validate_name(name).is_ok())
         .map(str::to_string)
         .collect())
-}
-
-/// Supprime `RiotDroid.lnk` du bureau réel ; absent = Ok.
-pub fn remove_menu_shortcut(r: &dyn CommandRunner) -> anyhow::Result<()> {
-    let o = powershell(r, REMOVE_MENU_SHORTCUT_SCRIPT, &[])?;
-    if o.status != 0 {
-        bail!(
-            "Impossible de supprimer le raccourci du bureau : {}",
-            detail(&o)
-        );
-    }
-    Ok(())
 }

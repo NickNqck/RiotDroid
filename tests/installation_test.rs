@@ -41,9 +41,7 @@ fn file(path: &Path) {
 /// PowerShell qui réussit tout ; `desktop` = noms des raccourcis de comptes.
 fn powershell_ok(r: &FakeRunner, desktop: &str) {
     r.expect("powershell", &[LIST_SHORTCUTS_SCRIPT], out(0, desktop));
-    r.expect("powershell", &[SHORTCUT_SCRIPT], out(0, "menu.lnk"));
     r.expect("powershell", &[ACCOUNT_SHORTCUT_SCRIPT], out(0, "c.lnk"));
-    r.expect("powershell", &[REMOVE_MENU_SHORTCUT_SCRIPT], out(0, ""));
     r.expect("powershell", &[REMOVE_SHORTCUT_SCRIPT], out(0, ""));
     r.expect("powershell", &[PATH_SCRIPT], out(0, ""));
 }
@@ -133,7 +131,8 @@ fn after_install_repoints_existing_shortcuts_only() {
     powershell_ok(&r, "test\r\nInconnu\r\n");
     let done = after_install(&r, &pc.exe, &accounts(&["Test", "Test2"]), None).unwrap();
     assert!(matches!(done, After::Done));
-    assert_eq!(env_values(&r, SHORTCUT_SCRIPT, EXE_ENV).len(), 1);
+    // Celui du menu est à l'installateur.
+    assert!(env_values(&r, SHORTCUT_SCRIPT, EXE_ENV).is_empty());
     // Nom exact du registre ; rien pour Test2 (pas de raccourci) ni Inconnu.
     assert_eq!(
         env_values(&r, ACCOUNT_SHORTCUT_SCRIPT, ACCOUNT_ENV),
@@ -162,7 +161,7 @@ fn after_install_adds_the_command() {
 fn after_install_tries_everything_after_a_failure() {
     let pc = pc();
     let r = FakeRunner::new();
-    r.expect("powershell", &[SHORTCUT_SCRIPT], out(1, ""));
+    r.expect("powershell", &[ACCOUNT_SHORTCUT_SCRIPT], out(1, ""));
     powershell_ok(&r, "Test\r\n");
     let e = after_install(&r, &pc.exe, &accounts(&["Test"]), None);
     let e = format!("{:#}", e.err().expect("échec partiel"));
@@ -198,14 +197,11 @@ fn uninstall_keeps_data_by_default() {
     assert_eq!(warnings, Vec::<String>::new());
     assert!(pc.data.local.join("java").join("temoin").is_file());
     assert!(pc.data.roaming.join("comptes.toml").is_file());
-    // Menu, comptes du registre et raccourcis restés sur le bureau.
+    // Comptes du registre et raccourcis restés sur le bureau.
     assert_eq!(
         env_values(&r, REMOVE_SHORTCUT_SCRIPT, ACCOUNT_ENV),
         ["Test", "Ancien"]
     );
-    assert!(scripts(&r)
-        .iter()
-        .any(|(s, _)| s == REMOVE_MENU_SHORTCUT_SCRIPT));
     assert_eq!(env_values(&r, PATH_SCRIPT, "RIOTDROID_ADD"), ["0"]);
     // Sans SDK ni caméra : ni adb ni demande administrateur.
     assert!(r

@@ -28,6 +28,11 @@ OutFile "${SORTIE}/RiotDroid-Installateur.exe"
 InstallDir "$LOCALAPPDATA\Programs\RiotDroid"
 BrandingText "RiotDroid ${VERSION}"
 
+; 1 : raccourci sur le bureau (la case de la première page).
+Var Bureau
+Var CaseBureau
+!define MENU "$SMPROGRAMS\RiotDroid"
+
 ; --- Pages ------------------------------------------------------------------
 
 ; Textes par défaut remplacés : ils vouvoient.
@@ -36,7 +41,8 @@ BrandingText "RiotDroid ${VERSION}"
 
 !define MUI_WELCOMEPAGE_TITLE "Installation de RiotDroid ${VERSION}"
 !define MUI_WELCOMEPAGE_TEXT "RiotDroid affiche Riot Mobile sur ton PC.$\r$\n$\r$\nIl s'installe pour toi seul, sans droits administrateur. Tes comptes sont gardés si tu l'avais déjà.$\r$\n$\r$\nClique sur Installer pour continuer."
-!define MUI_PAGE_CUSTOMFUNCTION_SHOW BoutonInstaller
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW MontrerAccueil
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE QuitterAccueil
 !insertmacro MUI_PAGE_WELCOME
 
 !define MUI_PAGE_HEADER_SUBTEXT "Copie de RiotDroid sur ton PC."
@@ -107,6 +113,9 @@ FunctionEnd
 ; --- Installation -----------------------------------------------------------
 
 Function .onInit
+    ; Coché par défaut, et en silencieux.
+    StrCpy $Bureau 1
+
     ; Toujours ce dossier, même avec /D= : ainsi jamais dans les données.
     StrCpy $INSTDIR "$LOCALAPPDATA\Programs\RiotDroid"
 
@@ -127,9 +136,26 @@ Function .onInit
     ${EndIf}
 FunctionEnd
 
-Function BoutonInstaller
+Function MontrerAccueil
     GetDlgItem $0 $HWNDPARENT 1
     SendMessage $0 ${WM_SETTEXT} 0 "STR:Installer"
+
+    ; Sous le texte de la page, sur le même fond.
+    ${NSD_CreateCheckbox} 120u 178u 195u 10u "Créer un raccourci sur le bureau"
+    Pop $CaseBureau
+    SetCtlColors $CaseBureau "" "${MUI_BGCOLOR}"
+    ${If} $Bureau == 1
+        ${NSD_Check} $CaseBureau
+    ${EndIf}
+FunctionEnd
+
+Function QuitterAccueil
+    ${NSD_GetState} $CaseBureau $0
+    ${If} $0 == ${BST_CHECKED}
+        StrCpy $Bureau 1
+    ${Else}
+        StrCpy $Bureau 0
+    ${EndIf}
 FunctionEnd
 
 Function CopieImpossible
@@ -173,13 +199,32 @@ Section
     WriteRegDWORD HKCU "${CLE}" "NoModify" 1
     WriteRegDWORD HKCU "${CLE}" "NoRepair" 1
 
-    ; Raccourcis et commande « riotdroid », sans fenêtre.
+    ; Le menu Démarrer toujours : sans raccourci du bureau, c'est lui qui ouvre
+    ; RiotDroid. $1 : un raccourci manque.
+    StrCpy $1 0
+    ClearErrors
+    CreateDirectory "${MENU}"
+    CreateShortcut "${MENU}\RiotDroid.lnk" "$INSTDIR\riotdroidw.exe"
+    CreateShortcut "${MENU}\Désinstaller RiotDroid.lnk" "$INSTDIR\Desinstaller.exe"
+    ${If} $Bureau == 1
+        CreateShortcut "$DESKTOP\RiotDroid.lnk" "$INSTDIR\riotdroidw.exe"
+    ${Else}
+        Delete "$DESKTOP\RiotDroid.lnk"
+    ${EndIf}
+    ${If} ${Errors}
+        StrCpy $1 1
+    ${EndIf}
+
+    ; Raccourcis des comptes et commande « riotdroid », sans fenêtre.
     nsExec::ExecToLog '"$INSTDIR\riotdroid.exe" installation apres'
     Pop $0
     ${If} $0 == "3"
         MessageBox MB_OK|MB_ICONEXCLAMATION "Une autre copie de RiotDroid existe (installée avec cargo). Pour éviter les mélanges, lance « cargo uninstall riotdroid »." /SD IDOK
     ${ElseIf} $0 != "0"
-        MessageBox MB_OK|MB_ICONEXCLAMATION "RiotDroid est installé, mais un raccourci ou la commande « riotdroid » n'a pas pu être créé." /SD IDOK
+        StrCpy $1 1
+    ${EndIf}
+    ${If} $1 == 1
+        MessageBox MB_OK|MB_ICONEXCLAMATION "RiotDroid est installé, mais un raccourci ou la commande « riotdroid » n'a pas pu être mis en place." /SD IDOK
     ${EndIf}
 SectionEnd
 
@@ -222,6 +267,10 @@ Section Uninstall
         SetErrorLevel 2
         Abort
     ${EndIf}
+    Delete "$DESKTOP\RiotDroid.lnk"
+    Delete "${MENU}\RiotDroid.lnk"
+    Delete "${MENU}\Désinstaller RiotDroid.lnk"
+    RMDir "${MENU}"
     Delete "$INSTDIR\riotdroid.ancien.exe"
     Delete "$INSTDIR\riotdroid.nouveau.exe"
     Delete "$INSTDIR\riotdroid.nouveau.exe.part"

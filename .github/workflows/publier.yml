@@ -100,6 +100,7 @@ jobs:
           $exe = Join-Path $programme 'riotdroid.exe'
           $fenetre = Join-Path $programme 'riotdroidw.exe'
           $raccourci = Join-Path ([Environment]::GetFolderPath('Desktop')) 'RiotDroid.lnk'
+          $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'RiotDroid'
           $cle = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RiotDroid'
 
           function Lancer($fichier) {
@@ -115,9 +116,16 @@ jobs:
               # Le tube fait attendre riotdroidw.exe, qui n'a pas de console.
               $affichee = (& $fenetre --version | Out-String).Trim()
               if ($affichee -cne "riotdroidw $version") { throw "riotdroidw.exe --version rend « $affichee »." }
-              if (-not (Test-Path $raccourci)) { throw "Le raccourci du bureau manque." }
-              $visee = (New-Object -ComObject WScript.Shell).CreateShortcut($raccourci).TargetPath
-              if ($visee -ne $fenetre) { throw "Le raccourci du bureau ouvre « $visee »." }
+              $attendus = @{
+                  $raccourci = $fenetre
+                  (Join-Path $menu 'RiotDroid.lnk') = $fenetre
+                  (Join-Path $menu 'Désinstaller RiotDroid.lnk') = (Join-Path $programme 'Desinstaller.exe')
+              }
+              foreach ($lnk in $attendus.Keys) {
+                  if (-not (Test-Path $lnk)) { throw "Le raccourci $lnk manque." }
+                  $visee = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath
+                  if ($visee -ne $attendus[$lnk]) { throw "$lnk ouvre « $visee »." }
+              }
               if (-not (DansLePath)) { throw "La commande riotdroid n'est pas dans le Path." }
               $inscrite = (Get-ItemProperty $cle).DisplayVersion
               if ($inscrite -cne $version) { throw "DisplayVersion = « $inscrite »." }
@@ -149,6 +157,7 @@ jobs:
           if (Test-Path $programme) { throw 'Le dossier du programme est resté.' }
           if (Test-Path $cle) { throw 'La clé de désinstallation est restée.' }
           if (Test-Path $raccourci) { throw 'Le raccourci du bureau est resté.' }
+          if (Test-Path $menu) { throw 'Le dossier du menu Démarrer est resté.' }
           if (DansLePath) { throw 'La commande riotdroid est restée dans le Path.' }
 
   publier:

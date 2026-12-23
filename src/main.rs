@@ -115,7 +115,7 @@ enum Command {
 
 #[derive(Subcommand)]
 enum InstallationAction {
-    /// Raccourcis et commande `riotdroid`, après la pose des fichiers
+    /// Raccourcis des comptes et commande `riotdroid`, après la pose des fichiers
     Apres,
     /// Retrait avant la désinstallation
     Retrait {

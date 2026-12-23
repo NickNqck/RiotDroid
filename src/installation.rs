@@ -1,5 +1,6 @@
 //! Ce que l'installateur demande à RiotDroid : après la pose des fichiers,
-//! raccourcis et commande `riotdroid` ; avant la désinstallation, leur retrait.
+//! raccourcis des comptes et commande `riotdroid` ; avant la désinstallation, leur
+//! retrait. Les raccourcis « RiotDroid » (bureau et menu Démarrer) sont à lui.
 
 use crate::accounts::Registry;
 use crate::camera_install;
@@ -8,9 +9,7 @@ use crate::emulator::{self, EXIT_WAIT};
 use crate::java;
 use crate::runner::CommandRunner;
 use crate::sdk::SdkPaths;
-use crate::shortcut::{
-    account_shortcuts, create_shortcut, detail, powershell, remove_menu_shortcut, remove_shortcut,
-};
+use crate::shortcut::{account_shortcuts, create_shortcut, detail, powershell, remove_shortcut};
 use anyhow::bail;
 use std::ffi::OsStr;
 use std::io::ErrorKind;
@@ -67,9 +66,9 @@ fn set_command(r: &dyn CommandRunner, exe: &Path, add: bool) -> anyhow::Result<(
     Ok(())
 }
 
-/// Recrée le raccourci du menu et ceux des comptes déjà sur le bureau, pour
-/// qu'ils visent `exe`, puis ajoute la commande `riotdroid`. Tout est tenté ;
-/// les échecs sont réunis dans l'erreur.
+/// Recrée les raccourcis des comptes déjà sur le bureau, pour qu'ils visent
+/// `exe`, puis ajoute la commande `riotdroid`. Tout est tenté ; les échecs sont
+/// réunis dans l'erreur.
 pub fn after_install(
     r: &dyn CommandRunner,
     exe: &Path,
@@ -82,7 +81,6 @@ pub fn after_install(
             failures.push(format!("{e:#}"));
         }
     };
-    note(create_shortcut(r, exe, None).map(drop));
     match account_shortcuts(r) {
         Ok(names) => {
             for account in names.iter().filter_map(|name| reg.find(name)) {
@@ -151,7 +149,6 @@ pub fn before_uninstall_with(
             );
         }
     }
-    warn("Raccourci du menu gardé", remove_menu_shortcut(r));
     // Les comptes du registre, puis les raccourcis restés sur le bureau (compte
     // supprimé, registre illisible).
     let mut names: Vec<String> = reg.accounts.iter().map(|a| a.name.clone()).collect();
