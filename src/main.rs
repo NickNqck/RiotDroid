@@ -8,7 +8,8 @@ use riotdroid::app;
 use riotdroid::bench::{self, Bench};
 use riotdroid::camera;
 use riotdroid::camera_install;
-use riotdroid::config::{default_config_path, Config};
+use riotdroid::campaign::{self, Campaign};
+use riotdroid::config::{default_config_path, unknown_key_text, Config};
 use riotdroid::doctor::{run_doctor, Check};
 use riotdroid::emulator;
 use riotdroid::flow::{needs_setup, Hooks};
@@ -155,6 +156,18 @@ enum BancAction {
         /// Compte à ouvrir
         #[arg(long)]
         compte: String,
+        /// Sans la webcam RiotDroid
+        #[arg(long)]
+        sans_camera: bool,
+    },
+    /// Enchaîne tous les essais sans personne devant le PC
+    Campagne {
+        /// Compte à ouvrir pour les essais
+        #[arg(long)]
+        compte: String,
+        /// Durée totale
+        #[arg(long, default_value_t = 220)]
+        minutes: u64,
     },
     /// Supprime la copie du banc
     Nettoyer,
@@ -938,6 +951,9 @@ fn run(choice: Choice<'_>, double_click: bool) -> i32 {
 
 /// Ouvre le compte choisi sur l'appareil de `cfg`, ou le transmet au RiotDroid ouvert.
 fn open_choice(cfg: &Config, choice: Choice<'_>) -> anyhow::Result<Ready> {
+    for key in &cfg.unknown_keys {
+        eprintln!("⚠ {}", unknown_key_text(key));
+    }
     // Registre lu et compte choisi avant le démarrage de l'émulateur : un
     // compte inconnu ou un registre illisible n'allume rien.
     let reg_path = registry_path()?;
@@ -1092,7 +1108,8 @@ fn banc(action: BancAction) -> i32 {
             BancAction::Mesurer { compte, .. }
             | BancAction::Alleger { compte }
             | BancAction::Surete { compte }
-            | BancAction::Ouvrir { compte } => compte,
+            | BancAction::Campagne { compte, .. }
+            | BancAction::Ouvrir { compte, .. } => compte,
         };
         let registry = registry_path()?;
         // Un compte inconnu ne copie rien.
@@ -1101,8 +1118,13 @@ fn banc(action: BancAction) -> i32 {
             Selection::New(name) => bail!("Compte « {name} » inconnu."),
         };
         println!("Préparation de la copie d'Android (plusieurs minutes la première fois)…");
-        if let BancAction::Ouvrir { .. } = action {
-            return open_choice(&bench::ensure_copy(&cfg)?, Choice::Named(compte)).map(|_| ());
+        if let BancAction::Ouvrir { sans_camera, .. } = action {
+            let copy = bench::ensure_copy(&cfg)?;
+            let copy = Config {
+                camera: copy.camera && !sans_camera,
+                ..copy
+            };
+            return open_choice(&copy, Choice::Named(compte)).map(|_| ());
         }
         let copy_name = Config {
             avd_name: bench::copy_name(&cfg),
@@ -1123,8 +1145,10 @@ fn banc(action: BancAction) -> i32 {
             registry: &registry,
             account: &account,
             ready_within: bench::READY_WITHIN,
+            until: None,
         };
-        let say = |text: &str| println!("{text}");
+        let begin = Instant::now();
+        let say = |text: &str| println!("[{:>3} min] {text}", begin.elapsed().as_secs() / 60);
         match action {
             BancAction::Mesurer { fois, froid, .. } => {
                 let openings = bench.measure(&bench::ensure_copy(&cfg)?, fois, froid, &say)?;
@@ -1164,6 +1188,23 @@ fn banc(action: BancAction) -> i32 {
                 let copy = bench::ensure_copy(&cfg)?;
                 bench.safety(&copy, &|child| kill_tree(child, &copy), &say)?;
                 println!("Mise en veille sûre : les trois essais ont réussi.");
+            }
+            BancAction::Campagne { minutes, .. } => {
+                campaign::keep_awake();
+                let until = begin + Duration::from_secs(minutes * 60);
+                let campaign = Campaign {
+                    bench: Bench {
+                        until: Some(until),
+                        ..bench
+                    },
+                    real: &cfg,
+                    kill: &|child| kill_tree(child, &cfg),
+                    say: &say,
+                    until,
+                };
+                // Un peu plus de la moitié du temps reste aux applis.
+                campaign.run(begin + Duration::from_secs(minutes * 60 * 45 / 100));
+                say("Campagne terminée.");
             }
             BancAction::Ouvrir { .. } | BancAction::Nettoyer => {}
         }

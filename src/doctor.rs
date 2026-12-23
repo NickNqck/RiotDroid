@@ -291,6 +291,12 @@ pub fn run_doctor_with(
     let firmware = ps_bool(r, PS_FIRMWARE);
     let hypervisor = ps_bool(r, PS_HYPERVISOR);
     let mut checks = Vec::new();
+    for key in &cfg.unknown_keys {
+        checks.push(Check::Warn {
+            what: crate::config::unknown_key_text(key),
+            fix: "Corrige ou supprime cette ligne.".to_string(),
+        });
+    }
 
     // Un hyperviseur déjà actif met VirtualizationFirmwareEnabled à False
     // même quand SVM est activé : il compte comme OK.

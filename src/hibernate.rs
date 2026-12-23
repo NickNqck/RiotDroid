@@ -95,6 +95,16 @@ pub fn seal(cfg: &Config) -> anyhow::Result<()> {
     write_atomically(&mark_path(cfg), &text)
 }
 
+/// Vrai si une veille est marquée, quelle que soit la webcam de son démarrage.
+pub fn marked(cfg: &Config) -> bool {
+    mark_path(cfg).is_file() && kept(cfg)
+}
+
+/// Vrai si l'instantané est là : une reprise ratée l'a supprimé.
+pub fn kept(cfg: &Config) -> bool {
+    snapshot_dir(cfg).is_dir()
+}
+
 /// Retire la marque sans toucher à l'instantané.
 pub fn unseal(cfg: &Config) {
     let _ = std::fs::remove_file(mark_path(cfg));

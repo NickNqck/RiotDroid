@@ -960,3 +960,19 @@ fn settings_show_the_hibernation_box() {
     let h = sized(TALL, model);
     assert!(shows(&h, "Mise en veille d'Android (expérimental)"));
 }
+
+#[test]
+fn settings_show_a_misspelled_setting() {
+    let mut f = facts(&["Test"]);
+    f.config = Ok(Config {
+        unknown_keys: vec!["camara_zone".into()],
+        ..Config::default()
+    });
+    let mut model = Model::new(f);
+    model.handle(Event::ShowSettings);
+    let h = sized(TALL, model);
+    assert!(shows(
+        &h,
+        &riotdroid::config::unknown_key_text("camara_zone")
+    ));
+}

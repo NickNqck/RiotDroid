@@ -1,5 +1,6 @@
 //! Configuration de RiotDroid (valeurs par défaut + fichier `config.toml` optionnel).
 
+use crate::config_edit::KEYS;
 use anyhow::Context;
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,9 @@ pub struct Config {
     /// l'exécution, jamais lu du fichier).
     #[serde(skip)]
     pub account_name: Option<String>,
+    /// Clés du fichier que RiotDroid ne connaît pas (fautes de frappe), ignorées.
+    #[serde(skip)]
+    pub unknown_keys: Vec<String>,
 }
 
 impl Default for Config {
@@ -58,8 +62,51 @@ impl Default for Config {
             veille: false,
             camera_webcam: None,
             account_name: None,
+            unknown_keys: Vec::new(),
         }
     }
+}
+
+/// Clés d'anciennes versions, laissées dans le fichier : rien à signaler.
+const OLD_KEYS: [&str; 1] = ["obs_path"];
+
+fn unknown_keys(text: &str) -> Vec<String> {
+    let table: toml::Table = toml::from_str(text).unwrap_or_default();
+    table
+        .keys()
+        .filter(|k| !KEYS.contains(&k.as_str()) && !OLD_KEYS.contains(&k.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Ce qui est dit d'une clé inconnue, avec la clé connue la plus proche.
+pub fn unknown_key_text(key: &str) -> String {
+    let text = format!("Le réglage « {key} » n'existe pas dans config.toml : il est ignoré.");
+    let lower = key.to_lowercase();
+    match KEYS
+        .iter()
+        .map(|known| (distance(&lower, known), known))
+        .min()
+    {
+        Some((d, known)) if d <= 2 => format!("{text} Tu voulais dire « {known} » ?"),
+        _ => text,
+    }
+}
+
+/// Nombre de lettres à ajouter, retirer ou changer pour passer de `a` à `b`.
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let change = diagonal + usize::from(ca != *cb);
+            diagonal = row[j + 1];
+            row[j + 1] = change.min(row[j] + 1).min(diagonal + 1);
+        }
+    }
+    row[b.len()]
 }
 
 impl Config {
@@ -67,8 +114,12 @@ impl Config {
     /// champs absents → valeur par défaut du champ.
     pub fn load_or_default(path: &Path) -> anyhow::Result<Config> {
         match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text)
-                .with_context(|| format!("Configuration invalide : {}", path.display())),
+            Ok(text) => {
+                let mut cfg: Config = toml::from_str(&text)
+                    .with_context(|| format!("Configuration invalide : {}", path.display()))?;
+                cfg.unknown_keys = unknown_keys(&text);
+                Ok(cfg)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
             Err(e) => Err(e).with_context(|| {
                 format!("Impossible de lire la configuration : {}", path.display())

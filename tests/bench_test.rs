@@ -368,6 +368,7 @@ fn lightening_finds_the_app_riot_needs() {
         registry: &r.registry,
         account: &account,
         ready_within: Duration::from_millis(50),
+        until: None,
     };
     let journal = dir.path().join("banc.csv");
     let found = bench.lighten(&cfg, &journal, &|_| {}).unwrap();
@@ -399,6 +400,7 @@ fn cold_measures_are_all_cold() {
         registry: &r.registry,
         account: &account,
         ready_within: Duration::from_secs(5),
+        until: None,
     };
     let copy = copy_device(&cfg).unwrap();
     let openings = bench.measure(&copy, 3, true, &|_| {}).unwrap();
@@ -415,4 +417,50 @@ fn cold_measures_are_all_cold() {
         .unwrap()
         .iter()
         .any(|c| c.contains("snapshot save")));
+}
+
+/// À l'heure limite, la recherche s'arrête sans perdre ce qui est déjà noté.
+#[test]
+fn the_search_stops_on_time() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = fake_device(dir.path());
+    let r = android(dir.path());
+    let account = Account::new("Test", 10);
+    let bench = Bench {
+        r: &r,
+        start: &|_, _| Ok(None),
+        sleep: &|_| {},
+        registry: &r.registry,
+        account: &account,
+        ready_within: Duration::from_millis(50),
+        until: Some(std::time::Instant::now()),
+    };
+    let journal = dir.path().join("banc.csv");
+    std::fs::write(&journal, "ok,com.example.a\n").unwrap();
+    let e = bench.lighten(&cfg, &journal, &|_| {}).err().unwrap();
+    assert!(format!("{e:#}").contains("Temps écoulé"), "{e:#}");
+    assert_eq!(
+        std::fs::read_to_string(&journal).unwrap(),
+        "ok,com.example.a\n"
+    );
+}
+
+/// Un Android qui ne répond plus est vu comme figé.
+#[test]
+fn a_silent_android_is_frozen() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = fake_device(dir.path());
+    let r = android(dir.path());
+    let account = Account::new("Test", 10);
+    let bench = Bench {
+        r: &r,
+        start: &|_, _| Ok(None),
+        sleep: &|_| {},
+        registry: &r.registry,
+        account: &account,
+        ready_within: Duration::from_secs(5),
+        until: None,
+    };
+    assert!(bench.frozen(&cfg).is_some());
 }

@@ -372,7 +372,7 @@ RiotDroid ne se sert plus d'OBS. Si une ancienne version l'a utilisé, il reste 
 
 ## Configuration
 
-La plupart de ces réglages se font dans [Réglages](#réglages). Le fichier reste disponible pour qui le préfère : `%APPDATA%\RiotDroid\config.toml`, facultatif. Toutes les valeurs ont une valeur par défaut. RiotDroid le réécrit quand tu changes un réglage dans la fenêtre : seules les clés changées sont touchées, et les commentaires sont gardés. Si le fichier devient illisible, la fenêtre le signale et propose de remettre les réglages d'origine (il est gardé à côté, sous un autre nom). Si l'image de l'écran apparaît à l'envers, ajoute :
+La plupart de ces réglages se font dans [Réglages](#réglages). Le fichier reste disponible pour qui le préfère : `%APPDATA%\RiotDroid\config.toml`, facultatif. Toutes les valeurs ont une valeur par défaut. RiotDroid le réécrit quand tu changes un réglage dans la fenêtre : seules les clés changées sont touchées, et les commentaires sont gardés. Un nom de réglage mal écrit est ignoré : « Réglages », « Vérifier l'ordinateur » et le terminal le signalent, avec le nom le plus proche. Si le fichier devient illisible, la fenêtre le signale et propose de remettre les réglages d'origine (il est gardé à côté, sous un autre nom). Si l'image de l'écran apparaît à l'envers, ajoute :
 
 ```toml
 flip_frames = true

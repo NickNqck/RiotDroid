@@ -340,6 +340,8 @@ fn copy_dir(src: &Path, dst: &Path) -> anyhow::Result<()> {
 /// Riot Mobile doit s'ouvrir en moins de 15 s : au-delà, il annonce une absence
 /// d'Internet.
 pub const READY_WITHIN: Duration = Duration::from_secs(15);
+/// Limite de repli quand le PC est trop lent, même sans rien désactiver.
+const READY_AT_WORST: Duration = Duration::from_secs(30);
 /// Android écrit la liste des applis désactivées jusqu'à 10 s après la commande.
 const SETTLE: Duration = Duration::from_secs(12);
 /// Android figé après une reprise ne se voit qu'au bout d'une vingtaine de secondes.
@@ -370,6 +372,8 @@ pub struct Bench<'a> {
     pub account: &'a Account,
     /// Délai d'ouverture de Riot Mobile pendant la recherche (`READY_WITHIN`).
     pub ready_within: Duration,
+    /// Heure limite de la recherche ; les essais faits sont gardés.
+    pub until: Option<Instant>,
 }
 
 impl Bench<'_> {
@@ -384,6 +388,8 @@ impl Bench<'_> {
         let resumed = hibernate::ready(cfg);
         let begin = Instant::now();
         let child = (self.start)(self.r, cfg)?;
+        // Une reprise ratée finit par un démarrage à froid.
+        let resumed = resumed && hibernate::kept(cfg);
         chrono::mark(Step::Emulator);
         let app = self.open_account(cfg, resumed, within);
         let total = begin.elapsed();
@@ -536,7 +542,16 @@ impl Bench<'_> {
 
     /// Désactive `off`, redémarre à froid, ouvre le compte : vrai si Riot Mobile
     /// s'ouvre comme il faut. Une copie qui ne démarre plus est refaite.
-    pub fn works(&self, real: &Config, all: &[String], off: &[String]) -> anyhow::Result<bool> {
+    pub fn works(
+        &self,
+        real: &Config,
+        all: &[String],
+        off: &[String],
+        within: Duration,
+    ) -> anyhow::Result<bool> {
+        if self.until.is_some_and(|until| Instant::now() >= until) {
+            bail!("Temps écoulé : relance la recherche, elle reprendra ici.");
+        }
         let cold = |cfg: Config| Config {
             veille: false,
             ..cfg
@@ -552,7 +567,7 @@ impl Bench<'_> {
         let set = self.set_apps(&cfg, all, off);
         self.close(&cfg, child, false);
         set?;
-        match self.open(&cfg, self.ready_within) {
+        match self.open(&cfg, within) {
             Ok(Some(mut o)) => {
                 let child = o.child.take();
                 self.close(&cfg, child, false);
@@ -585,11 +600,33 @@ impl Bench<'_> {
         }
         say(&format!("{} applis à essayer.", all.len()));
         let mut journal = Journal::open(journal)?;
+        // Un PC lent ou un raté isolé ne doit pas arrêter toute la recherche.
+        let mut within = self.ready_within;
+        let mut opens = false;
+        for try_within in [within, within, READY_AT_WORST] {
+            within = try_within;
+            opens = self.works(real, &all, &[], within)?;
+            if opens {
+                break;
+            }
+        }
+        if !opens {
+            bail!(
+                "Riot Mobile ne s'ouvre pas en {} s avant même de désactiver une appli.",
+                within.as_secs()
+            );
+        }
+        say(&format!(
+            "Sans rien désactiver, Riot Mobile s'ouvre en moins de {} s : c'est la limite des essais.",
+            within.as_secs()
+        ));
         let mut tries = 0;
         let mut works = |off: &[String]| {
             journal.check(off, &mut |off| {
                 tries += 1;
-                let ok = self.works(real, &all, off)?;
+                // Raté deux fois de suite : ce n'est pas un hasard.
+                let ok =
+                    self.works(real, &all, off, within)? || self.works(real, &all, off, within)?;
                 say(&format!(
                     "Essai {tries} : {} applis désactivées, Riot Mobile {}.",
                     off.len(),
@@ -598,9 +635,6 @@ impl Bench<'_> {
                 Ok(ok)
             })
         };
-        if !works(&[])? {
-            bail!("Riot Mobile ne s'ouvre pas en 15 s avant même de désactiver une appli.");
-        }
         let needed = needed(&all, &mut works)?;
         let useless: Vec<String> = all
             .iter()
@@ -614,10 +648,10 @@ impl Bench<'_> {
         let mut everything = all.clone();
         everything.extend(google);
         let google_needed = !journal.check(&without_google, &mut |off| {
-            self.works(real, &everything, off)
+            self.works(real, &everything, off, within)
         })?;
         // Dernier réglage : la liste trouvée, services Google rétablis.
-        if !self.works(real, &everything, &useless)? {
+        if !self.works(real, &everything, &useless, within)? {
             bail!("La liste trouvée ne passe pas un second essai : relance la recherche.");
         }
         Ok(Found {
@@ -644,6 +678,30 @@ impl Bench<'_> {
             .context("Heure d'Android illisible")?;
         let pc = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
         Ok((android, pc))
+    }
+
+    /// Suit l'heure d'Android pendant une minute après une ouverture : `None` s'il
+    /// avance normalement, sinon ce qui a été vu.
+    pub fn frozen(&self, cfg: &Config) -> Option<String> {
+        let (android, pc) = match self.clocks(cfg) {
+            Ok(clocks) => clocks,
+            Err(e) => return Some(format!("{e:#}")),
+        };
+        for _ in 0..6 {
+            (self.sleep)(ALIVE_AFTER / 6);
+            match self.clocks(cfg) {
+                Ok((a, p)) if hibernate::keeps_time(android, a, pc, p) => {}
+                Ok((a, p)) => {
+                    return Some(format!(
+                        "{} s passées sur le PC, {} s dans Android",
+                        p - pc,
+                        a - android
+                    ))
+                }
+                Err(e) => return Some(format!("{e:#}")),
+            }
+        }
+        None
     }
 
     /// Essais de sûreté de la veille : ce qui est fait dans une session survit à
@@ -707,15 +765,8 @@ impl Bench<'_> {
             }
             // Figé, Android répond encore quelques secondes : il faut attendre.
             let (android, pc) = self.clocks(cfg)?;
-            (self.sleep)(ALIVE_AFTER);
-            let (android_after, pc_after) = self.clocks(cfg)?;
-            if !hibernate::keeps_time(android, android_after, pc, pc_after) {
-                bail!(
-                    "ÉCHEC : Android se fige après la reprise ({} s passées sur le PC, {} s \
-                     dans Android).",
-                    pc_after - pc,
-                    android_after - android
-                );
+            if let Some(seen) = self.frozen(cfg) {
+                bail!("ÉCHEC : Android se fige après la reprise ({seen}).");
             }
             say(&format!(
                 "2. Reprise : fichier gardé, Android avance normalement ; son heure est \

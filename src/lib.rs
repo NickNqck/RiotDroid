@@ -8,6 +8,7 @@ pub mod avd;
 pub mod bench;
 pub mod camera;
 pub mod camera_install;
+pub mod campaign;
 pub mod chrono;
 pub mod config;
 pub mod config_edit;

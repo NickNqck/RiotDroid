@@ -39,6 +39,9 @@ fn body(ui: &mut Ui, model: &Model, events: &mut Vec<Event>) {
     display(ui, model, events);
     match &model.facts.config {
         Ok(cfg) => {
+            for key in &cfg.unknown_keys {
+                ui.colored_label(RED, crate::config::unknown_key_text(key));
+            }
             camera(ui, model, cfg, events);
             android(ui, model, cfg, events);
             riotdroid(ui, model, cfg, events);
