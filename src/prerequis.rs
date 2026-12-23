@@ -43,6 +43,30 @@ if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
     Write-Output $dialog.FileName
 }"#;
 
+const FOLDER_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+$dialog.Description = 'Choisis le dossier d''Android'
+if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    Write-Output $dialog.SelectedPath
+}"#;
+
+/// Fenêtre Windows de choix du dossier d'Android ; annulée : `None`.
+pub fn pick_folder(r: &dyn CommandRunner) -> anyhow::Result<Option<PathBuf>> {
+    let out = powershell(r, FOLDER_SCRIPT, &[])?;
+    if out.status != 0 {
+        bail!(
+            "La fenêtre de choix du dossier n'a pas pu s'ouvrir : {}",
+            out.stderr.trim()
+        );
+    }
+    let path = out.stdout.trim();
+    Ok((!path.is_empty()).then(|| PathBuf::from(path)))
+}
+
 fn powershell(
     r: &dyn CommandRunner,
     script: &str,

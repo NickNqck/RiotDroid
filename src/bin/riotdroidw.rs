@@ -40,7 +40,7 @@ mod window {
     use riotdroid::desktop::{error_box, focus_window};
     use riotdroid::instance::lock;
     use riotdroid::launcher::view::{self, MIN_SIZE, SIZE, TITLE};
-    use riotdroid::prerequis::pick_app;
+    use riotdroid::prerequis::{pick_app, pick_folder};
     use riotdroid::runner::SystemRunner;
     use std::sync::Arc;
 
@@ -79,7 +79,8 @@ mod window {
             Ok(lock) => lock,
             Err(_) => None,
         };
-        let mut app = App::new(paths, lock, Arc::new(|| pick_app(&SystemRunner)));
+        let mut app = App::new(paths, lock, Arc::new(|| pick_app(&SystemRunner)))
+            .with_folder_picker(Arc::new(|| pick_folder(&SystemRunner)));
         if let Some(name) = &account {
             app.open_account(name);
         }
@@ -100,7 +101,7 @@ mod window {
             options,
             Box::new(|cc| {
                 view::style(&cc.egui_ctx);
-                app.search_update(&cc.egui_ctx);
+                app.search_update(&cc.egui_ctx, false);
                 Ok(Box::new(app))
             }),
         )
@@ -123,13 +124,14 @@ mod app {
     use riotdroid::accounts::accounts_path;
     use riotdroid::camera_install::InstallState;
     use riotdroid::config::{default_config_path, Config};
+    use riotdroid::config_edit::{self, Change};
     use riotdroid::desktop::{allow_foreground, open_url};
     use riotdroid::installation::{installed_dir, UNINSTALLER};
     use riotdroid::instance::{instance_path, is_open, lock};
     use riotdroid::launcher::facts::{camera_state, read_facts, Sources};
     use riotdroid::launcher::jobs::{lock_within, Job, Warm};
     use riotdroid::launcher::model::{
-        Available, Effect, Event, Facts, Model, Notice, Request, BUSY, CLOSE_FIRST, SITE,
+        Available, Effect, Event, Facts, Model, Notice, Request, Search, BUSY, CLOSE_FIRST, SITE,
     };
     use riotdroid::launcher::view;
     use riotdroid::settings::{settings_path, Settings};
@@ -304,8 +306,14 @@ mod app {
     }
 
     /// La mise à jour à proposer, si `latest` est plus récente que ce programme.
-    fn available(config_dir: &Path, latest: Version) -> Option<Available> {
-        let quiet = match update::offer(update::current(), latest, update::skipped(config_dir)) {
+    fn available(config_dir: &Path, latest: Version, asked: bool) -> Option<Available> {
+        // Demandée : la version refusée est dite aussi.
+        let skipped = if asked {
+            None
+        } else {
+            update::skipped(config_dir)
+        };
+        let quiet = match update::offer(update::current(), latest, skipped) {
             Offer::Nothing => return None,
             Offer::Ask => false,
             Offer::Remind => true,
@@ -335,6 +343,9 @@ mod app {
             .max_by_key(|image| image.len())
     }
 
+    /// La réponse d'une recherche : la mise à jour trouvée, ou la raison de l'échec.
+    type Found = Result<Option<Available>, String>;
+
     pub struct App {
         paths: Paths,
         model: Model,
@@ -353,8 +364,13 @@ mod app {
         pick: Pick,
         /// La réponse attendue du choix de fichier ouvert.
         picking: Option<Receiver<anyhow::Result<Option<PathBuf>>>>,
-        /// La réponse attendue de la recherche de mise à jour.
-        searching: Option<Receiver<Available>>,
+        /// Le choix d'un dossier pour Android, comme `pick`.
+        pick_folder: Pick,
+        /// La réponse attendue du choix de dossier.
+        picking_folder: Option<Receiver<anyhow::Result<Option<PathBuf>>>>,
+        /// La recherche de mise à jour en cours : demandée depuis « Réglages » ou
+        /// au démarrage.
+        searching: Option<(bool, Receiver<Found>)>,
         read_at: Instant,
         /// Le désinstalleur est lancé : la fenêtre se ferme pour lui.
         closing: bool,
@@ -387,11 +403,19 @@ mod app {
                 queued: None,
                 pick,
                 picking: None,
+                pick_folder: Arc::new(|| -> anyhow::Result<Option<PathBuf>> { Ok(None) }),
+                picking_folder: None,
                 searching: None,
                 read_at: Instant::now(),
                 closing: false,
                 lock,
             }
+        }
+
+        /// Le choix de dossier d'Android, pour la fenêtre réelle et les tests.
+        pub fn with_folder_picker(mut self, pick: Pick) -> App {
+            self.pick_folder = pick;
+            self
         }
 
         /// Ouvre le compte demandé par un raccourci.
@@ -409,18 +433,53 @@ mod app {
             }
         }
 
-        /// Cherche une mise à jour dans un fil à part, si `maj = true` et si cette
-        /// copie vient de l'installateur. Sans réseau, rien n'est dit.
-        pub fn search_update(&mut self, ctx: &Context) {
-            let wanted = Config::load_or_default(&self.paths.config).is_ok_and(|cfg| cfg.maj);
+        /// Cherche une mise à jour dans un fil à part. Au démarrage, seulement si
+        /// `maj = true` et si cette copie vient de l'installateur ; demandée depuis
+        /// « Réglages », toujours, et sa réponse est dite, même pour une version
+        /// refusée avant. Sans réseau, au démarrage, rien n'est dit.
+        pub fn search_update(&mut self, ctx: &Context, asked: bool) {
+            let wanted =
+                asked || Config::load_or_default(&self.paths.config).is_ok_and(|cfg| cfg.maj);
             if !wanted || installed_dir(&self.paths.window).is_none() {
                 return;
             }
             let config_dir = self.paths.config_dir.clone();
-            self.searching = Some(in_background(ctx, move || {
-                let latest = update::fetch_latest(&update::releases(), SEARCH).ok()?;
-                available(&config_dir, latest.version)
-            }));
+            self.searching = Some((
+                asked,
+                in_background(ctx, move || {
+                    Some(match update::fetch_latest(&update::releases(), SEARCH) {
+                        Ok(latest) => Ok(available(&config_dir, latest.version, asked)),
+                        Err(e) => Err(format!("{e:#}")),
+                    })
+                }),
+            ));
+        }
+
+        /// Reçoit la réponse de la recherche en cours, si elle est arrivée.
+        fn follow_search(&mut self) {
+            let Some((asked, receiver)) = &self.searching else {
+                return;
+            };
+            let found = match receiver.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                // Le fil s'est arrêté sans répondre.
+                Err(TryRecvError::Disconnected) => {
+                    Err("La recherche s'est arrêtée sans réponse.".to_string())
+                }
+                Ok(found) => found,
+            };
+            let asked = *asked;
+            self.searching = None;
+            match (asked, found) {
+                (true, Ok(Some(update))) => {
+                    self.model.update = Some(update);
+                    self.model.search_ended(Search::Idle);
+                }
+                (true, Ok(None)) => self.model.search_ended(Search::UpToDate),
+                (true, Err(e)) => self.model.search_ended(Search::Failed(e)),
+                (false, Ok(Some(update))) => self.model.update = Some(update),
+                (false, _) => {}
+            }
         }
 
         /// Suit les fils, les programmes lancés et les fichiers. Vrai si la fenêtre
@@ -431,10 +490,7 @@ mod app {
                 return true;
             }
             ctx.request_repaint_after(REFRESH);
-            if let Some(update) = self.searching.as_ref().and_then(|r| r.try_recv().ok()) {
-                self.model.update = Some(update);
-                self.searching = None;
-            }
+            self.follow_search();
             self.follow_picking();
             if self.read_at.elapsed() < REFRESH {
                 return false;
@@ -501,12 +557,11 @@ mod app {
                         ));
                     }
                 }
-                // Branchés à la tâche 7 du plan (réglages, dossier, recherche).
-                Effect::SaveConfig(_)
-                | Effect::ResetConfig
-                | Effect::ApplyConfig
-                | Effect::PickFolder
-                | Effect::SearchUpdate => {}
+                Effect::SaveConfig(changes) => self.save_config(&changes),
+                Effect::ResetConfig => self.reset_config(),
+                Effect::ApplyConfig => self.apply_config(),
+                Effect::PickFolder => self.pick_folder_window(ctx),
+                Effect::SearchUpdate => self.search_update(ctx, true),
             }
         }
 
@@ -521,6 +576,7 @@ mod app {
         }
 
         fn follow_picking(&mut self) {
+            self.follow_folder();
             let Some(answer) = &self.picking else {
                 return;
             };
@@ -542,10 +598,83 @@ mod app {
             }
         }
 
+        /// Le dossier choisi remplit « Avancé » ; rien n'est écrit.
+        fn follow_folder(&mut self) {
+            let Some(answer) = &self.picking_folder else {
+                return;
+            };
+            let answer = match answer.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => Ok(None),
+                Ok(answer) => answer,
+            };
+            self.picking_folder = None;
+            match answer {
+                Ok(Some(folder)) => self.model.folder_picked(&folder),
+                Ok(None) => {}
+                Err(e) => self.notify(format!("{e:#}")),
+            }
+        }
+
+        /// Ouvre le choix du dossier d'Android, un seul à la fois.
+        fn pick_folder_window(&mut self, ctx: &Context) {
+            if self.picking_folder.is_some() {
+                return;
+            }
+            allow_foreground();
+            let pick = self.pick_folder.clone();
+            self.picking_folder = Some(in_background(ctx, move || Some(pick())));
+        }
+
+        /// Écrit les réglages simples, puis les relit : c'est le fichier qui fait foi.
+        fn save_config(&mut self, changes: &[Change]) {
+            match config_edit::save(&self.paths.config, changes) {
+                Ok(()) => {
+                    self.camera = self.paths.camera();
+                    self.reload_config();
+                }
+                Err(e) => self.notify(format!(
+                    "Les réglages n'ont pas pu être enregistrés : {e:#}"
+                )),
+            }
+        }
+
+        fn reset_config(&mut self) {
+            match config_edit::reset(&self.paths.config) {
+                Ok(()) => {
+                    self.camera = self.paths.camera();
+                    match Config::load_or_default(&self.paths.config) {
+                        Ok(cfg) => self.model.config_reset(cfg),
+                        Err(e) => self.notify(format!("{e:#}")),
+                    }
+                }
+                Err(e) => self.notify(format!(
+                    "Les réglages n'ont pas pu être remis à zéro : {e:#}"
+                )),
+            }
+        }
+
+        /// Relit `config.toml` dans la fenêtre.
+        fn reload_config(&mut self) {
+            match Config::load_or_default(&self.paths.config) {
+                Ok(cfg) => self.model.config_saved(cfg),
+                Err(e) => self.notify(format!("{e:#}")),
+            }
+        }
+
+        /// Quitter « Réglages » : Android repart une seule fois, pour les réglages
+        /// qui valent au démarrage. Un compte ouvert garde le sien.
+        fn apply_config(&mut self) {
+            if !self.session_running() {
+                self.release_android();
+                self.preload_due = true;
+            }
+        }
+
         /// Lance `request`, ou l'affiche et la met en attente tant qu'Android
         /// n'est pas prêt pour elle.
         fn submit(&mut self, request: Request, file: Option<PathBuf>) {
-            if !opens(&request) {
+            if !opens(&request) && !request.alongside() {
                 self.model.set_facts(self.paths.facts(self.camera));
                 if self.model.blocked(&request).is_none() && self.must_wait(&request) {
                     if !uses_android(&request) {
@@ -590,8 +719,11 @@ mod app {
             if cancelled {
                 self.failed(&request, &anyhow::anyhow!(CLOSE_FIRST));
             } else {
-                // Android est peut-être éteint : à refaire, même si rien ne part.
-                self.preload_due = true;
+                // Android est peut-être éteint : à refaire, même si rien ne part. Éteindre
+                // Android ne le rallume pas.
+                if request != Request::Stop {
+                    self.preload_due = true;
+                }
                 self.start(request, file.as_deref());
             }
         }
@@ -653,6 +785,15 @@ mod app {
         fn start(&mut self, request: Request, file: Option<&Path>) {
             if opens(&request) {
                 self.preload_due = false;
+                allow_foreground();
+                let job = Job::start(&self.paths.console, request.clone(), file, None);
+                return self.follow(request, job);
+            }
+            // Vérifier, raccourcis : sans verrou de travail, même compte ouvert.
+            if request.alongside() {
+                if let Some(reason) = self.model.blocked(&request) {
+                    return self.notify(reason.to_string());
+                }
                 allow_foreground();
                 let job = Job::start(&self.paths.console, request.clone(), file, None);
                 return self.follow(request, job);
@@ -728,7 +869,9 @@ mod app {
             let mut updated = false;
             for (request, code, output) in &ended {
                 self.model.finished(request, *code, output);
-                self.preload_due |= !opens(request);
+                // Éteindre Android ne doit pas le rallumer tout de suite.
+                self.preload_due |=
+                    !opens(request) && !request.alongside() && *request != Request::Stop;
                 updated |= *request == Request::Update && *code == 0;
             }
             if !ended.is_empty() {
@@ -818,10 +961,19 @@ mod app {
         fn refused_version_is_quiet() {
             let tmp = tempfile::tempdir().unwrap();
             let newer = Version(99, 0, 0);
-            assert_eq!(available(tmp.path(), update::current()), None);
-            assert!(!available(tmp.path(), newer).unwrap().quiet);
+            assert_eq!(available(tmp.path(), update::current(), false), None);
+            assert!(!available(tmp.path(), newer, false).unwrap().quiet);
             update::skip(tmp.path(), newer).unwrap();
-            assert!(available(tmp.path(), newer).unwrap().quiet);
+            assert!(available(tmp.path(), newer, false).unwrap().quiet);
+        }
+
+        #[test]
+        fn asked_search_tells_a_refused_version() {
+            let tmp = tempfile::tempdir().unwrap();
+            let newer = Version(99, 0, 0);
+            update::skip(tmp.path(), newer).unwrap();
+            // Demandée depuis « Réglages » : la version refusée est proposée.
+            assert!(!available(tmp.path(), newer, true).unwrap().quiet);
         }
     }
 
@@ -830,7 +982,8 @@ mod app {
     mod flow_tests {
         use super::*;
         use riotdroid::avd::{avd_dir, avd_home};
-        use riotdroid::launcher::model::RowStatus;
+        use riotdroid::config_edit::Change;
+        use riotdroid::launcher::model::{RowStatus, Search};
         use riotdroid::sdk::SdkPaths;
         use riotdroid::state::State;
         use std::os::unix::fs::PermissionsExt;
@@ -963,6 +1116,140 @@ mod app {
 
         fn notice(app: &App) -> Option<&str> {
             app.model.notice.as_ref().map(|n| n.text.as_str())
+        }
+
+        #[test]
+        fn saved_change_is_read_back() {
+            let (dir, paths) = folder(true, "");
+            let mut app = App::new(paths, None, no_pick());
+            send(&mut app, Event::Change(Change::Gpu("angle".into())));
+            let saved = Config::load_or_default(&dir.path().join("config.toml")).unwrap();
+            assert_eq!(saved.gpu, "angle");
+            assert_eq!(app.model.facts.config.as_ref().unwrap().gpu, "angle");
+            assert_eq!(notice(&app), None);
+        }
+
+        #[test]
+        fn leaving_settings_restarts_the_warm_android_once() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (dir, paths) = warm_folder("");
+            android_is_ready(&dir);
+            let mut app = App::new(paths, None, no_pick());
+            run_until(&mut app, |app| in_phase(app, Phase::Ready));
+            send(&mut app, Event::ShowSettings);
+            send(&mut app, Event::Change(Change::Gpu("angle".into())));
+            send(&mut app, Event::Change(Change::FlipFrames(true)));
+            send(&mut app, Event::Cancel);
+            run_until(&mut app, |_| calls(&dir).len() == 3);
+            settle(&mut app);
+            assert_eq!(calls(&dir), ["prechauffe", "fin", "prechauffe"]);
+        }
+
+        #[test]
+        fn settings_never_touch_an_open_account() {
+            let (dir, paths) = folder(true, "");
+            publish(&dir, Phase::Open, Some("Test"));
+            // Riot Mobile tient son verrou d'instance : il est bien ouvert.
+            let _open = lock(&paths.sources.instance).unwrap();
+            let mut app = App::new(paths, None, no_pick());
+            send(&mut app, Event::ShowSettings);
+            send(&mut app, Event::Change(Change::Gpu("angle".into())));
+            send(&mut app, Event::Cancel);
+            settle(&mut app);
+            assert!(calls(&dir).is_empty());
+            assert!(in_phase(&app, Phase::Open));
+        }
+
+        #[test]
+        fn stop_is_not_followed_by_a_preload() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (dir, paths) = warm_folder("");
+            android_is_ready(&dir);
+            let mut app = App::new(paths, None, no_pick());
+            run_until(&mut app, |app| in_phase(app, Phase::Ready));
+            send(&mut app, Event::Stop);
+            run_until(&mut app, |_| calls(&dir).len() == 3);
+            settle(&mut app);
+            assert_eq!(calls(&dir), ["prechauffe", "fin", "stop"]);
+        }
+
+        #[test]
+        fn rename_waits_for_a_warming_android_then_runs_without_stopping_it() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let (dir, paths) = warm_folder("");
+            let mut app = App::new(paths, None, no_pick());
+            run_until(&mut app, |app| in_phase(app, Phase::Warming));
+            send(&mut app, Event::StartRenaming("Test".into()));
+            send(&mut app, Event::RenameEdited("Autre".into()));
+            send(&mut app, Event::ConfirmRename);
+            settle(&mut app);
+            assert!(!calls(&dir).iter().any(|c| c.starts_with("compte renommer")));
+            android_is_ready(&dir);
+            run_until(&mut app, |_| {
+                calls(&dir)
+                    .iter()
+                    .any(|c| c == "compte renommer -- Test Autre")
+            });
+            assert!(!calls(&dir).iter().any(|c| c == "fin"));
+        }
+
+        #[test]
+        fn doctor_runs_without_the_work_lock_and_with_an_open_account() {
+            let (dir, paths) = folder(true, "");
+            publish(&dir, Phase::Open, Some("Test"));
+            let work = lock(&paths.work_file()).unwrap();
+            assert!(work.is_some());
+            let mut app = App::new(paths, None, no_pick());
+            send(&mut app, Event::Doctor);
+            run_until(&mut app, |app| app.jobs.is_empty());
+            assert_eq!(calls(&dir), ["doctor"]);
+            assert_eq!(notice(&app), None);
+        }
+
+        #[test]
+        fn broken_config_can_be_reset_and_the_list_comes_back() {
+            let (dir, paths) = folder(true, "");
+            std::fs::write(dir.path().join("config.toml"), "sdk_dir = [\n").unwrap();
+            let mut app = App::new(paths, None, no_pick());
+            assert!(app.model.facts.config.is_err());
+            send(&mut app, Event::ShowSettings);
+            send(&mut app, Event::StartReset);
+            send(&mut app, Event::ConfirmReset);
+            run_until(&mut app, |app| app.model.facts.accounts.is_ok());
+            assert!(app.model.facts.config.is_ok());
+            assert!(dir.path().join("config.toml.ancien").is_file());
+        }
+
+        #[test]
+        fn folder_choice_fills_the_field_without_saving() {
+            let (dir, paths) = folder(true, "");
+            let before = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+            let pick: Pick = Arc::new(|| Ok(Some(PathBuf::from("D:\\Android"))));
+            let mut app = App::new(paths, None, no_pick()).with_folder_picker(pick);
+            send(&mut app, Event::PickFolder);
+            run_until(&mut app, |app| app.picking_folder.is_none());
+            assert_eq!(app.model.advanced.sdk_dir, "D:\\Android");
+            let after = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+            assert_eq!(before, after);
+        }
+
+        #[test]
+        fn asked_search_tells_a_failure_and_an_up_to_date_answer() {
+            let (_dir, paths) = folder(true, "");
+            let mut app = App::new(paths, None, no_pick());
+            let (sender, receiver) = mpsc::channel();
+            sender.send(Err("pas de réseau".to_string())).unwrap();
+            app.searching = Some((true, receiver));
+            app.model.search = Search::Running;
+            app.follow_search();
+            assert_eq!(app.model.search, Search::Failed("pas de réseau".into()));
+
+            let (sender, receiver) = mpsc::channel();
+            sender.send(Ok(None)).unwrap();
+            app.searching = Some((true, receiver));
+            app.model.search = Search::Running;
+            app.follow_search();
+            assert_eq!(app.model.search, Search::UpToDate);
         }
 
         #[test]

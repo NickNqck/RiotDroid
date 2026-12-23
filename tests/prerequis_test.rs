@@ -183,6 +183,22 @@ fn dism_codes() {
 }
 
 #[test]
+fn pick_folder_cases() {
+    use riotdroid::prerequis::pick_folder;
+    let pick = |status: i32, stdout: &str| {
+        let r = FakeRunner::new();
+        r.expect("powershell", &["-Command"], out(status, stdout));
+        pick_folder(&r)
+    };
+    assert_eq!(
+        pick(0, "D:\\Android\r\n").unwrap(),
+        Some(PathBuf::from("D:\\Android"))
+    );
+    assert_eq!(pick(0, "\r\n").unwrap(), None);
+    assert!(pick(1, "").is_err());
+}
+
+#[test]
 fn pick_app_cases() {
     let pick = |status: i32, stdout: &str| {
         let r = FakeRunner::new();
