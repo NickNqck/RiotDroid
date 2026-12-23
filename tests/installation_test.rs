@@ -25,10 +25,7 @@ fn accounts(names: &[&str]) -> Registry {
         accounts: names
             .iter()
             .enumerate()
-            .map(|(i, name)| Account {
-                name: name.to_string(),
-                user: 10 + i as u32,
-            })
+            .map(|(i, name)| Account::new(name.to_string(), 10 + i as u32))
             .collect(),
     }
 }

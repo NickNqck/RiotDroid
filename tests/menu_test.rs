@@ -5,11 +5,7 @@ use std::io::Cursor;
 fn reg(names: &[&str]) -> Registry {
     let mut r = Registry::default();
     for (i, n) in names.iter().enumerate() {
-        r.add(Account {
-            name: n.to_string(),
-            user: 10 + i as u32,
-        })
-        .unwrap();
+        r.add(Account::new(n.to_string(), 10 + i as u32)).unwrap();
     }
     r
 }
@@ -91,10 +87,7 @@ fn named_account_is_found_ignoring_case() {
     let r = reg(&["Main", "Mon Smurf"]);
     assert_eq!(
         select_named(&r, "mon smurf").unwrap(),
-        Selection::Existing(Account {
-            name: "Mon Smurf".to_string(),
-            user: 11,
-        })
+        Selection::Existing(Account::new("Mon Smurf".to_string(), 11))
     );
 }
 
@@ -114,26 +107,17 @@ fn unknown_named_account_without_accounts() {
 #[test]
 fn resolve_cases() {
     let r = reg(&["Main", "Smurf"]);
-    let smurf = Selection::Existing(Account {
-        name: "Smurf".to_string(),
-        user: 11,
-    });
+    let smurf = Selection::Existing(Account::new("Smurf".to_string(), 11));
     // Déjà créé (casse ignorée) : le compte du registre, quelle que soit la demande.
     assert_eq!(
         resolve(&r, &Selection::New("smurf".to_string())).unwrap(),
         smurf
     );
-    let asked = Selection::Existing(Account {
-        name: "SMURF".to_string(),
-        user: 0,
-    });
+    let asked = Selection::Existing(Account::new("SMURF".to_string(), 0));
     assert_eq!(resolve(&r, &asked).unwrap(), smurf);
     let new = Selection::New("Libre".to_string());
     assert_eq!(resolve(&r, &new).unwrap(), new);
-    let unknown = Selection::Existing(Account {
-        name: "X".to_string(),
-        user: 0,
-    });
+    let unknown = Selection::Existing(Account::new("X".to_string(), 0));
     assert_eq!(
         resolve(&r, &unknown).unwrap_err().to_string(),
         "Compte « X » inconnu. Comptes : Main, Smurf."

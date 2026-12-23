@@ -1,10 +1,7 @@
 use riotdroid::accounts::{validate_name, Account, Registry};
 
 fn acc(name: &str, user: u32) -> Account {
-    Account {
-        name: name.to_string(),
-        user,
-    }
+    Account::new(name, user)
 }
 
 #[test]
@@ -174,4 +171,55 @@ fn file_with_shared_android_user_is_refused_and_kept() {
     assert!(err.contains("utilisateur Android 10"), "{err}");
     assert!(Registry::default().save(&path).is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn rename_keeps_the_android_name() {
+    let mut reg = Registry::default();
+    reg.add(acc("Test", 10)).unwrap();
+    let renamed = reg.rename("test", "Principal").unwrap();
+    assert_eq!(
+        (renamed.name.as_str(), renamed.user, renamed.android_name()),
+        ("Principal", 10, "Test")
+    );
+    let again = reg.rename("Principal", "Autre").unwrap();
+    assert_eq!(again.android_name(), "Test");
+    let back = reg.rename("Autre", "Test").unwrap();
+    assert_eq!(back.android, None);
+}
+
+#[test]
+fn rename_checks_the_new_name_and_changes_nothing_on_error() {
+    let mut reg = Registry::default();
+    reg.add(acc("Test", 10)).unwrap();
+    reg.add(acc("Test2", 11)).unwrap();
+    let before = reg.clone();
+    let taken = reg.rename("Test", "TEST2").unwrap_err().to_string();
+    assert_eq!(taken, "Le compte « TEST2 » existe déjà.");
+    assert!(reg.rename("Test", " x").is_err());
+    assert_eq!(
+        reg.rename("Zed", "Y").unwrap_err().to_string(),
+        "Compte « Zed » inconnu."
+    );
+    assert_eq!(reg, before);
+    // Changer seulement la casse est permis.
+    assert_eq!(reg.rename("Test", "TEST").unwrap().name, "TEST");
+}
+
+#[test]
+fn old_name_is_free_after_a_rename() {
+    let mut reg = Registry::default();
+    reg.add(acc("Test", 10)).unwrap();
+    reg.rename("Test", "Principal").unwrap();
+    reg.add(acc("Test", 11)).unwrap();
+    assert_eq!(reg.find("Test").unwrap().user, 11);
+    assert_eq!(reg.find("Principal").unwrap().user, 10);
+}
+
+#[test]
+fn old_file_reads_and_saves_without_android_name() {
+    let fixture = std::fs::read_to_string("tests/fixtures/comptes-1.0.0.toml").unwrap();
+    let reg: Registry = toml::from_str(&fixture).unwrap();
+    let text = toml::to_string(&reg).unwrap();
+    assert!(!text.contains("nom_android"), "{text}");
 }

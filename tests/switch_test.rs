@@ -11,17 +11,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const PKG: &str = "com.riotgames.mobile.leagueconnect";
 
 fn existing(name: &str) -> Selection {
-    Selection::Existing(Account {
-        name: name.to_string(),
-        user: 0,
-    })
+    Selection::Existing(Account::new(name.to_string(), 0))
 }
 
 fn account(name: &str) -> Account {
-    Account {
-        name: name.to_string(),
-        user: 10,
-    }
+    Account::new(name.to_string(), 10)
 }
 
 fn name_of(sel: &Selection) -> String {

@@ -17,6 +17,9 @@ use std::time::Duration;
 /// Crée le raccourci du bureau d'un compte (nom exact du registre).
 pub type ShortcutFn<'a> = dyn Fn(&str) -> anyhow::Result<PathBuf> + 'a;
 
+/// Renomme le raccourci d'un compte : ancien nom, nouveau nom (exacts).
+pub type RenameShortcutFn<'a> = dyn Fn(&str, &str) -> anyhow::Result<()> + 'a;
+
 /// Attente du déverrouillage du compte après `am switch-user`.
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -25,7 +28,27 @@ const SWITCH_TIMEOUT: Duration = Duration::from_secs(60);
 fn owns(users: &[AndroidUser], account: &Account) -> bool {
     users
         .iter()
-        .any(|u| u.id == account.user && u.name == account.name)
+        .any(|u| u.id == account.user && u.name == account.android_name())
+}
+
+/// Renomme un compte. Android n'est pas appelé : seul le registre change, et
+/// le raccourci suit (son échec n'est qu'un avertissement).
+pub fn rename(
+    reg_path: &Path,
+    old: &str,
+    new: &str,
+    shortcuts: &RenameShortcutFn,
+) -> anyhow::Result<Account> {
+    let mut reg = Registry::load(reg_path)?;
+    let old_exact = reg
+        .find(old)
+        .map_or_else(|| old.to_string(), |a| a.name.clone());
+    let renamed = reg.rename(old, new)?;
+    reg.save(reg_path)?;
+    if let Err(e) = shortcuts(&old_exact, &renamed.name) {
+        eprintln!("⚠ Raccourci non renommé : {e:#}");
+    }
+    Ok(renamed)
 }
 
 /// Vérifie, sans contacter l'émulateur, qu'un nouveau compte peut porter ce nom :
@@ -79,10 +102,7 @@ fn create_registered(
     }
     users::check_room(&existing, max)?;
     let id = users::create(r, cfg, name)?;
-    let account = Account {
-        name: name.to_string(),
-        user: id,
-    };
+    let account = Account::new(name.to_string(), id);
     // Registre relu juste avant l'écriture : un compte ajouté entre-temps
     // n'est pas perdu, un fichier abîmé entre-temps n'est pas écrasé.
     let saved = Registry::load(reg_path).and_then(|mut reg| {

@@ -19,10 +19,7 @@ fn registry(names: &[&str]) -> Registry {
         accounts: names
             .iter()
             .zip(10..)
-            .map(|(name, user)| Account {
-                name: name.to_string(),
-                user,
-            })
+            .map(|(name, user)| Account::new(name.to_string(), user))
             .collect(),
     }
 }

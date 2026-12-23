@@ -17,6 +17,29 @@ pub struct Account {
     pub name: String,
     #[serde(rename = "utilisateur")]
     pub user: u32,
+    /// Nom de l'utilisateur Android, quand il diffère de `name` (après un renommage).
+    #[serde(
+        rename = "nom_android",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub android: Option<String>,
+}
+
+impl Account {
+    /// Un compte dont l'utilisateur Android porte le même nom.
+    pub fn new(name: impl Into<String>, user: u32) -> Account {
+        Account {
+            name: name.into(),
+            user,
+            android: None,
+        }
+    }
+
+    /// Le nom de l'utilisateur Android : celui d'origine, après un renommage.
+    pub fn android_name(&self) -> &str {
+        self.android.as_deref().unwrap_or(&self.name)
+    }
 }
 
 /// Contenu de `comptes.toml` : une table `[[compte]]` par compte.
@@ -137,6 +160,30 @@ impl Registry {
         }
         self.accounts.push(account);
         Ok(())
+    }
+
+    /// Renomme le compte `old` (casse ignorée) en `new`, sans toucher à son
+    /// utilisateur Android : son nom d'origine est gardé. Rend le compte renommé.
+    pub fn rename(&mut self, old: &str, new: &str) -> anyhow::Result<Account> {
+        validate_name(new)?;
+        let i = self
+            .accounts
+            .iter()
+            .position(|a| same_name(&a.name, old))
+            .ok_or_else(|| anyhow!("Compte « {old} » inconnu."))?;
+        if self
+            .accounts
+            .iter()
+            .enumerate()
+            .any(|(j, a)| j != i && same_name(&a.name, new))
+        {
+            bail!("Le compte « {new} » existe déjà.");
+        }
+        let account = &mut self.accounts[i];
+        let android = account.android_name().to_string();
+        account.name = new.to_string();
+        account.android = (android != new).then_some(android);
+        Ok(account.clone())
     }
 
     /// Retire le compte de ce nom (casse ignorée) et le rend.

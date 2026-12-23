@@ -375,7 +375,7 @@ fn parse_request(text: &str, token: &str) -> Option<Selection> {
     let name = name.to_string();
     match kind {
         // Seul le nom est transmis : le registre est relu à l'arrivée.
-        "compte" => Some(Selection::Existing(Account { name, user: 0 })),
+        "compte" => Some(Selection::Existing(Account::new(name, 0))),
         "nouveau" => Some(Selection::New(name)),
         _ => None,
     }

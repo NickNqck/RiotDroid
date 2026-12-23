@@ -200,10 +200,7 @@ fn open_published(
 }
 
 fn opened() -> anyhow::Result<Account> {
-    Ok(Account {
-        name: "Test".into(),
-        user: 10,
-    })
+    Ok(Account::new("Test", 10))
 }
 
 /// Fenêtre fermée pendant le changement : le compte n'est pas annoncé ouvert.

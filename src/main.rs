@@ -24,7 +24,7 @@ use riotdroid::run_all;
 use riotdroid::runner::SystemRunner;
 use riotdroid::settings::settings_path;
 use riotdroid::setup::run_setup;
-use riotdroid::shortcut::{create_shortcut, remove_shortcut};
+use riotdroid::shortcut::{account_shortcuts, create_shortcut, remove_shortcut};
 use riotdroid::state::{self, published, state_path, Phase, Publisher, State};
 use riotdroid::switch::open_account;
 use riotdroid::update::{self, Outcome};
@@ -152,6 +152,13 @@ enum CompteAction {
     Supprimer {
         /// Nom du compte
         nom: String,
+    },
+    /// Renomme un compte (ses données et sa connexion sont gardées)
+    Renommer {
+        /// Nom actuel du compte
+        ancien: String,
+        /// Nouveau nom
+        nouveau: String,
     },
 }
 
@@ -349,6 +356,29 @@ fn add_account(name: &str) -> i32 {
             account_ops::add(&SystemRunner, &cfg, &path, name, &shortcut)
         })?;
         println!("Compte « {} » ajouté.", account.name);
+        Ok(())
+    })())
+}
+
+/// Renomme un compte. Riot Mobile doit être fermé ; Android n'est pas touché.
+fn rename_account(ancien: &str, nouveau: &str) -> i32 {
+    exit_code((|| {
+        if riotdroid_busy() {
+            anyhow::bail!("Ferme d'abord Riot Mobile.");
+        }
+        let path = registry_path()?;
+        let shortcuts = |old: &str, new: &str| -> anyhow::Result<()> {
+            if account_shortcuts(&SystemRunner)?
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(old))
+            {
+                remove_shortcut(&SystemRunner, old)?;
+                create_shortcut(&SystemRunner, &std::env::current_exe()?, Some(new))?;
+            }
+            Ok(())
+        };
+        let account = account_ops::rename(&path, ancien, nouveau, &shortcuts)?;
+        println!("Compte renommé : « {} ».", account.name);
         Ok(())
     })())
 }
@@ -954,6 +984,9 @@ fn main() {
         Command::Compte {
             action: CompteAction::Supprimer { nom },
         } => remove_account(&nom),
+        Command::Compte {
+            action: CompteAction::Renommer { ancien, nouveau },
+        } => rename_account(&ancien, &nouveau),
         Command::Start => start(),
         Command::Stop => stop(),
         Command::Run => {

@@ -19,10 +19,7 @@ fn start() -> (tempfile::TempDir, PathBuf, Instance) {
 }
 
 fn account(name: &str) -> Selection {
-    Selection::Existing(Account {
-        name: name.to_string(),
-        user: 0,
-    })
+    Selection::Existing(Account::new(name.to_string(), 0))
 }
 
 fn send(path: &Path, name: &str) {

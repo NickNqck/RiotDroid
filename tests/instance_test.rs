@@ -10,18 +10,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 fn existing(name: &str) -> Selection {
-    Selection::Existing(Account {
-        name: name.to_string(),
-        user: 11,
-    })
+    Selection::Existing(Account::new(name.to_string(), 11))
 }
 
 /// Le protocole ne transporte que le nom : l'utilisateur vaut 0 à l'arrivée.
 fn arrived(name: &str) -> Selection {
-    Selection::Existing(Account {
-        name: name.to_string(),
-        user: 0,
-    })
+    Selection::Existing(Account::new(name.to_string(), 0))
 }
 
 /// Instance qui écoute, avec son dossier temporaire et le chemin de son fichier.

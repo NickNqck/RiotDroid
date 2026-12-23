@@ -27,11 +27,7 @@ fn files() -> (TempDir, Sources, Config) {
 fn registry_is_read() {
     let (_dir, sources, cfg) = files();
     let mut reg = Registry::default();
-    reg.add(Account {
-        name: "Élodie".to_string(),
-        user: 10,
-    })
-    .unwrap();
+    reg.add(Account::new("Élodie".to_string(), 10)).unwrap();
     reg.save(&sources.accounts).unwrap();
     assert_eq!(read_facts(&sources, &cfg, None).accounts, Ok(reg));
 }

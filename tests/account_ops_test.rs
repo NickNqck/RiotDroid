@@ -69,10 +69,7 @@ fn registry_with(dir: &Path, accounts: &[(&str, u32)]) -> PathBuf {
     let reg = Registry {
         accounts: accounts
             .iter()
-            .map(|(n, u)| Account {
-                name: n.to_string(),
-                user: *u,
-            })
+            .map(|(n, u)| Account::new(n.to_string(), *u))
             .collect(),
     };
     reg.save(&path).unwrap();
@@ -132,13 +129,7 @@ fn add_registers_after_android_success() {
         Ok(PathBuf::from("C:\\x.lnk"))
     };
     let acc = add(&r, &cfg(), &path, "Mon Smurf", &shortcut).unwrap();
-    assert_eq!(
-        acc,
-        Account {
-            name: "Mon Smurf".to_string(),
-            user: 12
-        }
-    );
+    assert_eq!(acc, Account::new("Mon Smurf".to_string(), 12));
     let reg = Registry::load(&path).unwrap();
     assert_eq!(reg.accounts.len(), 2);
     assert_eq!(reg.find("Autre").unwrap().user, 11);
@@ -407,10 +398,7 @@ fn missing_android_user_is_explained() {
         &["list", "users"],
         out(0, "Users:\n\tUserInfo{0:Owner:c13} running\n"),
     );
-    let sel = Selection::Existing(Account {
-        name: "Mon Smurf".to_string(),
-        user: 10,
-    });
+    let sel = Selection::Existing(Account::new("Mon Smurf".to_string(), 10));
     let e = format!(
         "{:#}",
         enter(&r, &cfg(), &path, &sel, &no_shortcut).unwrap_err()
@@ -453,10 +441,7 @@ fn enter_switches_then_checks_app() {
         &["packages", "--user", "10"],
         out(0, &format!("package:{PKG}\n")),
     );
-    let acc = Account {
-        name: "Main".to_string(),
-        user: 10,
-    };
+    let acc = Account::new("Main".to_string(), 10);
     let got = enter(
         &r,
         &cfg(),
@@ -489,10 +474,7 @@ fn enter_without_app_is_not_installed() {
     expect_switch_ok(&r, 10);
     r.expect("adb.exe", &["packages", "--user", "10"], out(0, ""));
     r.expect("adb.exe", &["pm", "list", "packages", PKG], out(0, ""));
-    let acc = Account {
-        name: "Main".to_string(),
-        user: 10,
-    };
+    let acc = Account::new("Main".to_string(), 10);
     let e = enter(&r, &cfg(), &path, &Selection::Existing(acc), &no_shortcut).unwrap_err();
     assert_eq!(format!("{e:#}"), NOT_INSTALLED);
     assert!(!lines(&r).iter().any(|x| x.contains("vending")));
@@ -584,10 +566,7 @@ fn enter_refuses_a_user_that_reused_the_id() {
     let r = FakeRunner::new();
     expect_prepare_ok(&r);
     expect_users(&r, &[(10, "Smurf")]);
-    let sel = Selection::Existing(Account {
-        name: "Main".to_string(),
-        user: 10,
-    });
+    let sel = Selection::Existing(Account::new("Main".to_string(), 10));
     let e = format!(
         "{:#}",
         enter(&r, &cfg(), &path, &sel, &no_shortcut).unwrap_err()
@@ -681,14 +660,75 @@ fn enter_lightens_android_before_switching() {
         &["pm", "list", "packages"],
         out(0, &format!("package:{PKG}\n")),
     );
-    let sel = Selection::Existing(Account {
-        name: "Main".to_string(),
-        user: 10,
-    });
+    let sel = Selection::Existing(Account::new("Main".to_string(), 10));
     enter(&r, &cfg(), &path, &sel, &no_shortcut).unwrap();
     let lines = lines(&r);
     let at = |text: &str| lines.iter().position(|l| l == text).expect(text);
     let switch = at("am switch-user 10");
     assert!(at("pm disable-user --user 0 com.google.android.youtube") < switch);
     assert!(at("pm disable-user --user 10 com.google.android.youtube") < switch);
+}
+
+#[test]
+fn rename_keeps_the_android_name_and_moves_the_shortcut() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = registry_with(dir.path(), &[("Test", 10)]);
+    let moved = RefCell::new(Vec::new());
+    let shortcuts = |old: &str, new: &str| -> anyhow::Result<()> {
+        moved.borrow_mut().push((old.to_string(), new.to_string()));
+        Ok(())
+    };
+    let renamed = rename(&path, "Test", "Principal", &shortcuts).unwrap();
+    assert_eq!(
+        (renamed.name.as_str(), renamed.user, renamed.android_name()),
+        ("Principal", 10, "Test")
+    );
+    assert_eq!(
+        *moved.borrow(),
+        vec![("Test".to_string(), "Principal".to_string())]
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("nom_android = \"Test\""), "{text}");
+}
+
+#[test]
+fn rename_survives_a_shortcut_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = registry_with(dir.path(), &[("Test", 10)]);
+    let failing = |_: &str, _: &str| -> anyhow::Result<()> { anyhow::bail!("PowerShell absent") };
+    let renamed = rename(&path, "Test", "Principal", &failing).unwrap();
+    assert_eq!(renamed.name, "Principal");
+    let reg = Registry::load(&path).unwrap();
+    assert!(reg.find("Principal").is_some());
+    assert!(reg.find("Test").is_none());
+}
+
+#[test]
+fn remove_finds_the_android_user_under_its_old_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = registry_with(dir.path(), &[("Test", 10)]);
+    rename_on_disk(&path, "Test", "Principal");
+    let r = FakeRunner::new();
+    r.expect(
+        "adb.exe",
+        &["list", "users"],
+        out(
+            0,
+            "Users:\n\tUserInfo{0:Owner:c13} running\n\tUserInfo{10:Test:410}\n",
+        ),
+    );
+    r.expect(
+        "adb.exe",
+        &["remove-user"],
+        out(0, "Success: removed user\n"),
+    );
+    let unshortcut = |_: &str| -> anyhow::Result<()> { Ok(()) };
+    remove(&r, &cfg(), &path, "Principal", &|_| true, &unshortcut).unwrap();
+    assert_eq!(remove_user_calls(&r), 1);
+}
+
+/// Renomme sans raccourci, pour préparer un registre.
+fn rename_on_disk(path: &Path, old: &str, new: &str) {
+    let no = |_: &str, _: &str| -> anyhow::Result<()> { Ok(()) };
+    rename(path, old, new, &no).unwrap();
 }

@@ -98,10 +98,7 @@ fn reused(_: &dyn CommandRunner, _: &Config) -> anyhow::Result<Option<Child>> {
 }
 
 fn main_account() -> Account {
-    Account {
-        name: "Main".to_string(),
-        user: 10,
-    }
+    Account::new("Main".to_string(), 10)
 }
 
 fn main_sel() -> Selection {
