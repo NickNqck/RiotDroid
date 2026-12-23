@@ -1,6 +1,7 @@
 //! Appareil virtuel : réglages de `config.ini` et emplacement du dossier `.avd`.
 
 use crate::config::Config;
+use anyhow::Context;
 use std::path::PathBuf;
 
 /// Réglages imposés à l'appareil virtuel (écrasent ceux d'avdmanager).
@@ -21,6 +22,21 @@ pub fn avd_home(cfg: &Config) -> PathBuf {
 /// Dossier de l'appareil : `sdk_dir/avd/<avd_name>.avd`.
 pub fn avd_dir(cfg: &Config) -> PathBuf {
     avd_home(cfg).join(format!("{}.avd", cfg.avd_name))
+}
+
+/// Remet `config.ini` de l'appareil au profil de RiotDroid. Rend vrai si le fichier a changé.
+/// Un appareil déjà installé reçoit ainsi les nouvelles valeurs, sans refaire l'installation.
+pub fn sync_profile(cfg: &Config) -> anyhow::Result<bool> {
+    let ini = avd_dir(cfg).join("config.ini");
+    let original = std::fs::read_to_string(&ini)
+        .with_context(|| format!("Impossible de lire {}", ini.display()))?;
+    let patched = patch_config_ini(&original, &AVD_OVERRIDES);
+    if patched == original {
+        return Ok(false);
+    }
+    std::fs::write(&ini, patched)
+        .with_context(|| format!("Impossible d'écrire {}", ini.display()))?;
+    Ok(true)
 }
 
 /// Vrai si l'appareil est complet : `avd/<avd_name>.avd/config.ini` et

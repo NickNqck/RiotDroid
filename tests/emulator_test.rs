@@ -814,3 +814,66 @@ fn running_means_one_of_the_ports_is_taken() {
     assert!(running(&cfg(free, port)));
     assert!(!running(&cfg(free, free)));
 }
+
+/// Configuration dont le dossier d'Android est temporaire ; son appareil est `riotdroid`.
+fn temp_cfg(dir: &tempfile::TempDir) -> Config {
+    Config {
+        sdk_dir: dir.path().to_path_buf(),
+        ..Config::default()
+    }
+}
+
+fn write_profile(cfg: &Config, text: &str) {
+    let dir = riotdroid::avd::avd_dir(cfg);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.ini"), text).unwrap();
+}
+
+fn read_profile(cfg: &Config) -> String {
+    std::fs::read_to_string(riotdroid::avd::avd_dir(cfg).join("config.ini")).unwrap()
+}
+
+#[test]
+fn start_syncs_the_profile_before_launching() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = temp_cfg(&dir);
+    write_profile(&c, "hw.ramSize=2048\n");
+    let r = FakeRunner::new();
+    r.expect("emulator.exe", &["-avd"], out(0, ""));
+    let (clock, _) = clock_fns();
+    let _ = start_with(&r, &c, false, &no_sleep, &|| clock.get());
+    assert!(read_profile(&c).contains("hw.ramSize=4096\n"));
+    assert!(!r.spawn_infos().is_empty(), "le lancement a été tenté");
+}
+
+#[test]
+fn running_emulator_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = temp_cfg(&dir);
+    write_profile(&c, "hw.ramSize=2048\n");
+    let r = fake_with_devices("List of devices attached\nemulator-5554\tdevice\n");
+    r.expect(
+        "adb.exe",
+        &["-s", "emulator-5554", "emu", "avd", "name"],
+        out(0, "riotdroid\r\nOK\r\n"),
+    );
+    r.expect("adb.exe", &["getprop"], out(0, "1\r\n"));
+    let (clock, _) = clock_fns();
+    let _ = start_with(&r, &c, true, &|d| clock.set(clock.get() + d), &|| {
+        clock.get()
+    });
+    assert_eq!(read_profile(&c), "hw.ramSize=2048\n");
+}
+
+#[test]
+fn unwritable_profile_only_warns() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = temp_cfg(&dir);
+    // Un dossier à la place de config.ini : la mise à jour échoue, pas le lancement.
+    std::fs::create_dir_all(riotdroid::avd::avd_dir(&c).join("config.ini")).unwrap();
+    let r = FakeRunner::new();
+    r.expect("emulator.exe", &["-avd"], out(0, ""));
+    let (clock, _) = clock_fns();
+    let _ = start_with(&r, &c, false, &no_sleep, &|| clock.get());
+    assert!(!r.spawn_infos().is_empty(), "le lancement n'est pas bloqué");
+}

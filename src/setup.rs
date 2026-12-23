@@ -4,10 +4,7 @@
 use crate::accounts::accounts_path;
 use crate::apk;
 use crate::app;
-use crate::avd::{
-    avd_complete, avd_dir, avd_home, has_user_data, patch_config_ini, uses_play_store,
-    AVD_OVERRIDES,
-};
+use crate::avd::{avd_complete, avd_home, has_user_data, sync_profile, uses_play_store};
 use crate::camera_install::{self, InstallState};
 use crate::config::Config;
 use crate::doctor::{accel_usable, find_java_home, run_doctor, Check, FIX_HYPERVISOR};
@@ -332,12 +329,9 @@ pub fn run_setup_with(
         ));
     }
     let installed = parse_installed_packages(&listed.stdout);
-    let missing: Vec<&str> = BASE_PACKAGES
-        .iter()
-        .copied()
-        .chain([SYSTEM_IMAGE])
-        .filter(|p| !installed.iter().any(|i| i == p))
-        .collect();
+    let emulator_old =
+        crate::sdk::emulator_version(&cfg.sdk_dir).is_some_and(|v| v < crate::sdk::MIN_EMULATOR);
+    let missing = packages_to_install(&installed, emulator_old);
     if !missing.is_empty() {
         println!("Installation des paquets : {}", missing.join(", "));
         let mut args: Vec<&OsStr> = vec![sdk_root.as_os_str()];
@@ -360,7 +354,6 @@ pub fn run_setup_with(
         }
     }
 
-    let dir = avd_dir(cfg);
     // Appareil absent, incomplet (création interrompue) ou à migrer : recréé par-dessus.
     let create = migrate || !avd_complete(cfg);
     if create {
@@ -388,7 +381,7 @@ pub fn run_setup_with(
             return Err(failure("La création de l'appareil virtuel a échoué", &o));
         }
     }
-    patch_config(&dir.join("config.ini"))?;
+    sync_profile(cfg)?;
     if migrate {
         uninstall_old_image(r, &paths.sdkmanager, &sdk_root, &env);
     }
@@ -432,15 +425,14 @@ fn uninstall_old_image(
     eprintln!("⚠ Ancienne image avec Play Store non supprimée : {warning:#}");
 }
 
-fn patch_config(ini: &Path) -> anyhow::Result<()> {
-    let original = std::fs::read_to_string(ini)
-        .with_context(|| format!("Impossible de lire {}", ini.display()))?;
-    let patched = patch_config_ini(&original, &AVD_OVERRIDES);
-    if patched != original {
-        std::fs::write(ini, patched)
-            .with_context(|| format!("Impossible d'écrire {}", ini.display()))?;
-    }
-    Ok(())
+/// Les paquets à installer : ceux qui manquent, et l'émulateur s'il est trop ancien.
+pub fn packages_to_install(installed: &[String], emulator_old: bool) -> Vec<&'static str> {
+    BASE_PACKAGES
+        .iter()
+        .copied()
+        .chain([SYSTEM_IMAGE])
+        .filter(|p| !installed.iter().any(|i| i == p) || (emulator_old && *p == "emulator"))
+        .collect()
 }
 
 #[cfg(test)]

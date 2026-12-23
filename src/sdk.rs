@@ -8,6 +8,25 @@ pub const CMDLINE_TOOLS_URL: &str =
 pub const CMDLINE_TOOLS_SHA256: &str =
     "4d6931209eebb1bfb7c7e8b240a6a3cb3ab24479ea294f3539429574b1eec862";
 
+/// Version minimale de l'émulateur pour la mise en veille d'Android (`Pkg.Revision` de `source.properties`).
+pub const MIN_EMULATOR: (u32, u32, u32) = (37, 3, 10);
+
+/// Version de l'émulateur installé ; `None` s'il est absent ou illisible.
+pub fn emulator_version(sdk_dir: &Path) -> Option<(u32, u32, u32)> {
+    let text = std::fs::read_to_string(sdk_dir.join("emulator").join("source.properties")).ok()?;
+    parse_revision(&text)
+}
+
+/// La version de la ligne `Pkg.Revision=` (les trois premiers nombres).
+fn parse_revision(text: &str) -> Option<(u32, u32, u32)> {
+    let revision = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Pkg.Revision="))?;
+    let mut parts = revision.trim().split('.').map(|p| p.parse::<u32>());
+    let mut next = || parts.next()?.ok();
+    Some((next()?, next()?, next()?))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SdkPaths {
     pub sdkmanager: PathBuf,

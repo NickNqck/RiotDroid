@@ -1702,3 +1702,43 @@ fn only_one_setup_at_a_time() {
     with_setup_lock(&file, || -> anyhow::Result<()> { anyhow::bail!("raté") }).unwrap_err();
     with_setup_lock(&file, || Ok(())).unwrap();
 }
+
+#[test]
+fn old_device_gets_the_new_profile() {
+    let dir = TempDir::new().unwrap();
+    let cfg = cfg_in(dir.path());
+    make_avd(&cfg, "hw.ramSize=2048\nhw.lcd.width=1080\n");
+    assert!(sync_profile(&cfg).unwrap());
+    let text = std::fs::read_to_string(avd_dir(&cfg).join("config.ini")).unwrap();
+    assert!(text.contains("hw.ramSize=4096\n"));
+    assert!(
+        text.contains("hw.lcd.width=1080\n"),
+        "les autres lignes restent"
+    );
+    assert!(!sync_profile(&cfg).unwrap(), "déjà à jour");
+}
+
+#[test]
+fn emulator_version_is_read() {
+    use riotdroid::sdk::{emulator_version, MIN_EMULATOR};
+    let dir = TempDir::new().unwrap();
+    assert_eq!(emulator_version(dir.path()), None);
+    std::fs::create_dir_all(dir.path().join("emulator")).unwrap();
+    let props = dir.path().join("emulator").join("source.properties");
+    std::fs::write(&props, "Pkg.Desc=Android Emulator\nPkg.Revision=37.3.10\n").unwrap();
+    assert_eq!(emulator_version(dir.path()), Some((37, 3, 10)));
+    assert_eq!(MIN_EMULATOR, (37, 3, 10));
+    std::fs::write(&props, "Pkg.Revision=n'importe quoi\n").unwrap();
+    assert_eq!(emulator_version(dir.path()), None);
+}
+
+#[test]
+fn old_emulator_is_installed_again() {
+    let installed = vec![
+        "platform-tools".to_string(),
+        "emulator".to_string(),
+        SYSTEM_IMAGE.to_string(),
+    ];
+    assert!(packages_to_install(&installed, false).is_empty());
+    assert_eq!(packages_to_install(&installed, true), ["emulator"]);
+}

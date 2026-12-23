@@ -193,6 +193,10 @@ pub fn start_with(
         ),
         PortState::Free => {}
     }
+    // Un appareil installé avant une mise à jour reçoit le profil actuel avant son lancement.
+    if let Err(e) = crate::avd::sync_profile(cfg) {
+        eprintln!("⚠ Profil de l'appareil non mis à jour : {e:#}");
+    }
     let paths = SdkPaths::new(&cfg.sdk_dir);
     let args = emulator_args(cfg);
     let arg_refs: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
