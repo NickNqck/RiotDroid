@@ -3,17 +3,16 @@
 **Date :** 20/12/2026 · **Auteur :** NickNqck (décision) / Claude (rédaction)
 
 ## But
-Utiliser l'application Android **Riot Mobile** (`com.riotgames.mobile.leagueconnect`) directement sur le PC Windows de NickNqck, dans une fenêtre d'application Rust, sans installer BlueStacks.
+Utiliser l'application Android **Riot Mobile** (`com.riotgames.mobile.leagueconnect`) directement sur un PC Windows, dans une fenêtre d'application Rust, sans installer BlueStacks.
 
 ## Décision d'approche (20/12/2026)
-On n'écrit **pas** un Android de zéro (ART, framework, Google Play Services, traduction ARM : plusieurs années de travail, aucune garantie). RiotDroid est un **lanceur Rust qui pilote un vrai Android x86_64 virtualisé** : l'émulateur Android officiel de Google (SDK Android), accéléré par Windows Hypervisor Platform (WHPX) sur le Ryzen 7 5700X.
+On n'écrit **pas** un Android de zéro (ART, framework, Google Play Services, traduction ARM : plusieurs années de travail, aucune garantie). RiotDroid est un **lanceur Rust qui pilote un vrai Android x86_64 virtualisé** : l'émulateur Android officiel de Google (SDK Android), accéléré par Windows Hypervisor Platform (WHPX).
 
 L'émulation est « limitée » au sens où RiotDroid n'expose qu'une seule chose : Riot Mobile, dans sa propre fenêtre, avec souris et clavier. Pas d'écran d'accueil Android à gérer, pas de multi-applis.
 
 ## Machine cible
-- Windows 11 Pro 26H2, AMD Ryzen 7 5700X (AMD-V/SVM), 32 Go de RAM, RTX 4060 Ti 8 Go, carte mère MSI B550 GAMING GEN3.
-- État de la virtualisation inconnu : RiotDroid doit le vérifier et expliquer comment l'activer.
-- Java 21 installé (nécessaire aux outils du SDK, qui demandent Java 17 ou plus).
+- Windows 11 64 bits, processeur x64 avec virtualisation (AMD-V/SVM ou VT-x) : RiotDroid doit la vérifier et expliquer comment l'activer.
+- Java 17 ou plus, nécessaire aux outils du SDK.
 
 ## Ce que fait RiotDroid
 1. **Diagnostic** (`riotdroid doctor`) : SVM activé dans le BIOS, fonctionnalité Windows « Plateforme d'hyperviseur Windows » activée, Java ≥ 17 trouvé, place disque libre ≥ 15 Go. Messages en français, avec la marche à suivre.

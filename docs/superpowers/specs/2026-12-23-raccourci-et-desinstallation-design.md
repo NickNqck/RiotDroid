@@ -3,7 +3,6 @@
 ## Demande de NickNqck (23/12/2026)
 
 - L'installateur propose un raccourci sur le bureau, **coché par défaut**.
-- Le raccourci est aussi sur son bureau à lui.
 - Désinstaller RiotDroid doit être facile.
 
 ## Constat
@@ -11,7 +10,6 @@
 - L'installateur crée déjà « RiotDroid » sur le bureau, sans demander. « Préparer Android » le recrée aussi : il reviendrait après avoir été refusé.
 - RiotDroid n'est pas dans le menu Démarrer : sans raccourci du bureau, on ne saurait plus l'ouvrir.
 - La désinstallation existe, mais seulement dans les Paramètres de Windows.
-- Le bureau de NickNqck a déjà `RiotDroid.lnk`, qui ouvre `%LOCALAPPDATA%\Programs\RiotDroid\riotdroidw.exe` (vérifié le 23/12/2026). Rien à y poser ; réinstaller case cochée le garde.
 
 ## Décisions
 
