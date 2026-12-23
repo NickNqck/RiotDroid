@@ -1,5 +1,5 @@
 use riotdroid::config::Config;
-use riotdroid::config_edit::{reset, save, Advanced, Change, Field, KEYS};
+use riotdroid::config_edit::{reset, save, Advanced, Applies, Change, Field, KEYS};
 use std::path::{Path, PathBuf};
 
 fn write(path: &Path, text: &str) {
@@ -178,4 +178,33 @@ fn advanced_changes_only_what_differs() {
     );
     a.grpc_port = "x".into();
     assert_eq!(a.changes(&cfg), None);
+}
+
+#[test]
+fn each_change_knows_when_it_applies() {
+    for change in [
+        Change::CameraZone(600),
+        Change::FlipFrames(true),
+        Change::Updates(false),
+    ] {
+        assert_eq!(change.applies(), Applies::Now, "{}", change.key());
+    }
+    for change in [Change::BootTimeout(60), Change::Package("fr.x".into())] {
+        assert_eq!(change.applies(), Applies::NextOpening, "{}", change.key());
+    }
+    for change in [
+        Change::Camera(false),
+        Change::Gpu("host".into()),
+        Change::SdkDir(PathBuf::from(r"C:\Android")),
+        Change::ConsolePort(5554),
+        Change::GrpcPort(8554),
+        Change::AvdName("riotdroid".into()),
+    ] {
+        assert_eq!(
+            change.applies(),
+            Applies::AndroidRestart,
+            "{}",
+            change.key()
+        );
+    }
 }

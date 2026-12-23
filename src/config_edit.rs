@@ -38,6 +38,17 @@ pub enum Change {
     Package(String),
 }
 
+/// Quand un réglage prend effet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Applies {
+    /// Tout de suite, dans la session ouverte.
+    Now,
+    /// Au prochain démarrage de Riot Mobile.
+    NextOpening,
+    /// Au prochain démarrage d'Android.
+    AndroidRestart,
+}
+
 impl Change {
     /// La clé de `config.toml` que ce réglage écrit.
     pub fn key(&self) -> &'static str {
@@ -53,6 +64,20 @@ impl Change {
             Change::GrpcPort(_) => "grpc_port",
             Change::AvdName(_) => "avd_name",
             Change::Package(_) => "package",
+        }
+    }
+
+    /// Quand ce réglage prend effet.
+    pub fn applies(&self) -> Applies {
+        match self {
+            Change::CameraZone(_) | Change::FlipFrames(_) | Change::Updates(_) => Applies::Now,
+            Change::BootTimeout(_) | Change::Package(_) => Applies::NextOpening,
+            Change::Camera(_)
+            | Change::Gpu(_)
+            | Change::SdkDir(_)
+            | Change::ConsolePort(_)
+            | Change::GrpcPort(_)
+            | Change::AvdName(_) => Applies::AndroidRestart,
         }
     }
 

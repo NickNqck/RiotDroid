@@ -985,6 +985,22 @@ fn leaving_settings_applies_once() {
 }
 
 #[test]
+fn only_restart_changes_restart_android() {
+    let mut model = model();
+    model.handle(Event::ShowSettings);
+    model.handle(Event::Change(Change::FlipFrames(false)));
+    assert_eq!(
+        model.handle(Event::Cancel),
+        None,
+        "l'image change sans redémarrage"
+    );
+
+    model.handle(Event::ShowSettings);
+    model.handle(Event::Change(Change::Gpu("swiftshader_indirect".into())));
+    assert_eq!(model.handle(Event::Cancel), Some(Effect::ApplyConfig));
+}
+
+#[test]
 fn advanced_is_blocked_while_open() {
     let mut model = Model::new(with_state(Phase::Open, Some("Test"), None));
     model.handle(Event::ShowSettings);
@@ -1013,7 +1029,11 @@ fn advanced_with_an_error_is_not_saved() {
         model.handle(Event::SaveAdvanced),
         Some(Effect::SaveConfig(vec![Change::BootTimeout(60)]))
     );
-    assert_eq!(model.handle(Event::Cancel), Some(Effect::ApplyConfig));
+    assert_eq!(
+        model.handle(Event::Cancel),
+        None,
+        "le délai ne redémarre pas Android"
+    );
 }
 
 #[test]

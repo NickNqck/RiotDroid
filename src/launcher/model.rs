@@ -7,7 +7,7 @@ use crate::accounts::{validate_name, Registry};
 use crate::app::NOT_INSTALLED;
 use crate::camera_install::InstallState;
 use crate::config::Config;
-use crate::config_edit::{Advanced, Change};
+use crate::config_edit::{Advanced, Applies, Change};
 use crate::launcher::wording;
 use crate::menu::{select_new, CLOSE_PROMPT};
 use crate::settings::Settings;
@@ -283,6 +283,8 @@ pub struct Model {
     pub search: Search,
     /// Un réglage qui ne vaut qu'au prochain démarrage d'Android a changé.
     config_changed: bool,
+    /// Un réglage attend le prochain démarrage (Riot Mobile ou Android).
+    config_waiting: bool,
 }
 
 impl Model {
@@ -323,6 +325,7 @@ impl Model {
             resetting: false,
             search: Search::Idle,
             config_changed: false,
+            config_waiting: false,
         };
         model.set_facts(facts);
         model
@@ -508,7 +511,7 @@ impl Model {
                 if self.facts.config.is_err() {
                     return None;
                 }
-                self.config_changed |= restarts_android(&change);
+                self.note_applies(std::slice::from_ref(&change));
                 Some(Effect::SaveConfig(vec![change]))
             }
             Event::AdvancedEdited(advanced) => {
@@ -527,7 +530,7 @@ impl Model {
                 if changes.is_empty() {
                     return None;
                 }
-                self.config_changed |= changes.iter().any(restarts_android);
+                self.note_applies(&changes);
                 Some(Effect::SaveConfig(changes))
             }
             Event::PickFolder => self
@@ -710,6 +713,7 @@ impl Model {
 
     /// En quittant « Réglages » : Android doit repartir si un réglage l'exige.
     fn leave_settings(&mut self) -> Option<Effect> {
+        self.config_waiting = false;
         std::mem::take(&mut self.config_changed).then_some(Effect::ApplyConfig)
     }
 
@@ -728,9 +732,18 @@ impl Model {
         self.riot_open().then_some(CLOSE_FIRST)
     }
 
+    /// Retient ce qu'un réglage enregistré exige : Android à redémarrer, ou une
+    /// phrase à montrer tant que Riot Mobile est ouvert.
+    fn note_applies(&mut self, changes: &[Change]) {
+        self.config_changed |= changes
+            .iter()
+            .any(|c| c.applies() == Applies::AndroidRestart);
+        self.config_waiting |= changes.iter().any(|c| c.applies() != Applies::Now);
+    }
+
     /// La phrase sous « Avancé » : les changements attendent le prochain démarrage.
     pub fn change_note(&self) -> Option<&'static str> {
-        self.riot_open()
+        (self.riot_open() && self.config_waiting)
             .then_some("Ces changements s'appliqueront au prochain démarrage de Riot Mobile.")
     }
 
@@ -930,9 +943,4 @@ impl Model {
             }
         }
     }
-}
-
-/// Vrai si ce réglage ne vaut qu'au prochain démarrage d'Android.
-fn restarts_android(change: &Change) -> bool {
-    !matches!(change, Change::Updates(_))
 }
