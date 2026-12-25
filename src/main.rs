@@ -1213,17 +1213,9 @@ fn banc(action: BancAction) -> i32 {
 }
 
 /// Tue l'émulateur sans prévenir, comme une coupure, et attend la fin de tous ses
-/// programmes : `emulator.exe` n'est que le lanceur de la machine virtuelle.
+/// programmes.
 fn kill_tree(child: &mut std::process::Child, cfg: &Config) {
-    #[cfg(windows)]
-    {
-        let pid = child.id().to_string();
-        let args = ["/F", "/T", "/PID", &pid].map(std::ffi::OsStr::new);
-        let _ =
-            riotdroid::runner::CommandRunner::run(&SystemRunner, Path::new("taskkill"), &args, &[]);
-    }
-    let _ = child.kill();
-    let _ = child.wait();
+    emulator::kill_tree(child);
     let deadline = Instant::now() + Duration::from_secs(30);
     while emulator::running(cfg) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(250));

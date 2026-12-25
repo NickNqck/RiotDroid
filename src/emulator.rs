@@ -273,9 +273,21 @@ pub fn wait_or_kill_within(child: &mut Child, timeout: Duration) -> bool {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    kill_tree(child);
+    false
+}
+
+/// Tue l'émulateur et tous ses programmes : `emulator.exe` n'est que le lanceur de
+/// la machine virtuelle, qui garderait sinon les ports et le disque.
+pub fn kill_tree(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        let pid = child.id().to_string();
+        let args = ["/F", "/T", "/PID", &pid].map(OsStr::new);
+        let _ = crate::runner::SystemRunner.run(std::path::Path::new("taskkill"), &args, &[]);
+    }
     let _ = child.kill();
     let _ = child.wait();
-    false
 }
 
 fn dead_emulator_error(cfg: &Config, code: Option<i32>) -> anyhow::Error {
@@ -288,6 +300,9 @@ fn dead_emulator_error(cfg: &Config, code: Option<i32>) -> anyhow::Error {
         log_tail(&log, LOG_TAIL_LINES)
     )
 }
+
+/// Attente maximale d'une réponse d'Android pendant son démarrage.
+const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
 /// Attente maximale d'une reprise de veille : elle prend une dizaine de secondes, et
 /// une reprise bloquée doit vite laisser place à un démarrage à froid.
@@ -311,6 +326,7 @@ pub fn wait_boot(
     now: &dyn Fn() -> Instant,
 ) -> anyhow::Result<()> {
     let deadline = now() + Duration::from_secs(cfg.boot_timeout_secs);
+    let adb = SdkPaths::new(&cfg.sdk_dir).adb;
     let serial = serial(cfg);
     let check_child = |child: &mut Option<&mut Child>| -> anyhow::Result<()> {
         if let Some(c) = child.as_deref_mut() {
@@ -324,13 +340,10 @@ pub fn wait_boot(
     loop {
         check_child(&mut child)?;
         // Une erreur ou un code non nul signifie seulement « pas encore prêt ».
-        let ready = adb(
-            r,
-            cfg,
-            &["-s", &serial, "shell", "getprop", "sys.boot_completed"],
-        )
-        .map(|o| o.status == 0 && o.stdout.trim() == "1")
-        .unwrap_or(false);
+        // Bornée : un Android figé peut ne jamais répondre.
+        let args = ["-s", &serial, "shell", "getprop", "sys.boot_completed"].map(OsStr::new);
+        let answer = r.run_within(&adb, &args, &[], ANSWER_WITHIN);
+        let ready = matches!(answer, Ok(Some(o)) if o.status == 0 && o.stdout.trim() == "1");
         if ready {
             return Ok(());
         }
@@ -369,10 +382,12 @@ pub fn stop(r: &dyn CommandRunner, cfg: &Config) -> anyhow::Result<()> {
 /// Écrit sur le disque virtuel ce qu'Android garde encore en mémoire : `emu kill`
 /// coupe sans extinction, et une connexion toute récente pourrait être perdue au
 /// démarrage à froid suivant. Borné, et un échec n'empêche pas l'arrêt.
-pub(crate) fn sync_disk(r: &dyn CommandRunner, cfg: &Config, serial: &str) {
+/// Rend vrai si Android l'a confirmé à temps.
+pub(crate) fn sync_disk(r: &dyn CommandRunner, cfg: &Config, serial: &str) -> bool {
     let paths = SdkPaths::new(&cfg.sdk_dir);
     let args = ["-s", serial, "shell", "sync"].map(OsStr::new);
-    let _ = r.run_within(&paths.adb, &args, &[], SYNC_TIMEOUT);
+    let done = r.run_within(&paths.adb, &args, &[], SYNC_TIMEOUT);
+    matches!(done, Ok(Some(o)) if o.status == 0)
 }
 
 /// Comme `stop`, mais sans rien faire si adb n'est pas encore installé

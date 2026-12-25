@@ -995,6 +995,13 @@ fn hibernation_is_kept_with_the_camera() {
     std::fs::create_dir_all(avd.join("snapshots").join("riotdroid")).unwrap();
     let r = Rc::new(running_fake(true));
     r.expect("adb.exe", &["snapshot", "save"], out(0, "OK\n"));
+    // Android va bien : il écrit sur son disque et son heure est celle du PC.
+    r.expect("adb.exe", &["shell", "sync"], out(0, ""));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    r.expect("adb.exe", &["date"], out(0, &format!("{now}\n")));
     run_all_with(
         &*r,
         &cfg,
@@ -1013,4 +1020,79 @@ fn hibernation_is_kept_with_the_camera() {
         riotdroid::hibernate::take(&with_webcam),
         riotdroid::emulator::Boot::Resume
     );
+}
+
+/// Un Android repris de veille puis bloqué : un seul redémarrage à froid, sans que
+/// l'utilisateur ait à recliquer.
+#[cfg(unix)]
+fn resumed_then(fails: usize, resumed: bool) -> (anyhow::Result<Ready>, usize, usize, bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        veille: true,
+        ..installed_cfg(dir.path())
+    };
+    std::fs::write(
+        cfg.sdk_dir.join("emulator").join("source.properties"),
+        "Pkg.Revision=37.3.10\n",
+    )
+    .unwrap();
+    let avd = riotdroid::avd::avd_dir(&cfg);
+    std::fs::create_dir_all(avd.join("snapshots").join("riotdroid")).unwrap();
+    if resumed {
+        riotdroid::hibernate::seal(&cfg).unwrap();
+    }
+    let r = running_fake(true);
+    let (starts, enters, windows) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let start = |r: &dyn CommandRunner, cfg: &Config| {
+        starts.set(starts.get() + 1);
+        // Comme le vrai : la marque ne sert qu'une fois.
+        riotdroid::hibernate::take(cfg);
+        started(r, cfg)
+    };
+    let enter = |_: &dyn CommandRunner, _: &Config, _: &Selection| {
+        enters.set(enters.get() + 1);
+        if enters.get() <= fails {
+            anyhow::bail!("Android ne répond plus");
+        }
+        Ok(main_account())
+    };
+    let window = |_: &Config| {
+        windows.set(windows.get() + 1);
+        Ok(())
+    };
+    let result = run_all_with(
+        &r,
+        &cfg,
+        &hooks(&window, &|| {}),
+        &no_setup,
+        &start,
+        &no_camera,
+        &enter,
+    );
+    (
+        result,
+        starts.get(),
+        windows.get(),
+        avd.join("veille.toml").exists(),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn account_blocked_after_a_resume_boots_cold_once() {
+    let (result, starts, windows, _) = resumed_then(1, true);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!((starts, windows), (2, 1));
+    // Encore raté à froid : l'erreur est montrée, sans troisième démarrage.
+    let (result, starts, windows, marked) = resumed_then(9, true);
+    assert!(result.unwrap_err().to_string().contains("ne répond plus"));
+    assert_eq!((starts, windows, marked), (2, 0, false));
+}
+
+#[cfg(unix)]
+#[test]
+fn account_error_after_a_cold_boot_is_not_retried() {
+    let (result, starts, _, _) = resumed_then(1, false);
+    assert!(result.is_err());
+    assert_eq!(starts, 1);
 }

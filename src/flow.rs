@@ -13,11 +13,12 @@ use crate::emulator;
 use crate::hibernate;
 use crate::menu::{resolve, Selection};
 use crate::prerequis::Ready;
-use crate::runner::CommandRunner;
+use crate::runner::{Bounded, CommandRunner};
 use crate::sdk::SdkPaths;
 use crate::setup;
 use crate::shortcut::create_shortcut;
 use std::process::Child;
+use std::time::Duration;
 
 /// Signature de `emulator::start`.
 pub type StartFn<'a> = dyn Fn(&dyn CommandRunner, &Config) -> anyhow::Result<Option<Child>> + 'a;
@@ -45,6 +46,9 @@ pub struct Hooks<'a> {
     /// avant l'arrêt de l'émulateur. Il peut être appelé deux fois.
     pub closing: &'a dyn Fn(),
 }
+
+/// Attente maximale de chaque réponse d'Android juste après une reprise de veille.
+const RESUMED_ANSWER: Duration = Duration::from_secs(30);
 
 const REUSE_WARNING: &str =
     "La caméra sera active au prochain démarrage de l'émulateur (`riotdroid stop` puis relance).";
@@ -140,7 +144,10 @@ pub fn run_all_with(
         }
         None => cfg,
     };
+    let was_ready = hibernate::ready(start_cfg);
     let child = start(r, start_cfg)?;
+    // Une reprise ratée a déjà laissé place à un démarrage à froid.
+    let mut resumed = was_ready && child.is_some() && hibernate::kept(start_cfg);
     chrono::mark(Step::Emulator);
     if let Some(text) = ready_text(camera.is_some(), child.is_some()) {
         println!("{text}");
@@ -165,22 +172,54 @@ pub fn run_all_with(
         return Ok(Ready::Continue);
     };
     chrono::skip();
+    // Compte ouvert puis Riot Mobile lancé ; `None` si la fenêtre a été fermée avant.
+    let open = |r: &dyn CommandRunner| -> anyhow::Result<Option<Account>> {
+        let account = enter(r, cfg, &sel).inspect_err(|e| app::remember_refusal(cfg, e))?;
+        if (hooks.closed)() {
+            return Ok(None);
+        }
+        app::launch_as(r, cfg, account.user, hooks.closed)?;
+        Ok(Some(account))
+    };
     // Une erreur de l'ouverture du compte, du lancement ou de la fenêtre
     // l'emporte sur celle de l'arrêt (affichée seulement).
-    let account = enter(r, cfg, &sel).inspect_err(|e| app::remember_refusal(cfg, e))?;
-    if (hooks.closed)() {
-        return Ok(Ready::Continue);
-    }
-    let window_cfg = Config {
-        account_name: Some(account.name),
-        ..cfg.clone()
+    let launched = loop {
+        let bounded = Bounded {
+            inner: r,
+            limit: RESUMED_ANSWER,
+        };
+        match open(if resumed { &bounded } else { r }) {
+            // Repris de veille, Android peut se figer juste après : une seule fois,
+            // il est redémarré à froid et le compte rouvert.
+            Err(e) if resumed && !(hooks.closed)() => {
+                eprintln!("⚠ Android ne va pas bien après sa mise en veille, redémarrage : {e:#}");
+                resumed = false;
+                // Arrête l'émulateur sans l'enregistrer.
+                drop(guard.take());
+                hibernate::forget(r, start_cfg);
+                guard = start(r, start_cfg)?.map(|child| EmulatorGuard {
+                    r,
+                    cfg: start_cfg,
+                    child,
+                    save: false,
+                });
+            }
+            result => break result,
+        }
     };
-    let launched = app::launch_as(r, cfg, account.user, hooks.closed);
+    let window_cfg = match &launched {
+        Ok(None) => return Ok(Ready::Continue),
+        Ok(Some(account)) => Config {
+            account_name: Some(account.name.clone()),
+            ..cfg.clone()
+        },
+        Err(_) => cfg.clone(),
+    };
     if launched.is_ok() {
         // Un journal impossible à écrire ne gêne pas l'ouverture.
         let _ = chrono::write(&cfg.sdk_dir.join("demarrage.csv"));
     }
-    let shown = launched.and_then(|()| (hooks.window)(&window_cfg));
+    let shown = launched.and_then(|_| (hooks.window)(&window_cfg));
     // Seule une fermeture normale de la fenêtre enregistre l'état d'Android.
     if shown.is_ok() {
         if let Some(g) = guard.as_mut() {

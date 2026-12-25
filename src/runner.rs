@@ -75,6 +75,70 @@ pub trait CommandRunner {
     }
 }
 
+/// Le même, dont chaque `run` est tué après `limit` : un Android figé peut ne
+/// jamais répondre, et l'ouverture d'un compte attendrait sans fin. La sortie
+/// d'erreur est alors perdue.
+pub struct Bounded<'a> {
+    pub inner: &'a dyn CommandRunner,
+    pub limit: Duration,
+}
+
+impl CommandRunner for Bounded<'_> {
+    fn run(
+        &self,
+        program: &Path,
+        args: &[&OsStr],
+        env: &[(&str, &OsStr)],
+    ) -> anyhow::Result<Output> {
+        self.inner
+            .run_within(program, args, env, self.limit)?
+            .ok_or_else(|| anyhow!("Android ne répond plus."))
+    }
+
+    fn run_within(
+        &self,
+        program: &Path,
+        args: &[&OsStr],
+        env: &[(&str, &OsStr)],
+        timeout: Duration,
+    ) -> anyhow::Result<Option<Output>> {
+        self.inner.run_within(program, args, env, timeout)
+    }
+
+    fn run_with_stdin(
+        &self,
+        program: &Path,
+        args: &[&OsStr],
+        env: &[(&str, &OsStr)],
+        stdin: &str,
+    ) -> anyhow::Result<Output> {
+        self.inner.run_with_stdin(program, args, env, stdin)
+    }
+
+    fn run_interactive(
+        &self,
+        program: &Path,
+        args: &[&OsStr],
+        env: &[(&str, &OsStr)],
+    ) -> anyhow::Result<i32> {
+        self.inner.run_interactive(program, args, env)
+    }
+
+    fn spawn(
+        &self,
+        program: &Path,
+        args: &[&OsStr],
+        env: &[(&str, &OsStr)],
+        log: Option<&Path>,
+    ) -> anyhow::Result<Child> {
+        self.inner.spawn(program, args, env, log)
+    }
+
+    fn spawn_piped(&self, program: &Path, args: &[&OsStr]) -> anyhow::Result<Child> {
+        self.inner.spawn_piped(program, args)
+    }
+}
+
 /// Implémentation réelle basée sur `std::process::Command`.
 pub struct SystemRunner;
 

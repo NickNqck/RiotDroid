@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::process::Child;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Nom de l'instantané enregistré.
 pub const SNAPSHOT: &str = "riotdroid";
@@ -24,6 +24,10 @@ pub const SNAPSHOT: &str = "riotdroid";
 pub const SAVE_WITHIN: Duration = Duration::from_secs(60);
 /// Délai de son effacement par l'émulateur.
 const DELETE_WITHIN: Duration = Duration::from_secs(20);
+/// Délai de lecture de l'heure d'Android.
+const CLOCK_WITHIN: Duration = Duration::from_secs(10);
+/// Retard d'Android sur le PC, en secondes, au-delà duquel il est figé.
+const LATE: i64 = 5;
 
 #[derive(Serialize, Deserialize)]
 struct Mark {
@@ -130,10 +134,15 @@ pub fn forget(r: &dyn CommandRunner, cfg: &Config) {
 pub fn close(r: &dyn CommandRunner, cfg: &Config, child: &mut Child, keep: bool) -> bool {
     let mut saved = false;
     if keep && allowed(cfg) {
-        emulator::sync_disk(r, cfg, &serial(cfg));
-        match save(r, cfg) {
-            Ok(()) => saved = true,
-            Err(e) => eprintln!("⚠ Android n'est pas mis en veille : {e:#}"),
+        if emulator::sync_disk(r, cfg, &serial(cfg)) && awake(r, cfg) {
+            match save(r, cfg) {
+                Ok(()) => saved = true,
+                Err(e) => eprintln!("⚠ Android n'est pas mis en veille : {e:#}"),
+            }
+        } else {
+            // Enregistré figé, il serait repris figé à chaque ouverture.
+            eprintln!("⚠ Android ne répond plus : il redémarrera à froid.");
+            forget(r, cfg);
         }
     }
     let stopped = match emulator::stop(r, cfg) {
@@ -154,6 +163,22 @@ pub fn close(r: &dyn CommandRunner, cfg: &Config, child: &mut Child, keep: bool)
             false
         }
     }
+}
+
+/// Vrai si l'heure d'Android suit celle du PC : figé après une reprise, il peut
+/// encore répondre, mais son heure n'avance plus.
+fn awake(r: &dyn CommandRunner, cfg: &Config) -> bool {
+    let adb = SdkPaths::new(&cfg.sdk_dir).adb;
+    let serial = serial(cfg);
+    let args = ["-s", &serial, "shell", "date", "+%s"].map(OsStr::new);
+    let Ok(Some(o)) = r.run_within(&adb, &args, &[], CLOCK_WITHIN) else {
+        return false;
+    };
+    let Ok(pc) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+        return false;
+    };
+    let android = o.stdout.trim().parse::<i64>();
+    android.is_ok_and(|android| pc.as_secs() as i64 - android <= LATE)
 }
 
 /// Enregistre l'instantané de l'émulateur en marche (60 s au plus).

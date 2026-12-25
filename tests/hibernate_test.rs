@@ -306,3 +306,118 @@ fn a_frozen_android_is_seen() {
     assert!(hibernate::keeps_time(100, 140, 1000, 1041));
     assert!(!hibernate::keeps_time(100, 105, 1000, 1041));
 }
+
+fn pc_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// Ferme avec enregistrement, l'heure d'Android ayant `late` secondes de retard.
+#[cfg(unix)]
+fn close_with_clock(late: i64) -> (bool, Vec<String>, bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(dir.path());
+    let r = FakeRunner::new();
+    r.expect("adb.exe", &["shell", "sync"], out(0, ""));
+    r.expect(
+        "adb.exe",
+        &["date"],
+        out(0, &format!("{}\n", pc_now() - late)),
+    );
+    r.expect("adb.exe", &["snapshot", "save"], out(0, "OK\n"));
+    r.expect("adb.exe", &["snapshot", "delete"], out(0, "OK\n"));
+    r.expect(
+        "adb.exe",
+        &["devices"],
+        out(0, "List of devices attached\n"),
+    );
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let kept = hibernate::close(&r, &cfg, &mut child, true);
+    let calls = r
+        .calls()
+        .iter()
+        .map(|(_, a)| {
+            let words: Vec<_> = a.iter().map(|s| s.to_string_lossy()).collect();
+            words.join(" ")
+        })
+        .collect();
+    (kept, calls, hibernate::kept(&cfg))
+}
+
+/// Un Android figé, enregistré tel quel, serait repris figé à chaque ouverture.
+#[cfg(unix)]
+#[test]
+fn a_frozen_android_is_never_saved() {
+    let (kept, calls, snapshot) = close_with_clock(40);
+    assert!(!kept);
+    assert!(!calls.iter().any(|c| c.contains("save")), "{calls:?}");
+    assert!(!snapshot, "l'ancien instantané est effacé");
+
+    let (kept, calls, snapshot) = close_with_clock(1);
+    assert!(kept && snapshot, "{calls:?}");
+}
+
+/// Un Android figé peut ne jamais répondre à adb : chaque lecture est bornée.
+#[test]
+fn waiting_for_android_never_hangs() {
+    struct Hanging(std::cell::RefCell<Vec<Duration>>);
+    impl riotdroid::runner::CommandRunner for Hanging {
+        fn run(
+            &self,
+            _: &Path,
+            args: &[&std::ffi::OsStr],
+            _: &[(&str, &std::ffi::OsStr)],
+        ) -> anyhow::Result<Output> {
+            panic!("sans limite de temps : {args:?}");
+        }
+        fn run_within(
+            &self,
+            _: &Path,
+            _: &[&std::ffi::OsStr],
+            _: &[(&str, &std::ffi::OsStr)],
+            timeout: Duration,
+        ) -> anyhow::Result<Option<Output>> {
+            self.0.borrow_mut().push(timeout);
+            Ok(None)
+        }
+        fn run_with_stdin(
+            &self,
+            _: &Path,
+            _: &[&std::ffi::OsStr],
+            _: &[(&str, &std::ffi::OsStr)],
+            _: &str,
+        ) -> anyhow::Result<Output> {
+            unreachable!()
+        }
+        fn run_interactive(
+            &self,
+            _: &Path,
+            _: &[&std::ffi::OsStr],
+            _: &[(&str, &std::ffi::OsStr)],
+        ) -> anyhow::Result<i32> {
+            unreachable!()
+        }
+        fn spawn(
+            &self,
+            _: &Path,
+            _: &[&std::ffi::OsStr],
+            _: &[(&str, &std::ffi::OsStr)],
+            _: Option<&Path>,
+        ) -> anyhow::Result<std::process::Child> {
+            unreachable!()
+        }
+    }
+    let r = Hanging(Default::default());
+    let clock = std::cell::Cell::new(Instant::now());
+    let error = riotdroid::emulator::wait_boot(
+        &r,
+        &Config::default(),
+        None,
+        &|d| clock.set(clock.get() + d.max(Duration::from_secs(5))),
+        &|| clock.get(),
+    );
+    assert!(error.is_err());
+    assert!(r.0.borrow().iter().all(|t| *t <= Duration::from_secs(10)));
+}
