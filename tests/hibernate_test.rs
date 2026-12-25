@@ -307,6 +307,7 @@ fn a_frozen_android_is_seen() {
     assert!(!hibernate::keeps_time(100, 105, 1000, 1041));
 }
 
+#[cfg(unix)]
 fn pc_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
