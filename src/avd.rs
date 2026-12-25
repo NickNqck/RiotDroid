@@ -14,6 +14,12 @@ pub const AVD_OVERRIDES: [(&str, &str); 6] = [
     ("PlayStore.enabled", "no"),
 ];
 
+/// Cœurs donnés à Android pour un PC de `logical` processeurs : six ouvrent plus
+/// vite que quatre (essais du 25/12/2026), sans dépasser la moitié du PC.
+pub fn cores_for(logical: usize) -> usize {
+    (logical / 2).clamp(2, 6)
+}
+
 /// Dossier `ANDROID_AVD_HOME` : `sdk_dir/avd`.
 pub fn avd_home(cfg: &Config) -> PathBuf {
     cfg.sdk_dir.join("avd")
@@ -30,7 +36,11 @@ pub fn sync_profile(cfg: &Config) -> anyhow::Result<bool> {
     let ini = avd_dir(cfg).join("config.ini");
     let original = std::fs::read_to_string(&ini)
         .with_context(|| format!("Impossible de lire {}", ini.display()))?;
-    let patched = patch_config_ini(&original, &AVD_OVERRIDES);
+    let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let cores = cores_for(logical).to_string();
+    let mut profile = AVD_OVERRIDES.to_vec();
+    profile.push(("hw.cpu.ncore", &cores));
+    let patched = patch_config_ini(&original, &profile);
     if patched == original {
         return Ok(false);
     }

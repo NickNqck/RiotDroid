@@ -685,10 +685,7 @@ fn existing_avd_gets_patched_and_not_recreated() {
             .join("config.ini"),
     )
     .unwrap();
-    assert_eq!(
-        text,
-        "hw.ramSize=4096\nabi.type=x86_64\ndisk.dataPartition.size=8G\nhw.keyboard=yes\nhw.gpu.enabled=yes\nhw.gpu.mode=host\nPlayStore.enabled=no\n"
-    );
+    assert_eq!(text, patched_profile());
     assert!(r.stdin_calls().is_empty());
     assert!(!r
         .calls()
@@ -880,10 +877,7 @@ fn creates_avd_with_no_on_stdin_and_patches_config() {
     .unwrap();
     assert_eq!(r.inner.stdin_calls(), vec!["no\n".to_string()]);
     let text = std::fs::read_to_string(avd_dir(&cfg).join("config.ini")).unwrap();
-    assert_eq!(
-        text,
-        "hw.ramSize=4096\nabi.type=x86_64\ndisk.dataPartition.size=8G\nhw.keyboard=yes\nhw.gpu.enabled=yes\nhw.gpu.mode=host\nPlayStore.enabled=no\n"
-    );
+    assert_eq!(text, patched_profile());
     assert!(avd_complete(&cfg));
 }
 
@@ -1716,6 +1710,38 @@ fn old_device_gets_the_new_profile() {
         "les autres lignes restent"
     );
     assert!(!sync_profile(&cfg).unwrap(), "déjà à jour");
+}
+
+/// Le profil complet attendu, avec le nombre de cœurs de ce PC.
+fn patched_profile() -> String {
+    let pc = std::thread::available_parallelism().map_or(4, |n| n.get());
+    format!(
+        "hw.ramSize=4096\nabi.type=x86_64\ndisk.dataPartition.size=8G\nhw.keyboard=yes\nhw.gpu.enabled=yes\nhw.gpu.mode=host\nPlayStore.enabled=no\nhw.cpu.ncore={}\n",
+        riotdroid::avd::cores_for(pc)
+    )
+}
+
+/// Six cœurs ouvrent plus vite que quatre, sans prendre plus de la moitié du PC.
+#[test]
+fn cores_are_capped_by_the_pc() {
+    use riotdroid::avd::cores_for;
+    assert_eq!(cores_for(16), 6);
+    assert_eq!(cores_for(12), 6);
+    assert_eq!(cores_for(8), 4);
+    assert_eq!(cores_for(4), 2);
+    assert_eq!(cores_for(1), 2);
+}
+
+#[test]
+fn profile_sets_the_cores() {
+    let dir = TempDir::new().unwrap();
+    let cfg = cfg_in(dir.path());
+    make_avd(&cfg, "hw.cpu.ncore=99\n");
+    sync_profile(&cfg).unwrap();
+    let text = std::fs::read_to_string(avd_dir(&cfg).join("config.ini")).unwrap();
+    let pc = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let cores = riotdroid::avd::cores_for(pc);
+    assert!(text.contains(&format!("hw.cpu.ncore={cores}\n")), "{text}");
 }
 
 #[test]
