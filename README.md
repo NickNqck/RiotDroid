@@ -433,13 +433,19 @@ Les exécutables sont `target\release\riotdroid.exe` et `target\release\riotdroi
 
 ## Publier une version
 
-1. Change `version` dans `Cargo.toml`, lance `cargo build` (qui met `Cargo.lock` à jour) et committe les deux fichiers.
+1. Change `version` dans `Cargo.toml`, lance `cargo build` (qui met `Cargo.lock` à jour), écris les nouveautés de cette version en haut de `NOUVEAUTES.md` (partie `## X.Y.Z`) et committe les trois fichiers. Cette partie est affichée sur la page de la version : sans elle, la vérification échoue et rien n'est publié.
 2. Pousse et attends que la vérification (`.github/workflows/verifier.yml`) passe : n'étiquette jamais avant, la publication ne refait pas l'essai sous Wine.
 3. Étiquette ce commit avec la même version, puis pousse l'étiquette :
 
 ```
 git tag v1.1.0
 git push origin v1.1.0
+```
+
+4. Une fois la version publiée, crée sa branche d'archive, qui porte son numéro sans `v` et ne change plus jamais :
+
+```
+git push origin "v1.1.0^{commit}:refs/heads/1.1.0"
 ```
 
 `.github/workflows/publier.yml` compile, construit l'installateur, l'essaie sur un vrai Windows, puis publie la version avec `RiotDroid-Installateur.exe`, `riotdroid.exe`, `riotdroidw.exe`, `version.toml` et `LICENCES-TIERCES.txt`. La version n'est visible qu'une fois complète, et les copies installées la proposent aussitôt. Le dépôt doit être public. Une version déjà publiée n'est jamais remplacée : pour corriger, publie un numéro plus haut.

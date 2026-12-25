@@ -64,6 +64,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y nsis gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
       - run: python3 tools/licences.py --verifier
+      # Une version sans nouveautés n'est jamais publiée.
+      - run: python3 tools/nouveautes.py "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/nouveautes.md"
       - name: Les binaires de la webcam viennent des sources
         run: |
           sh native/camera/build.sh
@@ -78,6 +80,11 @@ jobs:
             "$RUNNER_TEMP/exe/riotdroidw.exe" "${GITHUB_REF_NAME#v}" installateur/sortie
           # Les licences accompagnent aussi un exe téléchargé seul.
           cp LICENCES-TIERCES.txt installateur/sortie/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nouveautes
+          path: ${{ runner.temp }}/nouveautes.md
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
           name: publication
@@ -174,6 +181,10 @@ jobs:
         with:
           name: publication
           path: publication
+      - uses: actions/download-artifact@v8
+        with:
+          name: nouveautes
+          path: nouveautes
       - name: Créer la version, puis la rendre visible
         run: |
           # Une version déjà visible n'est jamais touchée : relancer la
@@ -196,7 +207,7 @@ jobs:
           esac
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
             --title "RiotDroid ${GITHUB_REF_NAME#v}" \
-            --notes "Télécharge RiotDroid-Installateur.exe et lance-le. Une copie déjà installée propose la mise à jour toute seule." \
+            --notes-file nouveautes/nouveautes.md \
             publication/RiotDroid-Installateur.exe \
             publication/riotdroid.exe \
             publication/riotdroidw.exe \
