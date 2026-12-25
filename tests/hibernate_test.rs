@@ -422,3 +422,26 @@ fn waiting_for_android_never_hangs() {
     assert!(error.is_err());
     assert!(r.0.borrow().iter().all(|t| *t <= Duration::from_secs(10)));
 }
+
+/// L'instantané garde les cœurs et la mémoire d'avant : il ne sert plus, et cela se
+/// sait avant même que le nouveau profil soit écrit.
+#[test]
+fn other_cores_or_memory_boot_cold() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(dir.path());
+    hibernate::seal(&cfg).unwrap();
+    assert!(hibernate::ready(&cfg));
+    for changed in [
+        Config {
+            memoire: 8,
+            ..cfg.clone()
+        },
+        Config {
+            coeurs: 2,
+            memoire: 2,
+            ..cfg.clone()
+        },
+    ] {
+        assert!(!hibernate::ready(&changed));
+    }
+}

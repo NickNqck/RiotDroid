@@ -121,7 +121,6 @@ fn avd_overrides_match_constraints() {
     assert_eq!(
         AVD_OVERRIDES,
         [
-            ("hw.ramSize", "4096"),
             ("disk.dataPartition.size", "8G"),
             ("hw.keyboard", "yes"),
             ("hw.gpu.enabled", "yes"),
@@ -1723,13 +1722,58 @@ fn patched_profile() -> String {
 
 /// Six cœurs ouvrent plus vite que quatre, sans prendre plus de la moitié du PC.
 #[test]
-fn cores_are_capped_by_the_pc() {
+fn automatic_cores_are_capped_by_the_pc() {
     use riotdroid::avd::cores_for;
     assert_eq!(cores_for(16), 6);
     assert_eq!(cores_for(12), 6);
     assert_eq!(cores_for(8), 4);
     assert_eq!(cores_for(4), 2);
     assert_eq!(cores_for(1), 2);
+}
+
+/// 0 : automatique. Une valeur écrite à la main est ramenée à ce que le PC et
+/// l'émulateur acceptent.
+#[test]
+fn chosen_cores_and_memory_stay_possible() {
+    use riotdroid::avd::{cores, memory_gb};
+    assert_eq!(cores(0, 16), 6);
+    assert_eq!(cores(12, 16), 12);
+    assert_eq!(cores(64, 16), 16);
+    assert_eq!(cores(1, 16), 2);
+    assert_eq!(cores(8, 1), 2);
+    assert_eq!(memory_gb(0), 4);
+    assert_eq!(memory_gb(6), 6);
+    assert_eq!(memory_gb(1), 2);
+    assert_eq!(memory_gb(64), 8);
+}
+
+#[test]
+fn choices_follow_the_pc() {
+    use riotdroid::avd::{core_choices, memory_choices};
+    assert_eq!(core_choices(16), [2, 4, 6, 8, 12, 16]);
+    assert_eq!(core_choices(6), [2, 4, 6]);
+    assert_eq!(core_choices(1), [2]);
+    // Jamais plus de la moitié de la mémoire du PC ; 4 Go restent proposés.
+    assert_eq!(memory_choices(Some(32)), [2, 3, 4, 6, 8]);
+    assert_eq!(memory_choices(Some(12)), [2, 3, 4, 6]);
+    assert_eq!(memory_choices(Some(8)), [2, 3, 4]);
+    assert_eq!(memory_choices(Some(4)), [2, 3, 4]);
+    assert_eq!(memory_choices(None), [2, 3, 4, 6, 8]);
+}
+
+#[test]
+fn chosen_memory_reaches_the_device() {
+    let dir = TempDir::new().unwrap();
+    let cfg = Config {
+        memoire: 6,
+        coeurs: 2,
+        ..cfg_in(dir.path())
+    };
+    make_avd(&cfg, "hw.ramSize=4096\nhw.cpu.ncore=6\n");
+    assert!(sync_profile(&cfg).unwrap());
+    let text = std::fs::read_to_string(avd_dir(&cfg).join("config.ini")).unwrap();
+    assert!(text.contains("hw.ramSize=6144\n"), "{text}");
+    assert!(text.contains("hw.cpu.ncore=2\n"), "{text}");
 }
 
 #[test]

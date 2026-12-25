@@ -136,14 +136,14 @@ Le bouton « Réglages », en bas de la fenêtre des comptes, ouvre un écran po
 | Réglage | Quand |
 | --- | --- |
 | Animations, zone filmée, image à l'endroit, recherche des mises à jour | Aussitôt, même avec un compte ouvert |
-| Caméra, rendu, mise en veille, dossier, ports, nom de l'appareil | Au prochain démarrage d'Android |
+| Caméra, rendu, cœurs, mémoire, mise en veille, dossier, ports, nom de l'appareil | Au prochain démarrage d'Android |
 | Attente maximale, nom de l'application | À la prochaine ouverture d'un compte |
 
 En quittant l'écran, un Android préparé à l'avance redémarre une seule fois, s'il le faut. Si un compte est ouvert, « Redémarrer Android maintenant » ferme Riot Mobile et rouvre le même compte ; sans clic, le changement attend sa fermeture. La zone filmée en direct demande d'accepter une fois « Mettre à jour la caméra » (droits administrateur).
 
 - **Affichage** : « Animations » (l'écran de chargement est immobile et ne change qu'à chaque étape, sans fondu à la fin) et « Préparer Android à l'avance » (décochée, Android ne démarre que quand tu ouvres un compte ; s'il attendait sans compte, il s'éteint).
 - **Caméra** : « Utiliser la caméra », « Zone filmée » (de 200 à 1000 pixels), et l'installation ou le retrait de la webcam.
-- **Android** : le rendu (carte graphique ou rendu logiciel, plus lent mais plus sûr), « Remettre l'image à l'endroit », « Mise en veille d'Android (expérimental) » (voir [Mise en veille](#mise-en-veille-dandroid)), « Éteindre Android » et « Réparer Android », qui ouvre la fenêtre noire de l'installation pour relire les licences de Google.
+- **Android** : le rendu (carte graphique ou rendu logiciel, plus lent mais plus sûr), « Cœurs » et « Mémoire » (voir [Cœurs et mémoire](#cœurs-et-mémoire-dandroid)), « Remettre l'image à l'endroit », « Mise en veille d'Android (expérimental) » (voir [Mise en veille](#mise-en-veille-dandroid)), « Éteindre Android » et « Réparer Android », qui ouvre la fenêtre noire de l'installation pour relire les licences de Google.
 - **RiotDroid** : « Chercher les mises à jour au démarrage », « Chercher une mise à jour », « Vérifier l'ordinateur », « Recréer le raccourci du bureau » et « Désinstaller RiotDroid… » (pour une copie posée par l'installateur, voir [Désinstallation](#désinstallation)).
 - **Avancé** : le dossier d'Android (« Choisir… » ouvre une fenêtre), l'attente maximale du démarrage, les deux ports, le nom de l'appareil et le nom de l'application. Rien n'est écrit avant « Enregistrer ». Changer le dossier ou l'appareil fait chercher Android de nouveau, donc les comptes, ailleurs. « Remettre les réglages d'origine » demande une confirmation. Ces réglages ne se changent pas tant qu'un compte est ouvert.
 
@@ -153,12 +153,27 @@ Les réglages de la fenêtre sont dans `%APPDATA%\RiotDroid\reglages.toml` (anim
 
 Pour qu'un compte s'ouvre plus vite, la fenêtre des comptes démarre Android en arrière-plan, sans rien afficher d'autre que « Android se prépare… », puis « Android est prêt » en bas.
 
-**Coût : Android garde jusqu'à 4 Go de mémoire tant que la fenêtre des comptes est ouverte.** Pour le couper : « Réglages », puis décoche « Préparer Android à l'avance ».
+**Coût : Android garde sa mémoire (4 Go, sauf si tu as choisi autre chose) tant que la fenêtre des comptes est ouverte.** Pour le couper : « Réglages », puis décoche « Préparer Android à l'avance ».
 
 - **Quand il démarre :** à l'ouverture de la fenêtre (sauf si un raccourci de compte ouvre déjà un compte), quand tu recoches la case, et après une suppression, une installation, l'installation de la caméra ou la préparation d'Android. **Pas** après la fermeture de Riot Mobile, pour ne pas ralentir une partie qui commence.
 - **Quand il s'éteint :** quand tu fermes la fenêtre des comptes sans compte ouvert. S'il est en plein démarrage, RiotDroid attend la fin avant de l'éteindre, et pendant un travail (suppression, installation…), la fin du travail. Un compte ouvert n'est jamais fermé.
 - **Pendant ce temps :** installer Riot Mobile et supprimer un compte attendent qu'Android soit prêt et s'en servent ; la mise à jour et la caméra l'éteignent d'abord. Si tu fermes la fenêtre avant que le travail ait commencé, il est abandonné.
 - **S'il ne démarre pas :** rien n'est affiché. « Ouvrir » réessaie et montre l'erreur.
+
+### Cœurs et mémoire d'Android
+
+« Réglages », « Android » : deux listes, sur « Automatique » au départ.
+
+- **Cœurs :** l'automatique donne la moitié des processeurs du PC, entre 2 et 6. Sur le PC des essais, passer de 4 à 6 cœurs a ouvert un compte en 44 s au lieu de 47.
+- **Mémoire :** l'automatique donne 4 Go. Le choix va de 2 à 8 Go, sans dépasser la moitié de la mémoire du PC. L'effet sur la vitesse n'a pas été mesuré.
+- Ce qu'Android prend, tes jeux ne l'ont plus. Si Android ne démarre plus après un changement, remets « Automatique ».
+
+Dans `config.toml`, pour la même chose à la main (0 : automatique ; une valeur impossible est ramenée à la plus proche) :
+
+```toml
+coeurs = 6
+memoire = 4
+```
 
 ### Mise en veille d'Android
 
@@ -168,7 +183,7 @@ Une fois la case cochée, quand tu fermes Riot Mobile, RiotDroid enregistre l'é
 
 - **Elle ne sert qu'une fois**, et seulement après une fermeture normale. Après un plantage, une coupure ou Ctrl+C, Android redémarre à froid.
 - **Elle est abandonnée** si l'émulateur, la caméra ou un réglage d'Android a changé, et effacée avec un compte supprimé.
-- **Place sur le disque :** jusqu'à la taille de la mémoire d'Android (4 Go).
+- **Place sur le disque :** jusqu'à la taille de la mémoire donnée à Android (4 Go en automatique).
 - **Conditions :** rendu par la carte graphique et émulateur 37.3.10 au moins (« Réparer Android » le met à jour).
 - **L'activer :** « Réglages », « Android », coche « Mise en veille d'Android (expérimental) » (`veille = true` dans `config.toml`). Décochée de nouveau, la place est rendue à l'ouverture suivante.
 

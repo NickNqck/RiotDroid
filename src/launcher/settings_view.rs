@@ -3,9 +3,12 @@
 
 use super::model::{Event, Model, Request, Search};
 use super::view::{card, error_frame, gated, quiet_button, title, GROUP, RED, SECONDARY};
+use crate::avd::{core_choices, cores_for, memory_choices, AUTO_MEMORY};
 use crate::camera_install::InstallState;
 use crate::config_edit::{Change, Field};
-use egui::{Button, CollapsingHeader, Id, Layout, RichText, ScrollArea, Slider, TextEdit, Ui};
+use egui::{
+    Button, CollapsingHeader, ComboBox, Id, Layout, RichText, ScrollArea, Slider, TextEdit, Ui,
+};
 
 /// Les choix d'affichage connus ; une autre valeur du fichier s'ajoute à la liste.
 const GPUS: [(&str, &str); 2] = [
@@ -163,6 +166,26 @@ fn android(ui: &mut Ui, model: &Model, cfg: &crate::config::Config, events: &mut
             events.push(Event::Change(Change::Gpu(value)));
         }
     }
+    let cores = Resource {
+        name: "Cœurs",
+        saved: cfg.coeurs,
+        automatic: cores_for(model.pc.cores) as u32,
+        choices: core_choices(model.pc.cores),
+        text: |n| n.to_string(),
+        change: Change::Cores,
+    };
+    let memory = Resource {
+        name: "Mémoire",
+        saved: cfg.memoire,
+        automatic: AUTO_MEMORY,
+        choices: memory_choices(model.pc.ram_gb),
+        text: |n| format!("{n} Go"),
+        change: Change::Memory,
+    };
+    cores.show(ui, events);
+    memory.show(ui, events);
+    let hint = "Ce qu'Android prend, tes jeux ne l'ont plus";
+    ui.label(RichText::new(hint).color(SECONDARY).small());
     let mut flip = cfg.flip_frames;
     if ui
         .checkbox(&mut flip, "Remettre l'image à l'endroit")
@@ -185,6 +208,57 @@ fn android(ui: &mut Ui, model: &Model, cfg: &crate::config::Config, events: &mut
             events.push(Event::Setup);
         }
     });
+}
+
+/// Une part de l'ordinateur prêtée à Android : une liste, 0 pour l'automatique.
+struct Resource {
+    name: &'static str,
+    saved: u32,
+    /// Ce que donne l'automatique sur ce PC.
+    automatic: u32,
+    choices: Vec<u32>,
+    text: fn(u32) -> String,
+    change: fn(u32) -> Change,
+}
+
+impl Resource {
+    fn label(&self, value: u32) -> String {
+        match value {
+            0 => format!("Automatique ({})", (self.text)(self.automatic)),
+            n => (self.text)(n),
+        }
+    }
+
+    fn show(self, ui: &mut Ui, events: &mut Vec<Event>) {
+        let mut options = vec![0];
+        options.extend(&self.choices);
+        // Une valeur écrite à la main dans le fichier reste visible.
+        if !options.contains(&self.saved) {
+            options.push(self.saved);
+        }
+        ui.horizontal(|ui| {
+            // Même largeur pour les deux noms : les listes sont l'une sous l'autre.
+            let size = egui::vec2(64.0, ui.spacing().interact_size.y);
+            let left = Layout::left_to_right(egui::Align::Center);
+            let name = ui.allocate_ui_with_layout(size, left, |ui| {
+                ui.set_min_width(size.x);
+                ui.label(self.name)
+            });
+            let label = name.inner;
+            let list = ComboBox::from_id_salt(self.name)
+                .width(168.0)
+                .selected_text(self.label(self.saved))
+                .show_ui(ui, |ui| {
+                    for value in options {
+                        let chosen = value == self.saved;
+                        if ui.selectable_label(chosen, self.label(value)).clicked() && !chosen {
+                            events.push(Event::Change((self.change)(value)));
+                        }
+                    }
+                });
+            list.response.labelled_by(label.id);
+        });
+    }
 }
 
 fn riotdroid(ui: &mut Ui, model: &Model, cfg: &crate::config::Config, events: &mut Vec<Event>) {

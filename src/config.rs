@@ -20,6 +20,10 @@ pub struct Config {
     /// Mode graphique de l'émulateur (`-gpu`) : `host` par défaut,
     /// `swiftshader_indirect` en secours (rendu logiciel).
     pub gpu: String,
+    /// Cœurs donnés à Android ; 0 : automatique, selon le PC.
+    pub coeurs: u32,
+    /// Mémoire donnée à Android, en Go ; 0 : automatique (4 Go).
+    pub memoire: u32,
     /// Caméra de Riot Mobile = la zone de l'écran autour de la souris.
     pub camera: bool,
     /// Côté de cette zone, en pixels réels (200 à 1000).
@@ -56,6 +60,8 @@ impl Default for Config {
             boot_timeout_secs: 180,
             flip_frames: false,
             gpu: "host".to_string(),
+            coeurs: 0,
+            memoire: 0,
             camera: true,
             camera_zone: 400,
             maj: true,

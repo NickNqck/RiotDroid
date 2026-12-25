@@ -57,6 +57,8 @@ pub fn fingerprint(cfg: &Config) -> String {
     h.update(format!("{:?}", emulator_args(cfg, Boot::Resume)).as_bytes());
     h.update(format!("{:?}", emulator_version(&cfg.sdk_dir)).as_bytes());
     h.update(std::fs::read(avd_dir(cfg).join("config.ini")).unwrap_or_default());
+    // Le profil voulu, pas encore écrit dans `config.ini` après un changement.
+    h.update(format!("{:?}", crate::avd::profile(cfg)).as_bytes());
     h.update(LIGHT_VERSION.to_string().as_bytes());
     format!("{:x}", h.finalize())
 }

@@ -27,6 +27,7 @@ pub mod launcher;
 pub mod live;
 pub mod loader;
 pub mod menu;
+pub mod pc;
 pub mod preload;
 pub mod prerequis;
 pub mod runner;

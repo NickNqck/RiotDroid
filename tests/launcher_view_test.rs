@@ -1003,3 +1003,75 @@ fn the_open_account_is_a_larger_card_in_its_own_place() {
         assert!(inside(&h, "Afficher Test", size));
     }
 }
+
+/// « Réglages » sur un PC de 16 processeurs et 32 Go.
+fn resources(coeurs: u32, memoire: u32) -> Harness<'static, App> {
+    let mut f = facts(&["Test"]);
+    f.config = Ok(Config {
+        coeurs,
+        memoire,
+        ..Config::default()
+    });
+    let mut model = Model::new(f);
+    model.pc = riotdroid::pc::Pc {
+        cores: 16,
+        ram_gb: Some(32),
+    };
+    model.handle(Event::ShowSettings);
+    sized(TALL, model)
+}
+
+#[test]
+fn cores_and_memory_are_chosen_in_the_settings() {
+    use riotdroid::config_edit::Change;
+    let mut h = resources(0, 0);
+    let cores = h.get_by_label("Cœurs");
+    assert_eq!(
+        cores.accesskit_node().value().as_deref(),
+        Some("Automatique (6)")
+    );
+    let memory = h.get_by_label("Mémoire");
+    assert_eq!(
+        memory.accesskit_node().value().as_deref(),
+        Some("Automatique (4 Go)")
+    );
+
+    h.get_by_label("Cœurs").click();
+    h.run();
+    h.get_by_label("8").click();
+    h.run();
+    h.get_by_label("Mémoire").click();
+    h.run();
+    h.get_by_label("6 Go").click();
+    h.run();
+    assert_eq!(
+        h.state().events,
+        [
+            Event::Change(Change::Cores(8)),
+            Event::Change(Change::Memory(6))
+        ]
+    );
+}
+
+#[test]
+fn a_value_written_by_hand_is_shown() {
+    use riotdroid::config_edit::Change;
+    let mut h = resources(10, 5);
+    assert_eq!(
+        h.get_by_label("Cœurs").accesskit_node().value().as_deref(),
+        Some("10")
+    );
+    assert_eq!(
+        h.get_by_label("Mémoire")
+            .accesskit_node()
+            .value()
+            .as_deref(),
+        Some("5 Go")
+    );
+    // Et on peut revenir à l'automatique.
+    h.get_by_label("Cœurs").click();
+    h.run();
+    h.get_by_label("Automatique (6)").click();
+    h.run();
+    assert_eq!(h.state().events, [Event::Change(Change::Cores(0))]);
+}

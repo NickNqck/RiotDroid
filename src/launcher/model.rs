@@ -10,6 +10,7 @@ use crate::config::Config;
 use crate::config_edit::{Advanced, Applies, Change};
 use crate::launcher::wording;
 use crate::menu::{select_new, CLOSE_PROMPT};
+use crate::pc::Pc;
 use crate::settings::Settings;
 use crate::state::{Phase, State};
 use crate::update::Version;
@@ -281,6 +282,8 @@ pub struct Model {
     reported: Option<String>,
     /// « Avancé » : la saisie, pas encore enregistrée.
     pub advanced: Advanced,
+    /// L'ordinateur, pour les cœurs et la mémoire proposés.
+    pub pc: Pc,
     /// Remise à zéro demandée, en attente de confirmation.
     pub resetting: bool,
     /// La recherche de mise à jour demandée depuis « Réglages ».
@@ -329,6 +332,7 @@ impl Model {
             seen: old_failure,
             reported: None,
             advanced,
+            pc: Pc::read(),
             resetting: false,
             search: Search::Idle,
             config_changed: false,
