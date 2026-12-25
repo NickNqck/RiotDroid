@@ -677,7 +677,9 @@ mod app {
         /// Lance `request`, ou l'affiche et la met en attente tant qu'Android
         /// n'est pas prêt pour elle.
         fn submit(&mut self, request: Request, file: Option<PathBuf>) {
-            if !opens(&request) && !request.alongside() {
+            // Redémarrer ferme le compte ouvert : rien à attendre.
+            let restart = matches!(request, Request::Restart(_));
+            if !opens(&request) && !request.alongside() && !restart {
                 self.model.set_facts(self.paths.facts(self.camera));
                 if self.model.blocked(&request).is_none() && self.must_wait(&request) {
                     if !uses_android(&request) {
@@ -792,8 +794,9 @@ mod app {
                 let job = Job::start(&self.paths.console, request.clone(), file, None);
                 return self.follow(request, job);
             }
-            // Vérifier, raccourcis : sans verrou de travail, même compte ouvert.
-            if request.alongside() {
+            // Vérifier, raccourcis, redémarrer : sans verrou de travail, qui refuserait
+            // un compte ouvert.
+            if request.alongside() || matches!(request, Request::Restart(_)) {
                 if let Some(reason) = self.model.blocked(&request) {
                     return self.notify(reason.to_string());
                 }
@@ -1938,6 +1941,39 @@ mod app {
             run_until(&mut app, |app| app.model.facts.state.is_none());
             settle(&mut app);
             assert_eq!(calls(&dir), ["prechauffe", "--compte=Test", "fin"]);
+        }
+
+        /// « Redémarrer Android maintenant » : l'Android démarré à l'avance est celui
+        /// du compte ouvert, il ne doit pas faire attendre la demande.
+        #[test]
+        fn restart_closes_the_open_account_even_when_it_was_warmed() {
+            let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let session = "while [ -e instance.lock ] && [ ! -e fini ]; do sleep 0.02; done";
+            // Comme le vrai : `fermer` ferme le compte ouvert, et refuse un verrou de travail.
+            let close = "[ \"$1\" = fermer ] && [ -z \"$RIOTDROID_TRAVAIL\" ] && touch fini\ntrue";
+            let (dir, paths) = folder(true, &warm_body(session, close));
+            std::fs::remove_file(&paths.settings).unwrap();
+            android_is_ready(&dir);
+            let mut app = App::new(paths, None, no_pick());
+            run_until(&mut app, |app| in_phase(app, Phase::Ready));
+            send(&mut app, Event::Open("Test".to_string()));
+            run_until(&mut app, |app| app.jobs.is_empty());
+            publish(&dir, Phase::Open, Some("Test"));
+            run_until(&mut app, |app| app.model.row("Test") == RowStatus::Open);
+            send(&mut app, Event::ShowSettings);
+            send(&mut app, Event::Change(Change::Gpu("angle".into())));
+            send(&mut app, Event::RestartNow);
+            run_until(&mut app, |_| calls(&dir).len() == 5);
+            assert_eq!(
+                calls(&dir),
+                [
+                    "prechauffe",
+                    "--compte=Test",
+                    "fermer",
+                    "fin",
+                    "--compte=Test"
+                ]
+            );
         }
 
         #[test]
