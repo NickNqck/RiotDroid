@@ -27,12 +27,12 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tokio_stream::StreamExt;
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState};
 use winit::monitor::MonitorHandle;
-use winit::window::{Window, WindowId};
+use winit::window::{Window, WindowAttributes, WindowId};
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -59,6 +59,40 @@ pub fn initial_size(monitor_h_logical: Option<f64>) -> (f64, f64) {
         }
         None => FALLBACK_SIZE,
     }
+}
+
+/// Place d'une fenêtre de taille `size` voulue en `at`, ramenée tout entière sur
+/// son écran (position, taille). Trop haute, elle est centrée ; plus grande que
+/// l'écran, son coin en haut à gauche reste visible.
+pub fn placed(at: (i32, i32), size: (u32, u32), monitor: ((i32, i32), (u32, u32))) -> (i32, i32) {
+    let ((left, top), (width, height)) = monitor;
+    let room = |all: u32, own: u32| all.saturating_sub(own) as i32;
+    let (room_x, room_y) = (room(width, size.0), room(height, size.1));
+    let x = at.0.clamp(left, left + room_x);
+    let y = if (top..=top + room_y).contains(&at.1) {
+        at.1
+    } else {
+        // Au milieu : le bas d'un écran est souvent pris par la barre des tâches.
+        top + room_y / 2
+    };
+    (x, y)
+}
+
+/// Le logo de RiotDroid, déjà dans l'exe.
+#[cfg(windows)]
+fn with_logo(attributes: WindowAttributes) -> WindowAttributes {
+    use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+    let icon = |size: u32| {
+        winit::window::Icon::from_resource(1, Some(winit::dpi::PhysicalSize::new(size, size))).ok()
+    };
+    attributes
+        .with_window_icon(icon(16))
+        .with_taskbar_icon(icon(48))
+}
+
+#[cfg(not(windows))]
+fn with_logo(attributes: WindowAttributes) -> WindowAttributes {
+    attributes
 }
 
 /// `initial_size` pour cet écran (hauteur physique convertie en pixels logiques).
@@ -740,13 +774,24 @@ impl WindowApp {
             .with_resizable(true);
         let window = Rc::new(
             event_loop
-                .create_window(attrs)
+                .create_window(with_logo(attrs))
                 .context("impossible de créer la fenêtre")?,
         );
         if let Some(current) = window.current_monitor() {
-            let (cw, ch) = size_for(Some(current));
+            let (cw, ch) = size_for(Some(current.clone()));
             if (cw, ch) != (w, h) {
                 let _ = window.request_inner_size(LogicalSize::new(cw, ch));
+            }
+            if let Ok(at) = window.outer_position() {
+                let (size, place, room) = (window.outer_size(), current.position(), current.size());
+                let (x, y) = placed(
+                    (at.x, at.y),
+                    (size.width, size.height),
+                    ((place.x, place.y), (room.width, room.height)),
+                );
+                if (x, y) != (at.x, at.y) {
+                    window.set_outer_position(PhysicalPosition::new(x, y));
+                }
             }
         }
         let context = softbuffer::Context::new(Rc::clone(&window))
@@ -1242,6 +1287,22 @@ mod tests {
         }
         assert!(forwards(&touch(false), true, true));
         assert!(!forwards(&touch(false), true, false));
+    }
+
+    /// Windows place les fenêtres en cascade, sans regarder si elles dépassent.
+    #[test]
+    fn window_stays_whole_on_its_monitor() {
+        let monitor = ((0, 0), (2560, 1440));
+        // Cas vu sur un vrai PC : le bas du téléphone était coupé.
+        assert_eq!(placed((267, 260), (553, 1256), monitor), (267, 92));
+        // Déjà entière : elle ne bouge pas.
+        assert_eq!(placed((100, 20), (553, 1256), monitor), (100, 20));
+        assert_eq!(placed((2400, 20), (553, 1256), monitor), (2007, 20));
+        // Un écran placé à gauche et plus haut que le principal.
+        let left = ((-1920, -200), (1920, 1080));
+        assert_eq!(placed((-1700, 0), (420, 940), left), (-1700, -130));
+        // Plus grande que l'écran : la barre de titre reste visible.
+        assert_eq!(placed((50, 50), (900, 2000), left), (-900, -200));
     }
 
     #[test]

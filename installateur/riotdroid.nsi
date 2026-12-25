@@ -223,6 +223,9 @@ Section
     ${ElseIf} $0 != "0"
         StrCpy $1 1
     ${EndIf}
+    ; Windows garde les anciennes icônes des raccourcis tant qu'on ne lui dit rien
+    ; (SHCNE_ASSOCCHANGED).
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
     ${If} $1 == 1
         MessageBox MB_OK|MB_ICONEXCLAMATION "RiotDroid est installé, mais un raccourci ou la commande « riotdroid » n'a pas pu être mis en place." /SD IDOK
     ${EndIf}
