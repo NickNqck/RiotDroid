@@ -433,7 +433,7 @@ Les exécutables sont `target\release\riotdroid.exe` et `target\release\riotdroi
 
 ## Publier une version
 
-1. Change `version` dans `Cargo.toml`, lance `cargo build` (qui met `Cargo.lock` à jour) et committe les deux fichiers.
+1. Change `version` dans `Cargo.toml`, lance `cargo build` (qui met `Cargo.lock` à jour), écris les nouveautés de cette version en haut de `NOUVEAUTES.md` (partie `## X.Y.Z`) et committe les trois fichiers. Cette partie est affichée sur la page de la version : sans elle, la vérification échoue et rien n'est publié.
 2. Pousse et attends que la vérification (`.github/workflows/verifier.yml`) passe : n'étiquette jamais avant, la publication ne refait pas l'essai sous Wine.
 3. Étiquette ce commit avec la même version, puis pousse l'étiquette :
 
